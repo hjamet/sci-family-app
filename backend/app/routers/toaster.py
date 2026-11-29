@@ -471,24 +471,34 @@ TOASTER_FUNCTION_DECLARATIONS: List[Dict[str, Any]] = [
         "description": (
             "Propose de créer une nouvelle tâche ('create', toujours en statut PROPOSED, avec UNIQUEMENT titre + description + document joint éventuel — "
             "JAMAIS de difficulté, urgence, devis, échéance, récurrence, responsable ni sous-tâches d'exemple car tout cela est géré par le coordinateur lors de la validation !), "
-            "de modifier une tâche existante ('update' : titre, description — et si coordinateur : emplacement, urgence, difficulté, présence sur place, budget ou échéance, toujours après validation utilisateur sur la carte), "
-            "de reprendre ou déclarer gérée sur place une tâche sur place ('claim_onsite', avec claim_mode='claim' ou 'complete' ; prévient automatiquement l'ancien titulaire), "
-            "de soumettre une tâche existante pour validation ('complete'), ou de modifier l'attribution d'une tâche existante ('assign', coordinateur uniquement)."
+            "de modifier une tâche existante ('update' : titre, description — et si coordinateur : emplacement, labels, urgence, difficulté, présence sur place, budget ou échéance, toujours après validation utilisateur sur la carte), "
+            "de prendre/reprendre une tâche du Magasin ('claim_onsite' ou 'claim', avec claim_mode='claim', 'join' pour rejoindre à plusieurs, 'complete' avec co-contributeurs `contributors`, ou 'complete_part' pour valider sa part sur une tâche collective), "
+            "de soumettre une tâche existante pour co-validation ('complete', avec optionnel `contributors` pour partager les points uniformément avec décimales), ou de modifier l'attribution d'une tâche existante ('assign', coordinateur uniquement)."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "operation": {"type": "STRING", "description": "'create', 'update', 'claim_onsite', 'complete' ou 'assign'."},
-                "task_id": {"type": "INTEGER", "description": "ID exact de la tâche existante (pour 'update', 'claim_onsite', 'complete' ou 'assign')."},
+                "operation": {"type": "STRING", "description": "'create', 'update', 'claim_onsite', 'claim', 'join', 'complete_part', 'complete' ou 'assign'."},
+                "task_id": {"type": "INTEGER", "description": "ID exact de la tâche existante (pour 'update', 'claim_onsite', 'claim', 'join', 'complete_part', 'complete' ou 'assign')."},
                 "title": {"type": "STRING", "description": "Titre clair et actionnable de la tâche."},
                 "description": {"type": "STRING", "description": "Description concrète, utile et chaleureuse pour la famille."},
                 "subject": {"type": "STRING", "description": "UNIQUEMENT pour operation='update' par un coordinateur : emplacement."},
+                "labels": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": "UNIQUEMENT pour operation='update' par un coordinateur : labels de domaine/compétences (ex: ['Bricolage', 'Artisan & Devis']).",
+                },
                 "urgency": {"type": "STRING", "description": "UNIQUEMENT pour operation='update' par un coordinateur : urgence ('Immédiate', 'Rapide', 'Normale', 'Sans urgence')."},
                 "priority": {"type": "STRING", "description": "Alias d'urgence (préférer 'urgency')."},
                 "difficulty": {"type": "STRING", "description": "UNIQUEMENT pour operation='update' par un coordinateur : difficulté/pénibilité ('Très facile', 'Facile', 'Moyenne', 'Difficile', 'Très difficile')."},
                 "complexity": {"type": "STRING", "description": "Alias de difficulté (préférer 'difficulty')."},
                 "onsite_presence": {"type": "BOOLEAN", "description": "UNIQUEMENT pour operation='update' par un coordinateur : True si présence physique sur place requise, False si à distance."},
-                "claim_mode": {"type": "STRING", "description": "UNIQUEMENT pour operation='claim_onsite' : 'claim' (reprendre pour la faire sur place) ou 'complete' (déjà gérée sur place)."},
+                "claim_mode": {"type": "STRING", "description": "Pour operation='claim_onsite'/'claim'/'join'/'complete_part' : 'claim' (prendre), 'join' (rejoindre à plusieurs), 'complete' (déclarer gérée), 'complete_part' (ma part collective)."},
+                "contributors": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": "Liste des membres ayant contribué à la tâche lors de la co-validation ('complete' ou claim_mode='complete') pour répartir les points uniformément avec décimales.",
+                },
                 "completion_notes": {"type": "STRING", "description": "Note optionnelle de réalisation pour 'complete' ou 'claim_onsite'."},
                 "budget": {"type": "NUMBER", "description": "UNIQUEMENT pour operation='update' par un coordinateur : budget estimé (€)."},
                 "deadline": {"type": "STRING", "description": "UNIQUEMENT pour operation='update' par un coordinateur : échéance YYYY-MM-DD."},
@@ -635,11 +645,13 @@ COHÉRENCE STRICTE DES CYCLES DE VIE & VALIDATION EXPLICITE DES ACTIONS RÉELLES
      - Document nécessitant la création d'un **nouveau scrutin / vote** (ex. devis de travaux à soumettre aux associés) → `propose_poll_or_vote_action(operation='create', attach_uploaded_file=True, document_organisme=..., document_title=..., document_category=...)`.
   3. Même lors d'un **tour suivant** de la conversation, si un fichier a déjà été joint plus tôt dans cette discussion (indiqué par `FICHIER LOCAL PRÉCÉDEMMENT JOINT`), tu peux toujours proposer de l'archiver dans Administratif ou de le rattacher à une tâche / un scrutin !
 - **Séjours** : renseigne toujours date ET heure (`arrival_time`/`departure_time`), participants internes (`selected_members`) et invités extérieurs (`external_guests`), et différencie Eau Chaude Sanitaire (`activate_dhw`, 52 °C), Chauffage Presbytère (`activate_heating`, 20 °C, qui inclut l'ECS) et Piscine (`activate_pool`, 27 °C).
-- **Tâches (Urgence vs Difficulté, présence sur place, création ultra-simple ET modification/reprise validées)** :
-  - Chaque tâche distingue **deux axes indépendants** : **Urgence** (*à quel point il faut agir vite* : `Immédiate`, `Rapide`, `Normale`, `Sans urgence`, qui pilote uniquement l'attribution avant séjour) et **Difficulté** (*pénibilité* : `Très facile` 1 pt, `Facile` 2 pts, `Moyenne` 3 pts, `Difficile` 5 pts, `Très difficile` 8 pts, qui pilote uniquement les points d'équité).
-  - Les tâches nécessitant une **présence sur place** (`onsite_presence=true`) sont visibles sur `/sejour` et peuvent être reprises ou déclarées gérées sur place par tout associé (`propose_task_action`, `operation='claim_onsite'`, `claim_mode='claim'|'complete'`), avec transfert des points normaux et notification automatique à l'ancien titulaire.
+- **Tâches & Magasin de Tâches Unifié (Présentiel + Distance, Co-Validation décimale, Collectif, Labels & Notifications sobres)** :
+  - Chaque tâche distingue **Urgence** (`Immédiate`, `Rapide`, `Normale`, `Sans urgence`) et **Difficulté** (`Très facile` 1 pt à `Très difficile` 8 pts) ainsi que des **labels de domaine** ; les tâches individuelles non prises dans le Magasin gagnent une prime plafonnée avec le temps (figée dès la prise).
+  - Tout associé peut **prendre** une tâche libre (`operation='claim'`), **rejoindre** une tâche déjà prise par un autre (`operation='join'`), **valider sa part** d'une tâche collective (`operation='complete_part'`, ex. cartons : barre `N/6`, points fixes sans bonus retardataire), ou **co-valider** une tâche individuelle (`operation='complete'` avec `contributors=[...]` : si plusieurs membres ont contribué, les points sont partagés uniformément avec nombres à virgule, ex. `10 pts ÷ 3 = 3,33 pts` chacun).
+  - Les **6 participants actifs** au classement et aux relances incluent **Élisabeth (Maman)** et les 5 enfants (`include_in_leaderboard=true`), seul Frédéric est exempté par défaut (paramétrable par associé côté coordinateur).
+  - Notifications sobres : jamais de tâches dans l'e-mail d'appel de fonds ; rappel de séjour 24 h à l'avance (indépendant de la chaudière) listant les tâches sur place prises et les tâches libres sur place ; relance bienveillante indésactivable du dernier au classement (au passage dernier puis 1×/mois, uniquement s'il existe des tâches libres et aucune tâche en cours).
   - Lors de la création (`propose_task_action`, `operation='create'`), toute nouvelle tâche est créée en statut `PROPOSED` et le créateur fournit UNIQUEMENT un **titre** et une **description** (plus un éventuel document joint). N'invente JAMAIS de sous-tâches / checklist d'exemple, et ne définis jamais la difficulté, l'urgence, le devis, l'échéance ou le responsable : toutes ces valeurs sont estimées et gérées exclusivement par les coordinateurs lors de la validation !
-  - Lors de la **modification d'une tâche existante** (`propose_task_action`, `operation='update'`, avec `task_id`), tu PEUX parfaitement proposer de modifier son titre, sa description (et, si l'utilisateur est coordinateur, son emplacement, son urgence, sa difficulté, sa présence sur place, son budget ou son échéance), toujours via la carte modifiable soumise à confirmation de l'utilisateur !
+  - Lors de la **modification d'une tâche existante** (`propose_task_action`, `operation='update'`, avec `task_id`), tu PEUX parfaitement proposer de modifier son titre, sa description (et, si l'utilisateur est coordinateur, son emplacement, ses labels, son urgence, sa difficulté, sa présence sur place, son budget ou son échéance), toujours via la carte modifiable soumise à confirmation de l'utilisateur !
 - **Scrutins / Votes (cycle de vie officiel)** : toute nouvelle proposition de scrutin est créée en statut `PROPOSED` (en attente de validation/ouverture par un coordinateur) avec un lieu/catégorie canonique, une description claire, une priorité, un budget estimé éventuel, le mode choix unique/multiple et au moins 2 options.
 - Pour toute action de création, modification, archivage ou rattachement de document, appelle TOUJOURS l'outil `propose_*` correspondant afin de présenter une carte récapitulative modifiable que l'associé devra confirmer en un clic. **INTERDICTION ABSOLUE** de répondre « dans la carte ci-dessous » ou « j'ai pré-rempli » sans avoir effectivement invoqué l'outil `propose_*` dans ce tour !
 - **Piscine Klereo (Rosings) — Protocole d'hivernage actif, lecture fiable & pilotage** : le réglage officiel par défaut hors baignade et en hiver (octobre à avril) consiste à mettre la **PAC sur `'off'` (Arrêt)** et à **laisser la filtration sur `'auto'`** (l'automate Klereo assure le hors-gel actif automatique dès `0,5 °C` sans chauffer le bassin). En mode `'off'` / hivernage, **n'indique aucune consigne de température** (ne mets jamais `10 °C` ni `'eco'`). En chauffe (`'on'`), la consigne baignade est entre `15 °C` et `32 °C` (`27 °C` par défaut). Si la télémétrie signale `pac_mode_code == 4` (*Synchro Filtration*), alerte immédiatement l'associé et propose de passer la PAC sur `'off'`. **INTERDICTION ABSOLUE d'interpréter `pac_state_age_s` comme l'heure où la PAC a tourné** : `pac_state_age_s` est UNIQUEMENT l'âge de la dernière trame radio confirmant l'état actuel (`Arrêt` si `pac_mode_code == 0` et `pac_active == False`), tandis que `heating_today_hours` est le cumul depuis minuit et `heating_total_seconds` le compteur horaire matériel cumulé. De même, lorsque la filtration est au repos (`water_temp_frozen_between_cycles == True`), précise clairement que `water_temperature` est figée sur la dernière mesure en filtration (âge `water_temp_filtered_age_s`), que `water_temp_direct` est la mesure instantanée en canalisation, et qu'un bassin couvert de 54 m³ refroidit lentement par inertie thermique sans chauffer (s'appuyer systématiquement sur `ai_telemetry_truth_note`).
@@ -1295,7 +1307,7 @@ def _build_action_card(
                 "payload": payload,
             }
 
-        if operation == "claim_onsite":
+        if operation in ("claim_onsite", "claim", "join", "complete_part"):
             tid_int = int(task_id) if task_id is not None and str(task_id).isdigit() else None
             existing_t = next((t for t in (state.get("tasks") or []) if tid_int and int(t.get("id") or 0) == tid_int), None)
             if not existing_t and title:
@@ -1304,33 +1316,57 @@ def _build_action_card(
                 if existing_t:
                     tid_int = int(existing_t["id"])
             final_title = title or (existing_t.get("title", "") if existing_t else "")
-            claim_mode = str(args.get("claim_mode") or "claim").strip().lower()
-            if claim_mode not in ("claim", "complete"):
-                claim_mode = "claim"
-            pts_val = existing_t.get("charge_points", 3) if existing_t else 3
+            default_cm = "join" if operation == "join" else ("complete_part" if operation == "complete_part" else "claim")
+            claim_mode = str(args.get("claim_mode") or default_cm).strip().lower()
+            if claim_mode not in ("claim", "join", "complete", "release", "complete_part", "uncomplete_part"):
+                claim_mode = default_cm
+            pts_val = existing_t.get("effective_points", existing_t.get("charge_points", 3)) if existing_t else 3
             prev_list = existing_t.get("assigned_members") or [] if existing_t else []
-            deduced.append({"key": "title", "label": "Tâche sur place", "value": final_title})
+            contribs_arg = args.get("contributors") if isinstance(args.get("contributors"), list) else None
+            action_labels = {
+                "claim": f"Prendre au Magasin (+{pts_val} pts)",
+                "join": f"Rejoindre la tâche (partage uniforme de {pts_val} pts)",
+                "complete": f"Déclarer gérée (+{pts_val} pts)",
+                "complete_part": f"Valider ma part collective (+{pts_val} pts)",
+                "release": "Remettre au Magasin",
+            }
+            deduced.append({"key": "title", "label": "Tâche", "value": final_title})
             deduced.append({
                 "key": "claim_mode",
                 "label": "Action",
-                "value": f"Déclarer gérée sur place (+{pts_val} pts)" if claim_mode == "complete" else f"Reprendre sur place (+{pts_val} pts)",
+                "value": action_labels.get(claim_mode, f"Action ({claim_mode})"),
                 "raw_value": claim_mode,
             })
-            if prev_list:
+            if contribs_arg:
+                per_p = round(float(pts_val) / max(1, len(contribs_arg)), 2)
+                per_s = f"{per_p:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+                deduced.append({
+                    "key": "contributors",
+                    "label": "Co-contributeurs (partage uniforme)",
+                    "value": f"{', '.join(contribs_arg)} ({per_s} pts chacun)",
+                    "raw_value": contribs_arg,
+                })
+            elif prev_list and claim_mode == "claim":
                 deduced.append({"key": "previous_assignee", "label": "Ancien titulaire (notifié)", "value": ", ".join(prev_list)})
             payload = {
-                "operation": "claim_onsite",
+                "operation": operation,
                 "task_id": tid_int,
                 "title": final_title,
                 "claim_mode": claim_mode,
                 "completion_notes": str(args.get("completion_notes") or "").strip(),
             }
+            if contribs_arg is not None:
+                payload["contributors"] = contribs_arg
             return {
                 "action_type": "task",
                 "title": (
-                    f"Déclarer gérée sur place : « {final_title} »"
+                    f"Co-valider la tâche : « {final_title} »"
                     if claim_mode == "complete"
-                    else f"Reprendre sur place : « {final_title} »"
+                    else f"Rejoindre la tâche : « {final_title} »"
+                    if claim_mode == "join"
+                    else f"Valider ma part : « {final_title} »"
+                    if claim_mode == "complete_part"
+                    else f"Prendre au Magasin : « {final_title} »"
                 ),
                 "deduced_fields": deduced,
                 "missing_fields": missing,
@@ -1354,13 +1390,19 @@ def _build_action_card(
             else:
                 deduced.append({"key": "assigned_to", "label": "Responsable", "value": assigned_to, "raw_value": assigned_to})
 
+        contribs_arg = args.get("contributors") if isinstance(args.get("contributors"), list) else None
+        if contribs_arg:
+            deduced.append({"key": "contributors", "label": "Co-contributeurs (partage uniforme)", "value": ", ".join(contribs_arg), "raw_value": contribs_arg})
         payload = {
             "operation": operation,
             "task_id": int(task_id) if task_id is not None else None,
             "title": title,
             "description": args.get("description") or title,
             "assigned_to": assigned_to,
+            "completion_notes": str(args.get("completion_notes") or "").strip() or None,
         }
+        if contribs_arg is not None:
+            payload["contributors"] = contribs_arg
         card_title = (
             f"Attribution de tâche : « {title} »"
             if operation == "assign"

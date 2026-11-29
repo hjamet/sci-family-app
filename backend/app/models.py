@@ -40,6 +40,9 @@ class Member(Base):
     notif_calls_for_funds = synonym("notif_new_invoices")
     notif_invoice_approval_request = Column(Boolean, default=False, nullable=True)
     payment_reference = Column(String(50), unique=True, index=True, nullable=True)  # ex: "HLV-HENRI"
+    include_in_leaderboard = Column(Boolean, default=True, nullable=False, server_default="1")  # Inclusion dans le classement & relances d'équité (Élisabeth=True, Frédéric=False)
+    last_rank_reminder_at = Column(DateTime, nullable=True)  # Dernier e-mail de relance « dernier au classement » (cadence mensuelle)
+    was_last_in_leaderboard = Column(Boolean, default=False, nullable=False, server_default="0")  # Transition vers la dernière place du classement
 
     tasks = relationship("Task", back_populates="assignee", foreign_keys="Task.assignee_id")
     task_comments = relationship("TaskComment", back_populates="author", foreign_keys="TaskComment.author_id")
@@ -172,6 +175,7 @@ class Reservation(Base):
     accepts_extra_family = Column(Boolean, default=True, nullable=True)
     cohabitation_type = Column(String(50), default="total", nullable=True)  # total, other_building, exclusive
     notes = Column(Text, nullable=True)
+    stay_reminder_24h_sent_at = Column(DateTime, nullable=True)  # Horodatage d'envoi idempotent du rappel de séjour J-1 (24 h avant)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     property = relationship("Property", back_populates="reservations")
@@ -323,9 +327,11 @@ class Task(Base):
     complexity = Column(String(50), default="Moyenne")  # Difficulté : Très facile, Facile, Moyenne, Difficile, Très difficile (ex: Négligeable..Très élevée)
     charge_points = Column(Integer, default=3, nullable=True)  # Barème: 1, 2, 3, 5, 8 points
     published_at = Column(DateTime, nullable=True)  # Date d'entrée dans le Magasin de tâches (base des enchères temporelles)
-    locked_points = Column(Integer, nullable=True)  # Points figés au moment où un associé prend la tâche (anti-farming)
+    locked_points = Column(Float, nullable=True)  # Points figés au moment où un associé prend la tâche (anti-farming)
     is_collective = Column(Boolean, default=False, nullable=False, server_default="0")  # Tâche collective où chacun coche sa part
     collective_completions = Column(Text, nullable=True)  # JSON dict: {"Henri Jamet": "2026-11-29T18:00:00Z", ...}
+    labels = Column(Text, nullable=True)  # JSON array de labels de domaine / compétences : ["Bricolage", "Artisan & Devis"]
+    contributors = Column(Text, nullable=True)  # JSON array des co-contributeurs lors de la co-validation (partage uniforme décimal)
     budget = Column(Float, default=0.0, nullable=True)
     budget_notes = Column(String(255), nullable=True)
     assignee_id = Column(Integer, ForeignKey("members.id", ondelete="SET NULL"), nullable=True)

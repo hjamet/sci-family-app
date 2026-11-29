@@ -190,6 +190,54 @@ export const DEFAULT_COLLECTIVE_MEMBERS = [
   'Eugénie Jamet',
 ];
 
+export const TASK_DOMAIN_LABELS = [
+  'Artisan & Devis',
+  'Bricolage',
+  'Administratif',
+  'Factures & Banque',
+  'Domotique',
+  'Jardin & Extérieurs',
+  'Piscine',
+  'Rangement & Tri',
+  'Saisonnier',
+];
+
+export function formatPointsFr(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return '0';
+  const rounded = Math.round(num * 100) / 100;
+  if (Math.abs(rounded - Math.round(rounded)) < 1e-6) {
+    return String(Math.round(rounded));
+  }
+  return rounded.toFixed(2).replace(/\.?0+$/, '').replace('.', ',');
+}
+
+export function getTaskPointsShare(task) {
+  const ptsMeta = getTaskPointsMeta(task);
+  if (task?.points_share && typeof task.points_share === 'object') {
+    return {
+      totalPoints: Number(task.points_share.total_points ?? ptsMeta.effectivePoints),
+      participantCount: Number(task.points_share.participant_count ?? 0),
+      participants: Array.isArray(task.points_share.participants) ? task.points_share.participants : [],
+      perMemberShare: Number(task.points_share.per_member_share ?? ptsMeta.effectivePoints),
+      shares: task.points_share.shares || {},
+    };
+  }
+  const list = Array.isArray(task?.contributors) && task.contributors.length > 0
+    ? task.contributors
+    : (Array.isArray(task?.assigned_members) ? task.assigned_members.filter(Boolean) : []);
+  const count = list.length;
+  const total = ptsMeta.effectivePoints;
+  const perMemberShare = count > 0 ? Math.round((total / count) * 100) / 100 : total;
+  return {
+    totalPoints: total,
+    participantCount: count,
+    participants: list,
+    perMemberShare,
+    shares: {},
+  };
+}
+
 const MARKET_STEP_DAYS = {
   'Immédiate': 2,
   'Rapide': 4,

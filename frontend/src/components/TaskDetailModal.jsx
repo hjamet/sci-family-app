@@ -31,6 +31,7 @@ import {
   DIFFICULTY_OPTIONS,
   DIFFICULTY_LEVELS,
   DEFAULT_COLLECTIVE_MEMBERS,
+  TASK_DOMAIN_LABELS,
   normalizeUrgency,
   normalizeDifficulty,
   getUrgencyMeta,
@@ -40,6 +41,8 @@ import {
   isTaskInMarket,
   isTaskInOnsitePool,
   getTaskPointsMeta,
+  getTaskPointsShare,
+  formatPointsFr,
   getCollectiveProgress,
   hasUserDoneCollectivePart,
 } from '../utils/taskTaxonomy';
@@ -251,6 +254,16 @@ export default function TaskDetailModal({
   const [editRecurrenceUnit, setEditRecurrenceUnit] = useState('semaines');
   const [editAutoAssignByWorkload, setEditAutoAssignByWorkload] = useState(false);
   const [editIsCollective, setEditIsCollective] = useState(Boolean(initialTask?.is_collective));
+  const [editLabels, setEditLabels] = useState(() => (Array.isArray(initialTask?.labels) ? initialTask.labels : []));
+  const [customLabelInput, setCustomLabelInput] = useState('');
+
+  // Modale de Co-Validation (seul(e) ou avec aide + partage uniforme décimal des points)
+  const [coValOpen, setCoValOpen] = useState(false);
+  const [coValActionSource, setCoValActionSource] = useState('submit'); // 'submit' | 'claim_complete'
+  const [coValMode, setCoValMode] = useState('solo'); // 'solo' | 'shared'
+  const [coValContributors, setCoValContributors] = useState([]);
+  const [coValNotes, setCoValNotes] = useState('');
+  const [coValSubmitting, setCoValSubmitting] = useState(false);
   const [editPublishToMarket, setEditPublishToMarket] = useState(() => {
     if (isBugReportEffective || isVoteInitiative) return false;
     if (isNewTask) return true;
@@ -501,6 +514,8 @@ export default function TaskDetailModal({
     setViewOnsitePool(isTaskInMarket(t));
     setLeaveInOnsitePool(isNew ? true : (isTaskInMarket(t) || canonAssigned.length === 0));
     setEditIsCollective(Boolean(t.is_collective));
+    setEditLabels(Array.isArray(t.labels) ? t.labels.filter(Boolean) : []);
+    setCustomLabelInput('');
     setEditPublishToMarket(
       isBugReportEffective || isVoteInitiative
         ? false
@@ -921,22 +936,19 @@ export default function TaskDetailModal({
 
     let completionNotes = '';
     if (actionMode === 'complete') {
-      const note = window.prompt(
-        `Confirmez-vous avoir terminé « ${task.title} » (+${pts} pts) ?`
-        + (hasOtherOwner ? "\nL'ancien titulaire sera automatiquement prévenu." : '')
-        + '\n\nNote de réalisation (optionnelle) :',
-        ''
-      );
-      if (note === null) return;
-      completionNotes = note.trim();
+      openCoValidationModal('claim_complete');
+      return;
     } else if (actionMode === 'claim' && hasOtherOwner) {
       const ok = window.confirm(
-        `Reprendre la tâche « ${task.title} » (+${pts} pts) ?\nL'ancien titulaire en sera déchargé et prévenu.`
+        `Reprendre seul(e) la tâche « ${task.title} » (+${formatPointsFr(pts)} pts) ?\nL'ancien titulaire en sera déchargé et prévenu.`
       );
       if (!ok) return;
     } else if (actionMode === 'release') {
+      const assignedLen = Array.isArray(task?.assigned_members) ? task.assigned_members.length : 0;
       const ok = window.confirm(
-        `Remettre « ${task.title} » dans le Magasin libre-service pour qu'un autre associé puisse la prendre ?`
+        assignedLen > 1
+          ? `Vous retirer de « ${task.title} » ? Les autres participants conserveront la tâche.`
+          : `Remettre « ${task.title} » dans le Magasin libre-service pour qu'un autre associé puisse la prendre ?`
       );
       if (!ok) return;
     }
@@ -1205,6 +1217,7 @@ export default function TaskDetailModal({
         onsite_presence: editOnsitePresence,
         subject: editSubject,
         category: editSubject,
+        labels: editLabels,
         difficulty: isVoteInitiative ? 'Moyenne' : normalizeDifficulty(editComplexity),
         complexity: isVoteInitiative ? 'Moyenne' : normalizeDifficulty(editComplexity),
         charge_points: isVoteInitiative ? 3 : getDifficultyPoints(editComplexity),
@@ -1362,27 +1375,76 @@ export default function TaskDetailModal({
     }
   };
 
-  // Validation de la mission par l'associé en charge (Annotation 12)
-  const handleRequestValidation = async () => {
+  // Ouvre la modale de Co-Validation (seul(e) ou avec aide + partage uniforme décimal)
+  const COVAL_ALL_MEMBERS = [
+    'Henri Jamet',
+    'Joséphine Jamet',
+    'Hortense Jamet',
+    'Marguerite Jamet',
+    'Eugénie Jamet',
+    'Élisabeth Jamet',
+    'Frédéric Jamet',
+  ];
+
+  const openCoValidationModal = (source = 'submit') => {
+    const meFull = resolveMemberDisplayName(currentUserName) || currentUserName || 'Henri Jamet';
+    const existing = Array.isArray(task?.assigned_members)
+      ? task.assigned_members.map((m) => resolveMemberDisplayName(m) || m).filter(Boolean)
+      : [];
+    const merged = Array.from(new Set([meFull, ...existing]));
+    setCoValActionSource(source);
+    setCoValMode(merged.length > 1 ? 'shared' : 'solo');
+    setCoValContributors(merged);
+    setCoValNotes('');
+    setCoValOpen(true);
+  };
+
+  const handleConfirmCoValidation = async () => {
+    if (!task?.id || coValSubmitting) return;
+    const meFull = resolveMemberDisplayName(currentUserName) || currentUserName || 'Henri Jamet';
+    const finalContributors = coValMode === 'solo'
+      ? [meFull]
+      : (coValContributors.length > 0 ? Array.from(new Set(coValContributors)) : [meFull]);
+    const noteClean = coValNotes.trim();
+    const defaultNote = finalContributors.length > 1
+      ? `Co-validée par ${finalContributors.map((n) => n.split(' ')[0]).join(', ')} (partage uniforme des points).`
+      : `Mission validée par ${meFull.split(' ')[0]}.`;
+
+    setCoValSubmitting(true);
     try {
-      if (task?.id) {
+      let updatedTask = null;
+      if (coValActionSource === 'claim_complete') {
+        updatedTask = await claimTask(task.id, {
+          mode: 'complete',
+          contributors: finalContributors,
+          completion_notes: noteClean || defaultNote,
+        });
+      } else {
         await requestTaskValidation(task.id, {
-          completion_notes: `Mission validée par l'associé en charge (${currentUserName || 'associé en charge'}). En attente d'arbitrage pour archivage.`
+          contributors: finalContributors,
+          completion_notes: noteClean || defaultNote,
         });
         const refreshed = await fetchTaskById(task.id);
-        const updatedTask = (refreshed && refreshed.id) ? refreshed : { ...task, status: 'PENDING_VALIDATION' };
+        updatedTask = (refreshed && refreshed.id) ? refreshed : { ...task, status: 'PENDING_VALIDATION', contributors: finalContributors, assigned_members: finalContributors };
+      }
+      if (updatedTask && updatedTask.id) {
         setTask(updatedTask);
         syncEditFields(updatedTask);
-        if (onTaskUpdated) onTaskUpdated(updatedTask);
-      } else {
-        const updatedTask = { ...task, status: 'PENDING_VALIDATION' };
-        setTask(updatedTask);
+        if (Array.isArray(updatedTask.comments)) setComments(updatedTask.comments);
         if (onTaskUpdated) onTaskUpdated(updatedTask);
       }
+      setCoValOpen(false);
     } catch (err) {
-      console.error('Erreur validation mission:', err);
+      console.error('Erreur co-validation mission:', err);
       alert(err.message || 'Erreur lors de la validation de la mission.');
+    } finally {
+      setCoValSubmitting(false);
     }
+  };
+
+  // Validation de la mission par l'associé en charge (Annotation 12 -> Co-Validation)
+  const handleRequestValidation = () => {
+    openCoValidationModal('submit');
   };
 
   // Validation / Invalidation directes depuis la modale (Annotation 8 & 6)
@@ -1919,9 +1981,31 @@ export default function TaskDetailModal({
                     {task.title || (isVoteInitiative ? "Nouvelle initiative au vote" : "Nouvelle tâche")}
                   </h1>
                   <p className="font-body-md text-xs text-on-surface-variant">
-                    #{task.id || task.ref || '—'} · Difficulté {getDifficultyMeta(task.difficulty || task.complexity, task.charge_points).shortLabel} ({pointsMeta.basePoints} pt{pointsMeta.basePoints > 1 ? 's' : ''})
-                    {pointsMeta.bonusPoints > 0 ? ` + ${pointsMeta.bonusPoints} pt${pointsMeta.bonusPoints > 1 ? 's' : ''} d'attente` : ''}
+                    #{task.id || task.ref || '—'} · Difficulté {getDifficultyMeta(task.difficulty || task.complexity, task.charge_points).shortLabel} ({formatPointsFr(pointsMeta.basePoints)} pt{pointsMeta.basePoints > 1 ? 's' : ''})
+                    {pointsMeta.bonusPoints > 0 ? ` + ${formatPointsFr(pointsMeta.bonusPoints)} pt${pointsMeta.bonusPoints > 1 ? 's' : ''} d'attente` : ''}
+                    {!task.is_collective && getTaskPointsShare(task).participantCount > 1
+                      ? ` · Partagé : ${formatPointsFr(getTaskPointsShare(task).perMemberShare)} pts/pers.`
+                      : ''}
                   </p>
+                  {Array.isArray(task.labels) && task.labels.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      {task.labels.map((lbl) => (
+                        <span key={lbl} className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-medium border border-slate-200/80">
+                          {lbl}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {inMarket && Array.isArray(task.suggested_members) && task.suggested_members.length > 0 && (
+                    <p className="text-[11px] text-emerald-800/85 flex items-center gap-1 pt-0.5">
+                      <span className="material-symbols-outlined text-[14px]">auto_awesome</span>
+                      <span>
+                        Suggestion discrète (libre à tous) :{' '}
+                        <strong>{task.suggested_members.map((s) => s.prenom).join(', ')}</strong>
+                        {task.suggested_members[0]?.reason ? ` — ${task.suggested_members[0].reason}` : ''}
+                      </span>
+                    </p>
+                  )}
                 </div>
 
                 {/* ========================================================= */}
@@ -2075,24 +2159,43 @@ export default function TaskDetailModal({
                               </div>
                             )}
 
-                            {/* Actions Magasin unifiées (fonctionne À DISTANCE ET SUR PLACE) */}
+                            {/* Actions Magasin unifiées (fonctionne À DISTANCE ET SUR PLACE + multi-preneurs) */}
                             {isOpenTask && !isPendingValidation && !isProposed && (
                               <div className="flex flex-wrap items-center gap-2">
                                 {!isAssignedToCurrentUser ? (
                                   <>
-                                    <button
-                                      type="button"
-                                      disabled={claimingOnsite}
-                                      onClick={() => handleMarketAction('claim')}
-                                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-50"
-                                    >
-                                      <span className="material-symbols-outlined text-[16px]">
-                                        {inMarket ? 'add_shopping_cart' : 'pan_tool'}
-                                      </span>
-                                      <span>
-                                        {inMarket ? 'Je prends !' : 'Reprendre la tâche'} (+{pointsMeta.effectivePoints} pt{pointsMeta.effectivePoints > 1 ? 's' : ''})
-                                      </span>
-                                    </button>
+                                    {inMarket ? (
+                                      <button
+                                        type="button"
+                                        disabled={claimingOnsite}
+                                        onClick={() => handleMarketAction('claim')}
+                                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                                      >
+                                        <span className="material-symbols-outlined text-[16px]">add_shopping_cart</span>
+                                        <span>Je prends ! (+{formatPointsFr(pointsMeta.effectivePoints)} pt{pointsMeta.effectivePoints > 1 ? 's' : ''})</span>
+                                      </button>
+                                    ) : (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={claimingOnsite}
+                                          onClick={() => handleMarketAction('join')}
+                                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                                        >
+                                          <span className="material-symbols-outlined text-[16px]">group_add</span>
+                                          <span>Rejoindre la tâche</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={claimingOnsite}
+                                          onClick={() => handleMarketAction('claim')}
+                                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50"
+                                        >
+                                          <span className="material-symbols-outlined text-[15px]">pan_tool</span>
+                                          <span>Reprendre seul(e)</span>
+                                        </button>
+                                      </>
+                                    )}
                                     <button
                                       type="button"
                                       disabled={claimingOnsite}
@@ -2111,7 +2214,7 @@ export default function TaskDetailModal({
                                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-all cursor-pointer"
                                     >
                                       <span className="material-symbols-outlined text-[16px]">check_circle</span>
-                                      <span>Marquer terminée (+{pointsMeta.effectivePoints} pt{pointsMeta.effectivePoints > 1 ? 's' : ''})</span>
+                                      <span>Marquer terminée (+{formatPointsFr(pointsMeta.effectivePoints)} pt{pointsMeta.effectivePoints > 1 ? 's' : ''})</span>
                                     </button>
                                     <button
                                       type="button"
@@ -2120,7 +2223,7 @@ export default function TaskDetailModal({
                                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50"
                                     >
                                       <span className="material-symbols-outlined text-[15px]">storefront</span>
-                                      <span>Remettre au magasin</span>
+                                      <span>{Array.isArray(task?.assigned_members) && task.assigned_members.length > 1 ? 'Me retirer' : 'Remettre au magasin'}</span>
                                     </button>
                                   </>
                                 )}
@@ -3028,6 +3131,83 @@ export default function TaskDetailModal({
                     </div>
                   )}
 
+                  {/* Labels de domaine / compétences (suggère automatiquement les associés pertinents) */}
+                  {!isVoteInitiative && (
+                    <div className="space-y-2 pt-1">
+                      <label className="font-label-md text-xs font-semibold text-on-surface block">
+                        Labels de domaine (optionnel)
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {TASK_DOMAIN_LABELS.map((lbl) => {
+                          const active = editLabels.includes(lbl);
+                          return (
+                            <button
+                              key={lbl}
+                              type="button"
+                              onClick={() =>
+                                setEditLabels((prev) =>
+                                  prev.includes(lbl) ? prev.filter((x) => x !== lbl) : [...prev, lbl]
+                                )
+                              }
+                              className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-emerald-700 text-white border-emerald-700'
+                                  : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          );
+                        })}
+                        {editLabels
+                          .filter((l) => !TASK_DOMAIN_LABELS.includes(l))
+                          .map((custom) => (
+                            <button
+                              key={custom}
+                              type="button"
+                              onClick={() => setEditLabels((prev) => prev.filter((x) => x !== custom))}
+                              className="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-700 text-white border border-emerald-700 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <span>{custom}</span>
+                              <span className="material-symbols-outlined text-[13px]">close</span>
+                            </button>
+                          ))}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={customLabelInput}
+                          onChange={(e) => setCustomLabelInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const clean = customLabelInput.trim();
+                              if (clean && !editLabels.includes(clean)) {
+                                setEditLabels((prev) => [...prev, clean]);
+                              }
+                              setCustomLabelInput('');
+                            }
+                          }}
+                          placeholder="Ajouter un label libre (Entrée)..."
+                          className="flex-1 bg-white dark:bg-slate-800 rounded-lg px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-primary"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const clean = customLabelInput.trim();
+                            if (clean && !editLabels.includes(clean)) {
+                              setEditLabels((prev) => [...prev, clean]);
+                            }
+                            setCustomLabelInput('');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+                        >
+                          Ajouter
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Annotation 3 : Sous-tâches & Checklists */}
                   <div className="space-y-2 pt-1">
                     <div className="flex items-center justify-between">
@@ -3633,6 +3813,160 @@ export default function TaskDetailModal({
               >
                 <span className="material-symbols-outlined text-[16px]">check</span>
                 <span>Appliquer l'import</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modale de Co-Validation (Seul(e) ou Avec aide + Partage uniforme décimal des points) */}
+      {coValOpen && (
+        <div
+          className="fixed inset-0 z-[10120] bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => !coValSubmitting && setCoValOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="coval-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 id="coval-modal-title" className="text-base font-bold text-slate-900 dark:text-white">
+                  Valider « {task?.title} »
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Avez-vous travaillé seul(e) dessus ou d'autres personnes vous ont-elles aidé(e) ?
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !coValSubmitting && setCoValOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setCoValMode('solo')}
+                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                  coValMode === 'solo'
+                    ? 'bg-emerald-50 border-emerald-500 text-emerald-950 ring-1 ring-emerald-500'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <div className="text-xs font-bold">Seul(e)</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  +{formatPointsFr(pointsMeta.effectivePoints)} pt{pointsMeta.effectivePoints > 1 ? 's' : ''} pour vous
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCoValMode('shared')}
+                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                  coValMode === 'shared'
+                    ? 'bg-emerald-50 border-emerald-500 text-emerald-950 ring-1 ring-emerald-500'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <div className="text-xs font-bold">Avec de l'aide</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">Partage uniforme décimal</div>
+              </button>
+            </div>
+
+            {coValMode === 'shared' && (
+              <div className="space-y-2.5">
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Sélectionnez tous les participants ayant contribué :
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {COVAL_ALL_MEMBERS.map((memberName) => {
+                    const selected = coValContributors.includes(memberName);
+                    const hadClaimed = Array.isArray(task?.assigned_members) && task.assigned_members.some(
+                      (a) => (resolveMemberDisplayName(a) || a) === memberName
+                    );
+                    return (
+                      <button
+                        key={memberName}
+                        type="button"
+                        onClick={() => {
+                          setCoValContributors((prev) => {
+                            if (prev.includes(memberName)) {
+                              const next = prev.filter((x) => x !== memberName);
+                              return next.length > 0 ? next : prev;
+                            }
+                            return [...prev, memberName];
+                          });
+                        }}
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-emerald-700 text-white border-emerald-700'
+                            : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300'
+                        }`}
+                      >
+                        <span>{memberName.split(' ')[0]}</span>
+                        {hadClaimed && (
+                          <span className={`text-[10px] ${selected ? 'text-emerald-200' : 'text-slate-400'}`}>
+                            (inscrit)
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {(() => {
+                  const n = Math.max(1, coValContributors.length);
+                  const each = Math.round((pointsMeta.effectivePoints / n) * 100) / 100;
+                  return (
+                    <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-950 flex items-center justify-between gap-2">
+                      <span className="font-medium">
+                        {formatPointsFr(pointsMeta.effectivePoints)} pts ÷ {n} participant{n > 1 ? 's' : ''}
+                      </span>
+                      <span className="font-mono font-bold text-amber-900">
+                        {formatPointsFr(each)} pt{each > 1 ? 's' : ''} chacun
+                      </span>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                Note de réalisation (optionnelle)
+              </label>
+              <textarea
+                rows={2}
+                value={coValNotes}
+                onChange={(e) => setCoValNotes(e.target.value)}
+                placeholder="Ex. : Facture ajoutée, réparation testée et validée..."
+                className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={coValSubmitting}
+                onClick={() => setCoValOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={coValSubmitting}
+                onClick={handleConfirmCoValidation}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white inline-flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-[16px]">check_circle</span>
+                <span>{coValSubmitting ? 'Envoi...' : 'Confirmer la validation'}</span>
               </button>
             </div>
           </div>

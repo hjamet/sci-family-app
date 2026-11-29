@@ -56,6 +56,7 @@ def seed_database(db: Session = None, force: bool = False):
                     password=hash_password(os.getenv("USER_HENRI_PASS") or os.getenv("MEMBER_PASSWORD_HENRI", "N8xK9mP2vQ5rT7wY")),
                     role="Coordinateur Général",
                     is_coordinator=True,
+                    include_in_leaderboard=True,
                     avatar_color="cyan"
                 ),
                 Member(
@@ -65,6 +66,7 @@ def seed_database(db: Session = None, force: bool = False):
                     password=hash_password(os.getenv("USER_HORTENSE_PASS") or os.getenv("MEMBER_PASSWORD_HORTENSE", "Q2mK9vL5nR1wT7pY")),
                     role="Membre Associé",
                     is_coordinator=False,
+                    include_in_leaderboard=True,
                     avatar_color="rose"
                 ),
                 Member(
@@ -74,6 +76,7 @@ def seed_database(db: Session = None, force: bool = False):
                     password=hash_password(os.getenv("USER_MARGUERITE_PASS") or os.getenv("MEMBER_PASSWORD_MARGUERITE", "B4vL7nP1wR9tY2mK")),
                     role="Membre Associé",
                     is_coordinator=False,
+                    include_in_leaderboard=True,
                     avatar_color="purple"
                 ),
                 Member(
@@ -83,6 +86,7 @@ def seed_database(db: Session = None, force: bool = False):
                     password=hash_password(os.getenv("USER_EUGENIE_PASS") or os.getenv("MEMBER_PASSWORD_EUGENIE", "R9tY2mK9vL5nR1wP")),
                     role="Membre Associé",
                     is_coordinator=False,
+                    include_in_leaderboard=True,
                     avatar_color="amber"
                 ),
                 Member(
@@ -92,6 +96,7 @@ def seed_database(db: Session = None, force: bool = False):
                     password=hash_password(os.getenv("USER_JOSEPHINE_PASS") or os.getenv("MEMBER_PASSWORD_JOSEPHINE", "T7pY2mK9vL5nR1wQ")),
                     role="Coordinatrice Adjointe",
                     is_coordinator=True,
+                    include_in_leaderboard=True,
                     avatar_color="emerald"
                 ),
                 Member(
@@ -101,6 +106,7 @@ def seed_database(db: Session = None, force: bool = False):
                     password=hash_password(os.getenv("USER_MAMAN_PASS") or os.getenv("MEMBER_PASSWORD_MAMAN", "W1tY2mK9vL5nR1pT")),
                     role="Membre Associé",
                     is_coordinator=False,
+                    include_in_leaderboard=True,
                     avatar_color="teal"
                 ),
                 Member(
@@ -110,6 +116,7 @@ def seed_database(db: Session = None, force: bool = False):
                     password=hash_password(os.getenv("USER_FREDERIC_PASS") or os.getenv("MEMBER_PASSWORD_FREDERIC", "L5nR1wT7pY2mK9vQ")),
                     role="Membre Associé",
                     is_coordinator=False,
+                    include_in_leaderboard=False,
                     avatar_color="blue"
                 ),
             ]

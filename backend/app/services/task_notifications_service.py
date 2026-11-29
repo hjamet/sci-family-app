@@ -1,0 +1,459 @@
+"""
+Service dédié aux notifications intelligentes du Magasin de tâches (zéro spam) :
+1. Rappel de séjour 24 h à l'avance (indépendant de l'allumage de la chaudière) :
+   rappelle le séjour du lendemain, liste les tâches sur place déjà prises par l'associé
+   et propose des tâches sur place libres au Magasin.
+2. Relance bienveillante du dernier au classement (indésactivable, rythmée sans spam) :
+   - Déclenchée au moment où un associé inclus dans le classement devient dernier,
+     puis rappel mensuel (30 jours) tant qu'il reste dernier.
+   - Garde-fous de bon sens :
+     (a) au moins 1 tâche libre dans le Magasin ;
+     (b) l'associé n'a pas déjà de tâche active en cours ;
+     (c) écart non négligeable (>= 1,5 pt par rapport à la moyenne familiale / 2e dernier).
+3. Jamais aucune tâche n'est ajoutée dans l'e-mail d'appel de fonds.
+"""
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+import json
+import logging
+from zoneinfo import ZoneInfo
+
+from sqlalchemy.orm import Session
+
+from ..models import Member, Notification, Reservation, Task
+from .email_service import (
+    MAINTENANCE_EMAIL_REDIRECT_ONLY,
+    send_last_place_reminder_email,
+    send_stay_24h_reminder_email,
+)
+from .workload_balancer import (
+    ACTIVE_STATUSES,
+    CANCELLED_STAY_STATUSES,
+    canonicalize_member_display,
+    canonicalize_member_token,
+    compute_task_market_value,
+    compute_task_similarity_suggestions,
+    is_exempt_member,
+    is_member_assigned_to_task,
+    normalize_status,
+    _reservation_involves_member,
+)
+
+logger = logging.getLogger("sci_api.task_notifications")
+
+LAST_PLACE_MONTHLY_INTERVAL_DAYS = 30
+LAST_PLACE_MIN_GAP_POINTS = 1.5
+STAY_REMINDER_MIN_HOURS_AHEAD = 12.0
+STAY_REMINDER_MAX_HOURS_AHEAD = 30.0
+
+
+def _create_bell_notification(
+    db: Session,
+    member_id: int,
+    title: str,
+    description: str,
+    notif_type: str,
+    link_path: str,
+    link_id: Optional[str] = None,
+    email_entry: Optional[Dict[str, Any]] = None,
+) -> Notification:
+    notif = Notification(
+        member_id=member_id,
+        title=title,
+        description=description,
+        type=notif_type,
+        link_path=link_path,
+        link_id=link_id,
+        email_entry=json.dumps(email_entry, ensure_ascii=False) if email_entry else None,
+        is_read=False,
+    )
+    db.add(notif)
+    return notif
+
+
+def dispatch_stay_24h_reminders(
+    db: Session,
+    now_paris: Optional[datetime] = None,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """
+    Envoie le rappel de séjour 24 h avant l'arrivée (fenêtre [12 h, 30 h] avant arrival_dt,
+    totalement découplé du préchauffage chaudière) avec :
+    - rappel du séjour de demain ;
+    - tâches sur place déjà prises par la personne ;
+    - top 5 des tâches sur place libres dans le Magasin pour faire avancer son quota de points.
+    Idempotent via `Reservation.stay_reminder_24h_sent_at`.
+    """
+    tz_paris = ZoneInfo("Europe/Paris")
+    ref_paris = now_paris or datetime.now(tz_paris)
+    if ref_paris.tzinfo is None:
+        ref_paris = ref_paris.replace(tzinfo=tz_paris)
+
+    all_members = db.query(Member).order_by(Member.id.asc()).all()
+    all_tasks = db.query(Task).all()
+    reservations = db.query(Reservation).filter(
+        Reservation.stay_reminder_24h_sent_at.is_(None)
+    ).all()
+
+    # Tâches sur place disponibles dans le Magasin (triées par valeur décroissante)
+    available_onsite: List[Dict[str, Any]] = []
+    active_onsite_tasks: List[Task] = []
+    for t in all_tasks:
+        st_norm = normalize_status(t.status)
+        if st_norm not in ACTIVE_STATUSES:
+            continue
+        if not bool(getattr(t, "onsite_presence", True)):
+            continue
+        active_onsite_tasks.append(t)
+        mv = compute_task_market_value(t)
+        if mv["is_in_market"]:
+            available_onsite.append({
+                "id": t.id,
+                "title": t.title,
+                "subject": t.subject or "Domaine",
+                "base_points": mv["base_points"],
+                "bonus_points": mv["bonus_points"],
+                "effective_points": mv["effective_points"],
+                "onsite_presence": True,
+            })
+    available_onsite.sort(key=lambda x: (-float(x["effective_points"]), x["id"]))
+
+    sent_items: List[Dict[str, Any]] = []
+    skipped_items: List[Dict[str, Any]] = []
+
+    for res in reservations:
+        if normalize_status(res.status) in CANCELLED_STAY_STATUSES:
+            continue
+        if normalize_status(res.status) != "CONFIRMEE":
+            continue
+        arr_time = (res.arrival_time or "15:00").strip()[:5]
+        try:
+            arrival_dt = datetime.strptime(f"{str(res.start_date)[:10]} {arr_time}", "%Y-%m-%d %H:%M").replace(tzinfo=tz_paris)
+        except ValueError:
+            continue
+
+        hours_until = (arrival_dt - ref_paris).total_seconds() / 3600.0
+        if not (STAY_REMINDER_MIN_HOURS_AHEAD <= hours_until <= STAY_REMINDER_MAX_HOURS_AHEAD):
+            continue
+
+        involved_members = [m for m in all_members if _reservation_involves_member(res, m)]
+        if not involved_members:
+            skipped_items.append({"reservation_id": res.id, "reason": "no_matching_member"})
+            continue
+
+        prop_name = res.property_name or (res.property.name if res.property else "Domaine d'Hellenvilliers")
+        res_notified_any = False
+
+        for member in involved_members:
+            m_prenom, m_name = canonicalize_member_display(member)
+            assigned_for_member: List[Dict[str, Any]] = []
+            for t in active_onsite_tasks:
+                if is_member_assigned_to_task(member, t):
+                    mv = compute_task_market_value(t)
+                    assigned_for_member.append({
+                        "id": t.id,
+                        "title": t.title,
+                        "subject": t.subject or "Domaine",
+                        "base_points": mv["base_points"],
+                        "effective_points": mv["effective_points"],
+                    })
+
+            allow_email = bool(
+                getattr(member, "notif_stay_reminder", True)
+                and member.email
+                and not MAINTENANCE_EMAIL_REDIRECT_ONLY
+            )
+
+            entry_info = {
+                "reservation_id": res.id,
+                "member_id": member.id,
+                "member_name": m_name,
+                "property_name": prop_name,
+                "start_date": res.start_date,
+                "hours_until_arrival": round(hours_until, 1),
+                "assigned_onsite_count": len(assigned_for_member),
+                "available_onsite_count": len(available_onsite),
+                "would_send_email": allow_email,
+            }
+
+            if dry_run:
+                sent_items.append(entry_info)
+                continue
+
+            mail_res = send_stay_24h_reminder_email(
+                to_email=member.email or f"{m_prenom.lower()}@sci-familiale.fr",
+                recipient_name=m_prenom,
+                property_name=prop_name,
+                start_date=res.start_date,
+                end_date=res.end_date,
+                arrival_time=arr_time,
+                assigned_onsite_tasks=assigned_for_member,
+                available_onsite_tasks=available_onsite[:5],
+                actually_send=allow_email,
+            )
+            email_entry = mail_res.get("_email_dispatched") if isinstance(mail_res, dict) else None
+            _create_bell_notification(
+                db=db,
+                member_id=member.id,
+                title=f"Rappel séjour demain : {prop_name}",
+                description=(
+                    f"Votre séjour commence demain ({res.start_date} à {arr_time}). "
+                    f"{len(assigned_for_member)} tâche(s) sur place prise(s) · {len(available_onsite)} libre(s) au Magasin."
+                ),
+                notif_type="sejour",
+                link_path="/sejour",
+                link_id=str(res.id),
+                email_entry=email_entry,
+            )
+            entry_info["email_status"] = mail_res.get("status") if isinstance(mail_res, dict) else "unknown"
+            sent_items.append(entry_info)
+            res_notified_any = True
+
+        if not dry_run and res_notified_any:
+            res.stay_reminder_24h_sent_at = datetime.utcnow()
+
+    if not dry_run and sent_items:
+        db.commit()
+
+    return {
+        "dry_run": dry_run,
+        "evaluated_at": ref_paris.isoformat(),
+        "available_onsite_count": len(available_onsite),
+        "reminders_count": len(sent_items),
+        "reminders": sent_items,
+        "skipped": skipped_items,
+    }
+
+
+def evaluate_last_place_reminders(
+    db: Session,
+    now_utc: Optional[datetime] = None,
+    dry_run: bool = False,
+    trigger_source: str = "cron",
+) -> Dict[str, Any]:
+    """
+    Évalue le classement des associés inclus (`include_in_leaderboard == True`) et envoie une relance
+    bienveillante (non désactivable par préférence utilisateur, hors exclusion coordinateur du classement) :
+    - Au moment où un associé devient dernier du classement ;
+    - Puis 1 rappel mensuel (30 jours) tant qu'il reste dernier.
+    Garde-fous anti-spam :
+    - Zéro envoi s'il n'y a aucune tâche libre dans le Magasin ;
+    - Zéro envoi si l'écart par rapport à la moyenne familiale est négligeable (< 1,5 pt) ;
+    - Zéro envoi si la personne dernière a déjà au moins 1 tâche active en cours.
+    """
+    ref_utc = now_utc or datetime.utcnow()
+    if ref_utc.tzinfo is not None:
+        ref_utc = ref_utc.astimezone(timezone.utc).replace(tzinfo=None)
+
+    from .toaster_service import compute_family_leaderboard
+
+    all_members = db.query(Member).order_by(Member.id.asc()).all()
+    members_by_id = {m.id: m for m in all_members}
+    all_tasks = db.query(Task).all()
+
+    # Tâches libres du Magasin (triées par valeur décroissante)
+    free_market_tasks: List[Task] = []
+    for t in all_tasks:
+        mv = compute_task_market_value(t)
+        if mv["is_in_market"]:
+            free_market_tasks.append(t)
+    free_market_tasks.sort(key=lambda x: (-float(compute_task_market_value(x)["effective_points"]), x.id))
+
+    lb = compute_family_leaderboard(db, period="all")
+    lb_entries = lb.get("members", [])
+
+    # Uniquement les associés participant au classement et aux relances
+    eligible_entries: List[Dict[str, Any]] = []
+    for entry in lb_entries:
+        m_obj = members_by_id.get(entry.get("member_id"))
+        if not m_obj or is_exempt_member(m_obj):
+            continue
+        eligible_entries.append(entry)
+
+    if len(eligible_entries) < 2:
+        return {
+            "dry_run": dry_run,
+            "trigger_source": trigger_source,
+            "free_tasks_count": len(free_market_tasks),
+            "sent_count": 0,
+            "sent": [],
+            "skipped": [{"reason": "not_enough_eligible_members"}],
+        }
+
+    # Classement par points de charge réalisés croissants (le dernier = moins de points réalisés, tie-break score_taches puis ratio)
+    ordered_asc = sorted(
+        eligible_entries,
+        key=lambda e: (
+            float(e.get("charge_points_completed", 0.0)),
+            float(e.get("score_taches", 0.0)),
+            float(e.get("ratio", 0.0)),
+        ),
+    )
+
+    min_pts = float(ordered_asc[0].get("charge_points_completed", 0.0))
+    family_avg = round(
+        sum(float(e.get("charge_points_completed", 0.0)) for e in eligible_entries) / float(len(eligible_entries)),
+        2,
+    )
+    second_lowest_pts = float(ordered_asc[1].get("charge_points_completed", 0.0))
+
+    # Identifier strictement le(s) dernier(s) ex-aequo
+    last_member_ids = {
+        int(e["member_id"])
+        for e in ordered_asc
+        if abs(float(e.get("charge_points_completed", 0.0)) - min_pts) < 1e-6
+    }
+    # Si tout le monde est à égalité (ex. tous à 0 pt) => personne n'est "en retard"
+    all_tied = len(last_member_ids) >= len(eligible_entries)
+
+    sent_list: List[Dict[str, Any]] = []
+    skipped_list: List[Dict[str, Any]] = []
+    state_changed = False
+
+    for entry in eligible_entries:
+        m_id = int(entry["member_id"])
+        member = members_by_id[m_id]
+        m_prenom, m_name = canonicalize_member_display(member)
+        is_last = (m_id in last_member_ids) and not all_tied
+
+        if not is_last:
+            if getattr(member, "was_last_in_leaderboard", False):
+                if not dry_run:
+                    member.was_last_in_leaderboard = False
+                    state_changed = True
+            continue
+
+        # Garde-fou 1 : aucune tâche libre dans le Magasin
+        if len(free_market_tasks) == 0:
+            skipped_list.append({"member_id": m_id, "member_name": m_name, "reason": "no_free_tasks_in_market"})
+            continue
+
+        # Garde-fou 2 : écart négligeable par rapport à la moyenne familiale ET au 2e dernier
+        gap_vs_avg = max(0.0, family_avg - min_pts)
+        gap_vs_second = max(0.0, second_lowest_pts - min_pts)
+        if gap_vs_avg < LAST_PLACE_MIN_GAP_POINTS and gap_vs_second < LAST_PLACE_MIN_GAP_POINTS:
+            skipped_list.append({
+                "member_id": m_id,
+                "member_name": m_name,
+                "reason": f"negligible_gap (points={min_pts}, avg={family_avg})",
+            })
+            continue
+
+        # Garde-fou 3 : l'associé a déjà au moins une tâche individuelle active en cours
+        # (une tâche collective familiale non encore cochée ne doit PAS bloquer la relance du Magasin)
+        individual_active_cnt = sum(
+            1
+            for t_act in all_tasks
+            if not bool(getattr(t_act, "is_collective", False))
+            and normalize_status(getattr(t_act, "status", "")) in ACTIVE_STATUSES
+            and is_member_assigned_to_task(member, t_act)
+        )
+        if individual_active_cnt >= 1:
+            skipped_list.append({
+                "member_id": m_id,
+                "member_name": m_name,
+                "reason": f"already_has_active_task (active={individual_active_cnt})",
+            })
+            continue
+
+        was_last = bool(getattr(member, "was_last_in_leaderboard", False))
+        last_sent_at = getattr(member, "last_rank_reminder_at", None)
+        if last_sent_at is not None and last_sent_at.tzinfo is not None:
+            last_sent_at = last_sent_at.astimezone(timezone.utc).replace(tzinfo=None)
+
+        should_trigger = False
+        is_monthly = False
+        if not was_last:
+            # Transition vers la dernière place : déclenchement immédiat (sauf anti-rebond < 24h)
+            if last_sent_at is None or (ref_utc - last_sent_at) >= timedelta(hours=24):
+                should_trigger = True
+                is_monthly = False
+        else:
+            # Resté dernier : cadence mensuelle (30 jours)
+            if last_sent_at is None or (ref_utc - last_sent_at) >= timedelta(days=LAST_PLACE_MONTHLY_INTERVAL_DAYS):
+                should_trigger = True
+                is_monthly = True
+
+        if not should_trigger:
+            days_since = round((ref_utc - last_sent_at).total_seconds() / 86400.0, 1) if last_sent_at else 0.0
+            skipped_list.append({
+                "member_id": m_id,
+                "member_name": m_name,
+                "reason": f"monthly_cooldown_active ({days_since}d / {LAST_PLACE_MONTHLY_INTERVAL_DAYS}d)",
+            })
+            continue
+
+        # Prioriser les tâches libres suggérées par l'historique / labels de cet associé
+        m_tok = canonicalize_member_token(m_name)
+        enriched_free: List[Dict[str, Any]] = []
+        for ft in free_market_tasks:
+            mv = compute_task_market_value(ft)
+            sugg = compute_task_similarity_suggestions(ft, all_members, all_tasks, max_suggestions=2)
+            is_sugg = any(canonicalize_member_token(s["name"]) == m_tok for s in sugg)
+            enriched_free.append({
+                "id": ft.id,
+                "title": ft.title,
+                "subject": ft.subject or "Domaine",
+                "onsite_presence": bool(getattr(ft, "onsite_presence", True)),
+                "base_points": mv["base_points"],
+                "effective_points": mv["effective_points"],
+                "suggested_for_recipient": is_sugg,
+            })
+        enriched_free.sort(key=lambda x: (0 if x["suggested_for_recipient"] else 1, -float(x["effective_points"]), x["id"]))
+
+        allow_email = bool(member.email and not MAINTENANCE_EMAIL_REDIRECT_ONLY)
+        info = {
+            "member_id": m_id,
+            "member_name": m_name,
+            "member_points": min_pts,
+            "family_avg_points": family_avg,
+            "is_monthly_followup": is_monthly,
+            "free_tasks_suggested": len(enriched_free[:5]),
+            "would_send_email": allow_email,
+        }
+
+        if dry_run:
+            sent_list.append(info)
+            continue
+
+        mail_res = send_last_place_reminder_email(
+            to_email=member.email or f"{m_prenom.lower()}@sci-familiale.fr",
+            recipient_name=m_prenom,
+            member_points=min_pts,
+            family_avg_points=family_avg,
+            free_tasks=enriched_free[:5],
+            is_monthly_followup=is_monthly,
+            actually_send=allow_email,
+        )
+        email_entry = mail_res.get("_email_dispatched") if isinstance(mail_res, dict) else None
+        _create_bell_notification(
+            db=db,
+            member_id=m_id,
+            title="Des tâches libres vous attendent au Magasin",
+            description=(
+                f"Vous êtes actuellement à {min_pts:g} pts (moyenne familiale : {family_avg:g} pts). "
+                f"{len(free_market_tasks)} tâche(s) libre(s) disponible(s) dans le Magasin."
+            ),
+            notif_type="task",
+            link_path="/taches?tab=magasin",
+            email_entry=email_entry,
+        )
+        member.was_last_in_leaderboard = True
+        member.last_rank_reminder_at = ref_utc
+        state_changed = True
+        info["email_status"] = mail_res.get("status") if isinstance(mail_res, dict) else "unknown"
+        sent_list.append(info)
+
+    if not dry_run and state_changed:
+        db.commit()
+
+    return {
+        "dry_run": dry_run,
+        "trigger_source": trigger_source,
+        "evaluated_at": ref_utc.isoformat() + "Z",
+        "free_tasks_count": len(free_market_tasks),
+        "family_avg_points": family_avg,
+        "sent_count": len(sent_list),
+        "sent": sent_list,
+        "skipped": skipped_list,
+    }

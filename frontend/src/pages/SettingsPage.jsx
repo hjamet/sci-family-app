@@ -37,7 +37,9 @@ import {
   updateUserProfile,
   changeUserPassword,
   fetchMemberSettings,
-  updateMemberSettings
+  updateMemberSettings,
+  fetchMembersList,
+  updateMemberLeaderboardSetting
 } from '../api';
 
 // Correspondance des rôles et badges officiels de la SCI
@@ -135,6 +137,15 @@ export default function SettingsPage({ currentUser }) {
   });
   const [notificationsLoading, setNotificationsLoading] = useState(false);
 
+  // --- États Réglage Classement & Relances par Associé (Coordinateurs) ---
+  const [allMembers, setAllMembers] = useState([]);
+  const [updatingLeaderboardId, setUpdatingLeaderboardId] = useState(null);
+  const isCoordinator = Boolean(
+    profile?.is_coordinator ||
+    currentUser?.is_coordinator ||
+    ['henri', 'josephine', 'joséphine'].includes(String(profile?.prenom || '').toLowerCase())
+  );
+
   // --- Toast Flottant ---
   const [toast, setToast] = useState(null);
 
@@ -178,9 +189,17 @@ export default function SettingsPage({ currentUser }) {
           email: resolvedEmail,
           role: roleInfo.role,
           badge: roleInfo.badge,
-          initials: roleInfo.initials
+          initials: roleInfo.initials,
+          is_coordinator: Boolean(userProfile?.is_coordinator),
         });
         setEmailInput(resolvedEmail);
+
+        // Chargement de la liste des associés pour le réglage de classement (coordinateurs)
+        fetchMembersList()
+          .then((list) => {
+            if (isMounted && Array.isArray(list)) setAllMembers(list);
+          })
+          .catch(() => {});
 
         // Chargement des préférences de notifications
         const settings = await fetchMemberSettings(userProfile?.id || prenomKey);
@@ -786,6 +805,26 @@ export default function SettingsPage({ currentUser }) {
                   </div>
                 </div>
               </div>
+
+              {/* Item 4 (non désactivable) : Relance bienveillante du dernier au classement */}
+              <div className="flex items-start justify-between gap-3.5 p-3.5 sm:p-4 rounded-xl border border-amber-200/80 bg-amber-50/40">
+                <div className="flex items-start gap-3">
+                  <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0 mt-0.5 border border-amber-200 shadow-2xs">
+                    <Scale className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <span className="text-sm font-bold text-slate-900 block leading-snug">
+                      Relance d'équité du Magasin (dernier au classement)
+                    </span>
+                    <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                      E-mail bienveillant envoyé lorsqu'un associé participant passe dernier du classement (puis 1 fois/mois maximum), uniquement s'il existe des tâches libres et aucune tâche en cours. Non désactivable afin de maintenir l'équité familiale.
+                    </p>
+                  </div>
+                </div>
+                <span className="shrink-0 mt-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold">
+                  Actif · Requis
+                </span>
+              </div>
             </div>
           </div>
 
@@ -1292,6 +1331,78 @@ export default function SettingsPage({ currentUser }) {
           </button>
         </div>
       </section>
+
+      {/* ======================================================== */}
+      {/* SECTION 4 (COORDINATEUR) : PARTICIPATION AU CLASSEMENT   */}
+      {/* ======================================================== */}
+      {isCoordinator && allMembers.length > 0 && (
+        <section className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-6 sm:p-8 hover:shadow-md transition-shadow">
+          <div className="flex items-center gap-3 border-b border-slate-100 pb-4 mb-5">
+            <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-800 flex items-center justify-center border border-emerald-200/60 shadow-xs">
+              <Users className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-xs uppercase tracking-wider font-bold text-emerald-800">
+                Coordination · Magasin de tâches
+              </div>
+              <h2 className="text-lg font-bold text-slate-900">
+                Participation au classement et aux relances par associé
+              </h2>
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-600 mb-4 leading-relaxed">
+            Choisissez quels associés participent au classement des points et reçoivent la relance mensuelle s'ils passent derniers. Par défaut, les 5 enfants et Élisabeth participent activement ; seul Frédéric est exempté.
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {allMembers.map((m) => {
+              const included = m.include_in_leaderboard !== false;
+              const busy = updatingLeaderboardId === m.id;
+              return (
+                <div
+                  key={m.id}
+                  onClick={async () => {
+                    if (busy) return;
+                    setUpdatingLeaderboardId(m.id);
+                    try {
+                      const res = await updateMemberLeaderboardSetting(m.id, !included);
+                      setAllMembers((prev) =>
+                        prev.map((item) =>
+                          item.id === m.id ? { ...item, include_in_leaderboard: res.include_in_leaderboard } : item
+                        )
+                      );
+                      showToast(
+                        `${m.prenom} ${res.include_in_leaderboard ? 'inclus(e) dans' : 'exclu(e) du'} classement et des relances.`,
+                        'success'
+                      );
+                    } catch (err) {
+                      showToast(err.message || 'Erreur de mise à jour du réglage.', 'error');
+                    } finally {
+                      setUpdatingLeaderboardId(null);
+                    }
+                  }}
+                  className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border transition-all cursor-pointer select-none ${
+                    included
+                      ? 'border-emerald-300/80 bg-emerald-50/20 hover:bg-emerald-50/40'
+                      : 'border-slate-200 bg-slate-50/70 hover:bg-slate-100/70'
+                  } ${busy ? 'opacity-60' : ''}`}
+                >
+                  <div className="min-w-0">
+                    <span className="text-sm font-bold text-slate-900 block truncate">{m.name || m.prenom}</span>
+                    <span className="text-[11px] text-slate-500">
+                      {included ? 'Inclus dans le classement & relances' : 'Exempté du classement & relances'}
+                    </span>
+                  </div>
+                  <div className={`w-11 h-6 flex items-center rounded-full p-1 duration-300 ease-in-out shrink-0 ${included ? 'bg-primary' : 'bg-slate-300'}`}>
+                    <div className={`bg-white w-4 h-4 rounded-full shadow-md transform duration-300 ease-in-out ${included ? 'translate-x-5' : 'translate-x-0'}`} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
     </div>
   );

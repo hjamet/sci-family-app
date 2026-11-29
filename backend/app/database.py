@@ -299,6 +299,12 @@ def init_db(target_engine=None, force_init: bool = False):
     except Exception as mig_tasks_err:
         pass
 
+    try:
+        ensure_tasks_shop_schema_once(eng)
+    except Exception as shop_mig_err:
+        import logging
+        logging.getLogger("sci_api").warning(f"Notice auto-migration database.py (tasks_shop): {shop_mig_err}")
+
 _TASKS_PRESENCE_SCHEMA_READY = False
 
 
@@ -365,12 +371,12 @@ _TASKS_SHOP_SCHEMA_READY = False
 
 def ensure_tasks_shop_schema_once(target_engine=None) -> bool:
     """
-    Vérification lecture seule (zéro verrou DDL dès que les colonnes existent) des 4 colonnes
-    du Magasin de tâches unifié sur `tasks` :
-    - published_at (horodatage d'entrée au magasin pour enchères temporelles)
-    - locked_points (points verrouillés à la prise pour éviter tout farming)
-    - is_collective (tâche multi-participants où chacun coche sa part)
-    - collective_completions (JSON dict membre -> horodatage ISO)
+    Vérification lecture seule (zéro verrou DDL dès que les colonnes existent) des colonnes
+    du Magasin de tâches unifié, de la co-validation, des labels, du classement par membre
+    et des notifications intelligentes (rappel séjour 24 h + relance dernier au classement) :
+    - tasks : published_at, locked_points, is_collective, collective_completions, labels, contributors
+    - members : include_in_leaderboard (Frédéric=False, Élisabeth & 5 enfants=True), last_rank_reminder_at, was_last_in_leaderboard
+    - reservations : stay_reminder_24h_sent_at
     """
     global _TASKS_SHOP_SCHEMA_READY
     if _TASKS_SHOP_SCHEMA_READY:
@@ -378,23 +384,29 @@ def ensure_tasks_shop_schema_once(target_engine=None) -> bool:
 
     eng = target_engine or engine
     from sqlalchemy import text
-    required = {"published_at", "locked_points", "is_collective", "collective_completions"}
+    required_task_cols = {"published_at", "locked_points", "is_collective", "collective_completions", "labels", "contributors"}
+    required_member_cols = {"include_in_leaderboard", "last_rank_reminder_at", "was_last_in_leaderboard"}
+    required_res_cols = {"stay_reminder_24h_sent_at"}
     with eng.connect() as conn:
         if eng.dialect.name == "sqlite":
             check_table = conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'")).fetchone()
             if not check_table:
                 return False
             existing_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(tasks)")).fetchall()}
-            missing = required - existing_cols
+            missing = required_task_cols - existing_cols
             if missing:
                 if "published_at" in missing:
                     conn.execute(text("ALTER TABLE tasks ADD COLUMN published_at DATETIME;"))
                 if "locked_points" in missing:
-                    conn.execute(text("ALTER TABLE tasks ADD COLUMN locked_points INTEGER;"))
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN locked_points FLOAT;"))
                 if "is_collective" in missing:
                     conn.execute(text("ALTER TABLE tasks ADD COLUMN is_collective BOOLEAN DEFAULT 0 NOT NULL;"))
                 if "collective_completions" in missing:
                     conn.execute(text("ALTER TABLE tasks ADD COLUMN collective_completions TEXT;"))
+                if "labels" in missing:
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN labels TEXT;"))
+                if "contributors" in missing:
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN contributors TEXT;"))
                 conn.execute(text("""
                     UPDATE tasks
                     SET published_at = created_at
@@ -402,28 +414,79 @@ def ensure_tasks_shop_schema_once(target_engine=None) -> bool:
                       AND UPPER(COALESCE(status, '')) IN ('EN_COURS', 'A_FAIRE', 'TODO');
                 """))
                 conn.commit()
+
+            check_members = conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='members'")).fetchone()
+            if check_members:
+                existing_m_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(members)")).fetchall()}
+                missing_m = required_member_cols - existing_m_cols
+                if missing_m:
+                    if "include_in_leaderboard" in missing_m:
+                        conn.execute(text("ALTER TABLE members ADD COLUMN include_in_leaderboard BOOLEAN DEFAULT 1 NOT NULL;"))
+                        conn.execute(text("""
+                            UPDATE members
+                            SET include_in_leaderboard = 0
+                            WHERE LOWER(COALESCE(prenom, '')) LIKE 'fr%d%ric%'
+                               OR LOWER(COALESCE(name, '')) LIKE '%fr%d%ric%'
+                               OR COALESCE(monthly_contribution, 0) >= 500;
+                        """))
+                    if "last_rank_reminder_at" in missing_m:
+                        conn.execute(text("ALTER TABLE members ADD COLUMN last_rank_reminder_at DATETIME;"))
+                    if "was_last_in_leaderboard" in missing_m:
+                        conn.execute(text("ALTER TABLE members ADD COLUMN was_last_in_leaderboard BOOLEAN DEFAULT 0 NOT NULL;"))
+                    conn.commit()
+
+            check_res = conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='reservations'")).fetchone()
+            if check_res:
+                existing_r_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(reservations)")).fetchall()}
+                if "stay_reminder_24h_sent_at" not in existing_r_cols:
+                    conn.execute(text("ALTER TABLE reservations ADD COLUMN stay_reminder_24h_sent_at DATETIME;"))
+                    conn.commit()
         else:
             rows = conn.execute(text("""
-                SELECT column_name
+                SELECT table_name, column_name
                 FROM information_schema.columns
                 WHERE table_schema = current_schema()
-                  AND table_name = 'tasks'
-                  AND column_name IN ('published_at', 'locked_points', 'is_collective', 'collective_completions')
+                  AND (
+                    (table_name = 'tasks' AND column_name IN ('published_at', 'locked_points', 'is_collective', 'collective_completions', 'labels', 'contributors'))
+                    OR (table_name = 'members' AND column_name IN ('include_in_leaderboard', 'last_rank_reminder_at', 'was_last_in_leaderboard'))
+                    OR (table_name = 'reservations' AND column_name IN ('stay_reminder_24h_sent_at'))
+                  )
             """)).fetchall()
-            existing_cols = {r[0] for r in rows}
-            missing = required - existing_cols
-            if missing:
+            existing_t_cols = {r[1] for r in rows if r[0] == "tasks"}
+            existing_m_cols = {r[1] for r in rows if r[0] == "members"}
+            existing_r_cols = {r[1] for r in rows if r[0] == "reservations"}
+            missing_t = required_task_cols - existing_t_cols
+            missing_m = required_member_cols - existing_m_cols
+            missing_r = required_res_cols - existing_r_cols
+            if missing_t or missing_m or missing_r:
                 conn.execute(text("SET LOCAL lock_timeout = '5s';"))
-                conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS published_at TIMESTAMP;"))
-                conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS locked_points INTEGER;"))
-                conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS is_collective BOOLEAN DEFAULT FALSE NOT NULL;"))
-                conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS collective_completions TEXT;"))
-                conn.execute(text("""
-                    UPDATE tasks
-                    SET published_at = created_at
-                    WHERE published_at IS NULL
-                      AND UPPER(COALESCE(status, '')) IN ('EN_COURS', 'A_FAIRE', 'TODO');
-                """))
+                if missing_t:
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS published_at TIMESTAMP;"))
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS locked_points DOUBLE PRECISION;"))
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS is_collective BOOLEAN DEFAULT FALSE NOT NULL;"))
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS collective_completions TEXT;"))
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS labels TEXT;"))
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS contributors TEXT;"))
+                    conn.execute(text("""
+                        UPDATE tasks
+                        SET published_at = created_at
+                        WHERE published_at IS NULL
+                          AND UPPER(COALESCE(status, '')) IN ('EN_COURS', 'A_FAIRE', 'TODO');
+                    """))
+                if missing_m:
+                    if "include_in_leaderboard" in missing_m:
+                        conn.execute(text("ALTER TABLE members ADD COLUMN IF NOT EXISTS include_in_leaderboard BOOLEAN DEFAULT TRUE NOT NULL;"))
+                        conn.execute(text("""
+                            UPDATE members
+                            SET include_in_leaderboard = FALSE
+                            WHERE LOWER(COALESCE(prenom, '')) LIKE 'fr%d%ric%'
+                               OR LOWER(COALESCE(name, '')) LIKE '%fr%d%ric%'
+                               OR COALESCE(monthly_contribution, 0) >= 500;
+                        """))
+                    conn.execute(text("ALTER TABLE members ADD COLUMN IF NOT EXISTS last_rank_reminder_at TIMESTAMP;"))
+                    conn.execute(text("ALTER TABLE members ADD COLUMN IF NOT EXISTS was_last_in_leaderboard BOOLEAN DEFAULT FALSE NOT NULL;"))
+                if missing_r:
+                    conn.execute(text("ALTER TABLE reservations ADD COLUMN IF NOT EXISTS stay_reminder_24h_sent_at TIMESTAMP;"))
                 conn.commit()
 
     _TASKS_SHOP_SCHEMA_READY = True

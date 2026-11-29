@@ -59,6 +59,7 @@ class MemberBase(BaseModel):
     notif_calls_for_funds: Optional[bool] = None
     notif_invoice_approval_request: bool = False
     monthly_contribution: float = 50.0
+    include_in_leaderboard: Optional[bool] = True
 
 class MemberCreate(MemberBase):
     password: str = "pass123"
@@ -88,6 +89,7 @@ class MemberUpdate(BaseModel):
     notif_calls_for_funds: Optional[bool] = None
     notif_invoice_approval_request: Optional[bool] = None
     monthly_contribution: Optional[float] = None
+    include_in_leaderboard: Optional[bool] = None
 
 class MemberResponse(MemberBase):
     id: int
@@ -127,6 +129,7 @@ class MemberSettingsResponse(BaseModel):
     notif_invoice_approval_request: bool = False
     monthly_contribution: Optional[float] = 50.0
     is_coordinator: Optional[bool] = False
+    include_in_leaderboard: Optional[bool] = True
 
     class Config:
         from_attributes = True
@@ -155,6 +158,7 @@ class MemberSettingsUpdate(BaseModel):
     notif_calls_for_funds: Optional[bool] = None
     notif_invoice_approval_request: Optional[bool] = None
     monthly_contribution: Optional[float] = None
+    include_in_leaderboard: Optional[bool] = None
 
 class ChangePasswordRequest(BaseModel):
     old_password: str
@@ -951,6 +955,9 @@ class TaskBase(BaseModel):
     budget_notes: Optional[str] = None
     assignee_id: Optional[int] = None
     assigned_members: Optional[List[str]] = []
+    contributors: Optional[List[str]] = None
+    labels: Optional[Union[List[str], str]] = []
+    is_collective: Optional[bool] = False
     deadline: Optional[str] = None
     checklist: Optional[List[Dict]] = []
     documents: Optional[List[Dict]] = []
@@ -992,6 +999,9 @@ class TaskUpdate(BaseModel):
     budget_notes: Optional[str] = None
     assignee_id: Optional[int] = None
     assigned_members: Optional[List[str]] = None
+    contributors: Optional[List[str]] = None
+    labels: Optional[Union[List[str], str]] = None
+    is_collective: Optional[bool] = None
     deadline: Optional[str] = None
     checklist: Optional[List[Dict]] = None
     documents: Optional[List[Dict]] = None
@@ -1007,6 +1017,7 @@ class TaskUpdate(BaseModel):
 class TaskCloseRequest(BaseModel):
     completion_notes: str
     completion_docs: Optional[List[str]] = []
+    contributors: Optional[List[str]] = None
 
 
 class TaskInvalidateRequest(BaseModel):

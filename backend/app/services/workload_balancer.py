@@ -449,11 +449,21 @@ def normalize_status(st: Optional[str]) -> str:
 
 def is_exempt_member(member: Any) -> bool:
     """
-    Exempte uniquement Frédéric Jamet (Papa) des corvées, du classement actif et des relances
-    (il finance déjà la SCI à hauteur de plus de 20 fois les autres membres).
-    Élisabeth Jamet (Maman) est explicitement INCLUSE parmi les 6 participants actifs
-    au même titre que les 5 enfants (jamais regroupée sous « les parents »).
+    Détermine si un associé est exclu du classement actif, des suggestions de corvées et des relances.
+    1. Respecte en priorité le réglage explicite `include_in_leaderboard` par associé (False => exclu, True => inclus).
+    2. Repli canonique si le champ est absent : seul Frédéric Jamet (Papa, contribution >= 500 €) est exempté ;
+       Élisabeth Jamet (Maman) est explicitement INCLUSE parmi les 6 participants actifs au même titre que les 5 enfants.
     """
+    explicit_flag = (
+        member.get("include_in_leaderboard")
+        if isinstance(member, dict)
+        else getattr(member, "include_in_leaderboard", None)
+    )
+    if explicit_flag is False:
+        return True
+    if explicit_flag is True:
+        return False
+
     m_name = (getattr(member, "name", None) or (member.get("name") if isinstance(member, dict) else "") or str(member)).lower()
     m_prenom = (getattr(member, "prenom", None) or (member.get("prenom") if isinstance(member, dict) else "")).lower()
     if canonicalize_member_token(f"{m_prenom} {m_name}") == "frederic":
@@ -465,6 +475,272 @@ def is_exempt_member(member: Any) -> bool:
     except (ValueError, TypeError):
         pass
     return False
+
+
+TASK_DOMAIN_LABELS: Tuple[str, ...] = (
+    "Artisan & Devis",
+    "Bricolage",
+    "Administratif",
+    "Factures & Banque",
+    "Domotique",
+    "Jardin & Extérieurs",
+    "Piscine",
+    "Rangement & Tri",
+    "Saisonnier",
+)
+
+_FR_STOPWORDS = {
+    "les", "des", "une", "pour", "avec", "dans", "sur", "par", "pas", "plus",
+    "tout", "tous", "toute", "toutes", "cette", "cet", "ces", "son", "ses",
+    "leur", "leurs", "notre", "nos", "votre", "vos", "aux", "est", "sont",
+    "etre", "avoir", "faire", "fait", "faut", "peut", "mais", "donc", "aussi",
+    "bien", "tres", "comme", "chez", "sous", "entre", "vers", "sans", "apres",
+    "avant", "pendant", "depuis", "alors", "ainsi", "quand", "quel", "quelle",
+    "tache", "taches", "sci", "hellenvilliers", "domaine", "maison", "famille",
+}
+
+
+def parse_task_labels(raw: Any) -> List[str]:
+    """Parse et déduplique les labels de domaine/compétences d'une tâche."""
+    if not raw:
+        return []
+    items: List[str] = []
+    if isinstance(raw, list):
+        items = [str(x).strip() for x in raw if x and str(x).strip()]
+    elif isinstance(raw, str):
+        s = raw.strip()
+        if not s or s == "[]":
+            return []
+        try:
+            parsed = json.loads(s)
+            if isinstance(parsed, list):
+                items = [str(x).strip() for x in parsed if x and str(x).strip()]
+            elif isinstance(parsed, str) and parsed.strip():
+                items = [p.strip() for p in parsed.split(",") if p.strip()]
+        except ValueError:
+            items = [p.strip() for p in s.split(",") if p.strip()]
+    seen = set()
+    result: List[str] = []
+    for lbl in items:
+        key = _strip_accents_lower(lbl)
+        if key and key not in seen:
+            seen.add(key)
+            result.append(lbl[:60])
+    return result
+
+
+def parse_task_contributors(task: Any) -> List[str]:
+    """
+    Retourne la liste canonique dédupliquée des contributeurs d'une tâche individuelle :
+    - Priorité au champ `contributors` (renseigné lors de la co-validation) s'il est non vide ;
+    - Repli sur `assigned_members`, puis sur `assignee` / `assignee_id`.
+    """
+    is_dict = isinstance(task, dict)
+    raw_contrib = task.get("contributors") if is_dict else getattr(task, "contributors", None)
+    parsed = parse_assigned_members_list(raw_contrib)
+    if not parsed:
+        raw_assigned = task.get("assigned_members") if is_dict else getattr(task, "assigned_members", None)
+        parsed = parse_assigned_members_list(raw_assigned)
+    if not parsed:
+        single_assignee = task.get("assignee") if is_dict else getattr(task, "assignee", None)
+        if single_assignee:
+            _, full_n = canonicalize_member_display(single_assignee)
+            if full_n:
+                parsed = [full_n]
+    seen_tokens = set()
+    canonical_list: List[str] = []
+    for name in parsed:
+        tok = canonicalize_member_token(name)
+        dedup_key = tok or _strip_accents_lower(name)
+        if not dedup_key or dedup_key in seen_tokens:
+            continue
+        seen_tokens.add(dedup_key)
+        _, disp_full = canonicalize_member_display(name)
+        canonical_list.append(disp_full)
+    return canonical_list
+
+
+def compute_task_member_points_share(task: Any) -> Dict[str, Any]:
+    """
+    Calcule la répartition uniforme des points (autorisant les nombres à virgule arrondis à 2 décimales) :
+    - Tâche collective : chaque associé ayant validé sa part reçoit le barème fixe `base_points` (zéro prime de boudage).
+    - Tâche individuelle : `effective_points` divisés uniformément entre tous les contributeurs
+      (ex. 10 pts à 3 personnes -> 3.33 pts chacun).
+    """
+    market = compute_task_market_value(task)
+    is_dict = isinstance(task, dict)
+    is_coll = bool(task.get("is_collective") if is_dict else getattr(task, "is_collective", False))
+
+    if is_coll:
+        coll = compute_collective_progress(task)
+        base_pts = round(float(market["base_points"]), 2)
+        shares = {m_name: base_pts for m_name in coll["completed_members"]}
+        return {
+            "is_collective": True,
+            "total_points": base_pts,
+            "participant_count": len(coll["completed_members"]),
+            "participants": list(coll["completed_members"]),
+            "per_member_share": base_pts,
+            "shares": shares,
+        }
+
+    participants = parse_task_contributors(task)
+    total_pts = round(float(market["effective_points"]), 2)
+    count = len(participants)
+    if count <= 0:
+        return {
+            "is_collective": False,
+            "total_points": total_pts,
+            "participant_count": 0,
+            "participants": [],
+            "per_member_share": total_pts,
+            "shares": {},
+        }
+    per_share = round(total_pts / float(count), 2)
+    shares = {p: per_share for p in participants}
+    return {
+        "is_collective": False,
+        "total_points": total_pts,
+        "participant_count": count,
+        "participants": participants,
+        "per_member_share": per_share,
+        "shares": shares,
+    }
+
+
+def is_member_contributor_to_task(member: Any, task: Any) -> bool:
+    """Vérifie si un membre fait partie des contributeurs effectifs (co-validation) ou titulaires d'une tâche."""
+    is_dict = isinstance(task, dict)
+    raw_contrib = task.get("contributors") if is_dict else getattr(task, "contributors", None)
+    contrib_list = parse_assigned_members_list(raw_contrib)
+    if contrib_list:
+        m_prenom, m_name = canonicalize_member_display(member)
+        for c in contrib_list:
+            if _member_matches_key(m_name, c) or _member_matches_key(m_prenom, c):
+                return True
+        return False
+    return is_member_assigned_to_task(member, task)
+
+
+def _extract_semantic_keywords(text_val: Optional[str]) -> set:
+    clean = _strip_accents_lower(text_val)
+    if not clean:
+        return set()
+    tokens = re.findall(r"[a-z]{4,}", clean)
+    result = set()
+    for tok in tokens:
+        if tok in _FR_STOPWORDS:
+            continue
+        # Léger stemming français (pluriels / suffixes courants)
+        stem = tok
+        for suf in ("ements", "ement", "ations", "ation", "iques", "ique", "eurs", "euse", "ages", "age", "ees", "ies", "es", "s"):
+            if len(stem) > len(suf) + 3 and stem.endswith(suf):
+                stem = stem[:-len(suf)]
+                break
+        result.add(stem)
+    return result
+
+
+def compute_task_similarity_suggestions(
+    task: Any,
+    members: List[Any],
+    all_tasks: Optional[List[Any]] = None,
+    max_suggestions: int = 2,
+) -> List[Dict[str, Any]]:
+    """
+    Suggère discrètement 1 à 2 associés pertinents à partir des tâches similaires déjà attribuées/accomplies
+    (chevauchement de labels de domaine + sujet + similarité lexicale FR titre/description).
+    Ne restreint jamais la prise libre : renvoie [] s'il n'existe aucun signal historique réel.
+    """
+    if not members or not all_tasks:
+        return []
+    is_dict = isinstance(task, dict)
+    t_id = task.get("id") if is_dict else getattr(task, "id", None)
+    t_labels = {_strip_accents_lower(l) for l in parse_task_labels(task.get("labels") if is_dict else getattr(task, "labels", None))}
+    t_subject = _strip_accents_lower(task.get("subject") if is_dict else getattr(task, "subject", None))
+    t_cat = _strip_accents_lower(task.get("category") if is_dict else getattr(task, "category", None))
+    t_title = (task.get("title") if is_dict else getattr(task, "title", "")) or ""
+    t_desc = (task.get("description") if is_dict else getattr(task, "description", "")) or ""
+    t_keywords = _extract_semantic_keywords(f"{t_title} {t_desc}")
+
+    generic_subjects = {"", "sci", "general", "autre", "sci & administratif"}
+    meaningful_subjects = {s for s in (t_subject, t_cat) if s and s not in generic_subjects}
+    if not t_labels and not meaningful_subjects and not t_keywords:
+        return []
+
+    eligible = [m for m in members if not is_exempt_member(m)]
+    if not eligible:
+        return []
+
+    member_scores: Dict[str, Dict[str, Any]] = {}
+    for m in eligible:
+        m_prenom, m_name = canonicalize_member_display(m)
+        member_scores[m_name] = {
+            "name": m_name,
+            "prenom": m_prenom,
+            "score": 0.0,
+            "similar_count": 0,
+            "matching_labels": set(),
+            "matching_keywords": set(),
+        }
+
+    for hist in all_tasks:
+        h_id = hist.get("id") if isinstance(hist, dict) else getattr(hist, "id", None)
+        if t_id is not None and h_id == t_id:
+            continue
+        h_status = normalize_status(hist.get("status") if isinstance(hist, dict) else getattr(hist, "status", ""))
+        if h_status in UNAPPROVED_STATUSES:
+            continue
+        is_completed_hist = h_status in COMPLETED_STATUSES
+        status_weight = 1.25 if is_completed_hist else 0.85
+
+        h_labels_raw = parse_task_labels(hist.get("labels") if isinstance(hist, dict) else getattr(hist, "labels", None))
+        h_labels_norm = {_strip_accents_lower(l): l for l in h_labels_raw}
+        h_sub = _strip_accents_lower(hist.get("subject") if isinstance(hist, dict) else getattr(hist, "subject", None))
+        h_cat = _strip_accents_lower(hist.get("category") if isinstance(hist, dict) else getattr(hist, "category", None))
+        h_title = (hist.get("title") if isinstance(hist, dict) else getattr(hist, "title", "")) or ""
+        h_desc = (hist.get("description") if isinstance(hist, dict) else getattr(hist, "description", "")) or ""
+        h_keywords = _extract_semantic_keywords(f"{h_title} {h_desc}")
+
+        shared_labels = t_labels.intersection(h_labels_norm.keys())
+        shared_sub = bool(meaningful_subjects and ({h_sub, h_cat}.intersection(meaningful_subjects)))
+        shared_kw = t_keywords.intersection(h_keywords)
+
+        sim = (len(shared_labels) * 3.0) + (1.8 if shared_sub else 0.0) + min(len(shared_kw), 4) * 0.9
+        if sim < 1.8:
+            continue
+
+        for m in eligible:
+            if not is_member_contributor_to_task(m, hist):
+                continue
+            _, m_name = canonicalize_member_display(m)
+            entry = member_scores[m_name]
+            entry["score"] += sim * status_weight
+            entry["similar_count"] += 1
+            for lk in shared_labels:
+                entry["matching_labels"].add(h_labels_norm[lk])
+            for kw in list(shared_kw)[:3]:
+                entry["matching_keywords"].add(kw)
+
+    ranked = [v for v in member_scores.values() if v["score"] >= 2.0 and v["similar_count"] >= 1]
+    ranked.sort(key=lambda x: (-x["score"], -x["similar_count"], x["prenom"]))
+
+    suggestions: List[Dict[str, Any]] = []
+    for item in ranked[:max_suggestions]:
+        lbls = sorted(item["matching_labels"])
+        if lbls:
+            reason = f"{item['similar_count']} tâche{'s' if item['similar_count'] > 1 else ''} similaire{'s' if item['similar_count'] > 1 else ''} ({', '.join(lbls[:2])})"
+        else:
+            reason = f"{item['similar_count']} tâche{'s' if item['similar_count'] > 1 else ''} similaire{'s' if item['similar_count'] > 1 else ''} déjà gérée{'s' if item['similar_count'] > 1 else ''}"
+        suggestions.append({
+            "name": item["name"],
+            "prenom": item["prenom"],
+            "score": round(item["score"], 2),
+            "similar_count": item["similar_count"],
+            "matching_labels": lbls,
+            "reason": reason,
+        })
+    return suggestions
 
 
 def is_member_assigned_to_task(member: Any, task: Any) -> bool:
@@ -564,41 +840,30 @@ def calculate_workload_distribution(
 
     total_o = sum(user_scores.values())
 
-    # Points de charge réalisés par membre (si les tâches sont fournies)
+    # Points de charge réalisés par membre (si les tâches sont fournies) — partage uniforme décimal
     user_performed_charge: Dict[str, float] = {}
     if tasks:
         for t in tasks:
-            market = compute_task_market_value(t)
-            pts = float(market["effective_points"])
             st_raw = getattr(t, "status", None) if not isinstance(t, dict) else t.get("status")
             st_norm = normalize_status(st_raw)
             is_coll = bool(t.get("is_collective") if isinstance(t, dict) else getattr(t, "is_collective", False))
+            share_info = compute_task_member_points_share(t)
 
             if is_coll:
-                coll = compute_collective_progress(t)
-                for member_done in coll["completed_members"]:
-                    user_performed_charge[member_done] = user_performed_charge.get(member_done, 0.0) + float(market["base_points"])
+                for member_done, m_pts in share_info["shares"].items():
+                    user_performed_charge[member_done] = round(user_performed_charge.get(member_done, 0.0) + float(m_pts), 2)
             else:
-                assigned = parse_assigned_members_list(
-                    getattr(t, "assigned_members", None) if not isinstance(t, dict) else t.get("assigned_members")
-                )
-                if not assigned:
-                    single_assignee = getattr(t, "assignee", None) if not isinstance(t, dict) else t.get("assignee")
-                    if single_assignee:
-                        assigned = [getattr(single_assignee, "name", str(single_assignee))]
-
-                # Tâches terminées ou validées
+                # Tâches terminées ou validées : partage uniforme décimal entre contributeurs
                 if st_norm in COMPLETED_STATUSES or not st_norm:
-                    for a in assigned:
-                        if a:
-                            user_performed_charge[str(a)] = user_performed_charge.get(str(a), 0.0) + pts
+                    for contrib_name, m_pts in share_info["shares"].items():
+                        user_performed_charge[contrib_name] = round(user_performed_charge.get(contrib_name, 0.0) + float(m_pts), 2)
 
             # Bonus de création (+1 pt) pour toute tâche créée et approuvée
             if st_norm not in UNAPPROVED_STATUSES:
                 creator = getattr(t, "created_by", None) if not isinstance(t, dict) else t.get("created_by")
                 if creator:
-                    c_str = str(creator).strip()
-                    user_performed_charge[c_str] = user_performed_charge.get(c_str, 0.0) + 1.0
+                    _, c_str = canonicalize_member_display(str(creator).strip())
+                    user_performed_charge[c_str] = round(user_performed_charge.get(c_str, 0.0) + 1.0, 2)
 
     user_stats = []
     for user_name, o_u in user_scores.items():
@@ -911,12 +1176,11 @@ def get_task_recommendations(
 
     if tasks:
         for t in tasks:
-            t_comp = getattr(t, "complexity", None) if not isinstance(t, dict) else t.get("complexity")
-            t_pts_raw = getattr(t, "charge_points", None) if not isinstance(t, dict) else t.get("charge_points")
-            charge_pts = float(t_pts_raw if t_pts_raw is not None else get_task_charge_points(t_comp))
             st_raw = getattr(t, "status", None) if not isinstance(t, dict) else t.get("status")
             st_norm = normalize_status(st_raw)
             t_title = str(getattr(t, "title", "") if not isinstance(t, dict) else t.get("title", "")).strip()
+            share_info = compute_task_member_points_share(t)
+            per_share = float(share_info["per_member_share"])
 
             is_active = st_norm in ACTIVE_STATUSES
             is_completed = st_norm in COMPLETED_STATUSES
@@ -924,16 +1188,16 @@ def get_task_recommendations(
 
             for m in eligible_members:
                 _, m_name = canonicalize_member_display(m)
-                if is_member_assigned_to_task(m, t):
-                    if is_active:
-                        m_active_tasks[m_name].append({
-                            "title": t_title,
-                            "points": charge_pts
-                        })
-                        m_active_charge[m_name] += charge_pts
-                    elif is_completed:
-                        m_completed_charge[m_name] += charge_pts
-                        m_completed_tasks_count[m_name] += 1
+                if is_active and is_member_assigned_to_task(m, t):
+                    m_active_tasks[m_name].append({
+                        "title": t_title,
+                        "points": per_share
+                    })
+                    m_active_charge[m_name] = round(m_active_charge[m_name] + per_share, 2)
+                elif is_completed and is_member_contributor_to_task(m, t):
+                    m_share = float(share_info["shares"].get(m_name, per_share))
+                    m_completed_charge[m_name] = round(m_completed_charge[m_name] + m_share, 2)
+                    m_completed_tasks_count[m_name] += 1
 
                 if is_approved and is_member_creator_of_task(m, t):
                     m_creation_bonus[m_name] += 1.0

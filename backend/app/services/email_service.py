@@ -2073,4 +2073,209 @@ def send_invoice_approval_request_email(
     )
 
 
+def _format_pts_email(val: Any) -> str:
+    try:
+        num = round(float(val), 2)
+    except (ValueError, TypeError):
+        return "0"
+    if abs(num - round(num)) < 1e-6:
+        return str(int(round(num)))
+    return f"{num:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
+def send_stay_24h_reminder_email(
+    to_email: str,
+    recipient_name: str,
+    property_name: str,
+    start_date: str,
+    end_date: str,
+    arrival_time: Optional[str] = "15:00",
+    assigned_onsite_tasks: Optional[List[Dict[str, Any]]] = None,
+    available_onsite_tasks: Optional[List[Dict[str, Any]]] = None,
+    actually_send: bool = True,
+) -> dict:
+    """
+    Template 11 : RAPPEL DE SÉJOUR J-1 (24 h à l'avance, totalement indépendant de la chaudière).
+    Rappelle le séjour du lendemain, liste les tâches sur place déjà prises par l'associé,
+    et propose quelques tâches sur place disponibles au Magasin pour faire avancer son quota de points.
+    """
+    safe_recipient = escape_html_text(recipient_name) if recipient_name else ""
+    greeting_line = f"Bonjour {safe_recipient}," if safe_recipient else "Bonjour,"
+    demeure_label = format_a_demeure(property_name)
+    start_fr = format_date_fr(start_date)
+    end_fr = format_date_fr(end_date)
+    arr_str = escape_html_text(arrival_time or "15:00")
+
+    assigned_list = list(assigned_onsite_tasks or [])
+    available_list = list(available_onsite_tasks or [])[:5]
+
+    assigned_html = ""
+    if assigned_list:
+        rows = []
+        for t in assigned_list:
+            t_id = t.get("id")
+            t_url = f"{APP_BASE_URL}/taches?task_id={t_id}" if t_id else f"{APP_BASE_URL}/sejour"
+            pts_str = _format_pts_email(t.get("effective_points", t.get("base_points", 3)))
+            rows.append(
+                f'<li style="margin-bottom: 8px;">'
+                f'<a href="{t_url}" style="color: #1E4D3E; font-weight: 600; text-decoration: none;">{escape_html_text(t.get("title"))}</a>'
+                f' <span style="color: #9A7026; font-weight: 600;">(+{pts_str} pts)</span>'
+                f'</li>'
+            )
+        assigned_html = f"""
+        <div style="background-color: #FCFBF8; border: 1px solid #DDD5C7; border-left: 4px solid #1E4D3E; border-radius: 6px; padding: 16px 20px; margin: 18px 0;">
+            <p style="margin: 0 0 10px 0; font-weight: 700; color: #1C2320;">Vos tâches sur place déjà prises pour ce séjour :</p>
+            <ul style="margin: 0; padding-left: 18px; color: #374151; font-size: 14px; line-height: 1.6;">
+                {''.join(rows)}
+            </ul>
+        </div>
+        """
+    else:
+        assigned_html = """
+        <p style="color: #535B55; font-size: 14px; margin: 14px 0;">
+            Vous n'avez encore aucune tâche sur place réservée pour ce passage.
+        </p>
+        """
+
+    available_html = ""
+    if available_list:
+        rows = []
+        for t in available_list:
+            t_id = t.get("id")
+            t_url = f"{APP_BASE_URL}/taches?task_id={t_id}" if t_id else f"{APP_BASE_URL}/taches?tab=magasin"
+            pts_str = _format_pts_email(t.get("effective_points", t.get("base_points", 3)))
+            bonus_val = int(t.get("bonus_points") or 0)
+            bonus_txt = f" (dont +{bonus_val} prime)" if bonus_val > 0 else ""
+            subj = escape_html_text(t.get("subject") or "Domaine")
+            rows.append(
+                f'<li style="margin-bottom: 8px;">'
+                f'<a href="{t_url}" style="color: #1E4D3E; font-weight: 600; text-decoration: none;">{escape_html_text(t.get("title"))}</a>'
+                f' <span style="color: #6B7280; font-size: 13px;">· {subj}</span> '
+                f'<span style="color: #9A7026; font-weight: 700;">+{pts_str} pts{bonus_txt}</span>'
+                f'</li>'
+            )
+        available_html = f"""
+        <div style="background-color: #F6F2EA; border: 1px solid #DDD5C7; border-left: 4px solid #9A7026; border-radius: 6px; padding: 16px 20px; margin: 18px 0;">
+            <p style="margin: 0 0 8px 0; font-weight: 700; color: #1C2320;">Faites avancer votre quota de points sur place :</p>
+            <p style="margin: 0 0 10px 0; font-size: 13px; color: #535B55;">
+                Voici des tâches sur place actuellement libres dans le Magasin que vous pouvez choisir avant ou pendant votre séjour :
+            </p>
+            <ul style="margin: 0; padding-left: 18px; color: #374151; font-size: 14px; line-height: 1.6;">
+                {''.join(rows)}
+            </ul>
+        </div>
+        """
+
+    subject = f"[SCI Hellenvilliers] Rappel de votre séjour demain {demeure_label} ({start_fr})"
+    preheader = f"Votre séjour {demeure_label} commence demain à {arr_str}."
+    content_html = f"""
+    <p>{greeting_line}</p>
+    <p>Un petit rappel pratique : votre séjour <strong>{escape_html_text(demeure_label)}</strong> démarre demain, <strong>{escape_html_text(start_fr)} à {arr_str}</strong> (jusqu'au {escape_html_text(end_fr)}).</p>
+    {assigned_html}
+    {available_html}
+    <p style="color: #535B55; font-size: 14px;">Très bon séjour à Hellenvilliers !</p>
+    """
+
+    html_body = render_email_layout(
+        title=f"Rappel de votre séjour demain ({start_fr})",
+        preheader=preheader,
+        content_html=content_html,
+        action_url=f"{APP_BASE_URL}/sejour",
+        action_label="Voir mon séjour & le Magasin de tâches",
+    )
+
+    return _dispatch_and_record(
+        trigger_action="stay_24h_reminder",
+        to_email=to_email,
+        subject=subject,
+        html_body=html_body,
+        recipients_names=[recipient_name] if recipient_name else None,
+        actually_send=actually_send,
+    )
+
+
+def send_last_place_reminder_email(
+    to_email: str,
+    recipient_name: str,
+    member_points: float,
+    family_avg_points: float,
+    free_tasks: Optional[List[Dict[str, Any]]] = None,
+    is_monthly_followup: bool = False,
+    actually_send: bool = True,
+) -> dict:
+    """
+    Template 12 : RELANCE BIENVEILLANTE DU DERNIER AU CLASSEMENT (indésactivable, au passage dernier puis 1x/mois).
+    Ton doux, chaleureux et sans violence — rappelle l'écart de points avec la famille et propose des tâches libres du Magasin.
+    """
+    safe_recipient = escape_html_text(recipient_name) if recipient_name else ""
+    greeting_line = f"Bonjour {safe_recipient}," if safe_recipient else "Bonjour,"
+    pts_str = _format_pts_email(member_points)
+    avg_str = _format_pts_email(family_avg_points)
+    gap_str = _format_pts_email(max(0.0, family_avg_points - member_points))
+
+    tasks_list = list(free_tasks or [])[:5]
+    tasks_rows = []
+    for t in tasks_list:
+        t_id = t.get("id")
+        t_url = f"{APP_BASE_URL}/taches?task_id={t_id}" if t_id else f"{APP_BASE_URL}/taches?tab=magasin"
+        t_pts = _format_pts_email(t.get("effective_points", t.get("base_points", 3)))
+        mode_lbl = "Sur place" if t.get("onsite_presence", True) else "À distance"
+        suggested_tag = ' <span style="color: #1E4D3E; font-weight: 600;">· Suggérée pour vous</span>' if t.get("suggested_for_recipient") else ""
+        tasks_rows.append(
+            f'<li style="margin-bottom: 8px;">'
+            f'<a href="{t_url}" style="color: #1E4D3E; font-weight: 600; text-decoration: none;">{escape_html_text(t.get("title"))}</a>'
+            f' <span style="color: #6B7280; font-size: 13px;">({mode_lbl})</span> '
+            f'<span style="color: #9A7026; font-weight: 700;">+{t_pts} pts</span>{suggested_tag}'
+            f'</li>'
+        )
+
+    tasks_block = ""
+    if tasks_rows:
+        tasks_block = f"""
+        <div style="background-color: #FCFBF8; border: 1px solid #DDD5C7; border-left: 4px solid #9A7026; border-radius: 6px; padding: 16px 20px; margin: 18px 0;">
+            <p style="margin: 0 0 10px 0; font-weight: 700; color: #1C2320;">Tâches actuellement libres dans le Magasin :</p>
+            <ul style="margin: 0; padding-left: 18px; color: #374151; font-size: 14px; line-height: 1.6;">
+                {''.join(tasks_rows)}
+            </ul>
+        </div>
+        """
+
+    intro_text = (
+        f"Petit clin d'œil mensuel du Magasin de tâches : vous avez actuellement un peu de retard au classement familial "
+        f"(<strong>{pts_str} pts</strong> contre une moyenne familiale de <strong>{avg_str} pts</strong>, soit ~{gap_str} pts d'écart)."
+        if is_monthly_followup
+        else f"Petit coup de pouce amical du Magasin de tâches : vous êtes actuellement un peu en retard au niveau des points de tâches "
+        f"par rapport aux autres membres de la famille (<strong>{pts_str} pts</strong> contre une moyenne familiale de <strong>{avg_str} pts</strong>)."
+    )
+
+    subject = "[SCI Hellenvilliers] Des tâches libres vous attendent dans le Magasin"
+    preheader = f"Vous êtes actuellement à {pts_str} pts — plusieurs tâches libres sont disponibles dans le Magasin."
+    content_html = f"""
+    <p>{greeting_line}</p>
+    <p>{intro_text}</p>
+    <p>Il y a en ce moment des tâches libres dans le Magasin (à distance ou sur place) : n'hésitez pas à jeter un œil et à en choisir une qui vous convient pour remonter facilement au classement.</p>
+    {tasks_block}
+    <p style="color: #7A827B; font-size: 12px; margin-top: 18px;">
+        Ce rappel automatique est envoyé uniquement lorsqu'il existe des tâches libres et que vous n'avez aucune tâche en cours (au maximum une fois par mois).
+    </p>
+    """
+
+    html_body = render_email_layout(
+        title="Un petit tour au Magasin de tâches ?",
+        preheader=preheader,
+        content_html=content_html,
+        action_url=f"{APP_BASE_URL}/taches?tab=magasin",
+        action_label="Parcourir le Magasin de tâches",
+    )
+
+    return _dispatch_and_record(
+        trigger_action="last_place_leaderboard_reminder",
+        to_email=to_email,
+        subject=subject,
+        html_body=html_body,
+        recipients_names=[recipient_name] if recipient_name else None,
+        actually_send=actually_send,
+    )
+
+
 

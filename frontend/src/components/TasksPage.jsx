@@ -46,6 +46,7 @@ import {
 import {
   URGENCY_OPTIONS,
   DIFFICULTY_OPTIONS,
+  TASK_DOMAIN_LABELS,
   normalizeUrgency,
   normalizeDifficulty,
   getUrgencyRank,
@@ -54,6 +55,7 @@ import {
   isTaskInMarket,
   isTaskInOnsitePool,
   getTaskPointsMeta,
+  formatPointsFr,
   hasUserDoneCollectivePart,
 } from '../utils/taskTaxonomy';
 
@@ -80,6 +82,7 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
   const [selectedAssignee, setSelectedAssignee] = useState('all');
   const [selectedSubject, setSelectedSubject] = useState('all');
   const [selectedCategory, setSelectedCategory] = useState('all');
+  const [selectedLabel, setSelectedLabel] = useState('all');
   const [selectedPriority, setSelectedPriority] = useState('Toutes');
   const [selectedDifficulty, setSelectedDifficulty] = useState('Toutes');
   const [selectedPresence, setSelectedPresence] = useState('all'); // 'all' | 'onsite' | 'remote' | 'onsite_pool'
@@ -882,12 +885,27 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
       if (!taskCat.includes(cat)) return false;
     }
 
+    // Filtre Label de domaine / compétence
+    if (selectedLabel !== 'all') {
+      const targetLbl = selectedLabel.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const taskLbls = Array.isArray(t.labels) ? t.labels : [];
+      const hasMatch = taskLbls.some((l) =>
+        String(l || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(targetLbl)
+      );
+      if (!hasMatch) return false;
+    }
+
     return true;
   });
 
-  // Tri des tâches (Points Magasin dynamiques, Urgence, Échéance, Budget, Récents)
+  // Tri des tâches (Points Magasin dynamiques : tâches libres & collectives les plus valorisées en tête, puis déjà prises)
   const sortedTasks = [...filteredTasks].sort((a, b) => {
     if (sortBy === 'points_desc') {
+      if (workflowFilter === 'ALL') {
+        const aFree = isTaskInMarket(a) || Boolean(a.is_collective);
+        const bFree = isTaskInMarket(b) || Boolean(b.is_collective);
+        if (aFree !== bFree) return aFree ? -1 : 1;
+      }
       const diffPts = getTaskPointsMeta(b).effectivePoints - getTaskPointsMeta(a).effectivePoints;
       if (diffPts !== 0) return diffPts;
       return getUrgencyRank(b.urgency || b.priority) - getUrgencyRank(a.urgency || a.priority);
@@ -924,6 +942,7 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
     selectedDifficulty !== 'Toutes',
     selectedSubject !== 'all',
     selectedAssignee !== 'all',
+    selectedLabel !== 'all',
   ].filter(Boolean).length;
 
   const handleResetFilters = () => {
@@ -934,6 +953,7 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
     setSelectedSubject('all');
     setSelectedAssignee('all');
     setSelectedCategory('all');
+    setSelectedLabel('all');
   };
 
   // Comptages dynamiques pour les pilules d'Urgence (alignés sur l'onglet actif)
@@ -1079,7 +1099,7 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
                   ? 'bg-emerald-700 text-white border-emerald-700 font-bold'
                   : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-300'
               }`}
-              title={`${m.name} : ${m.charge_points_completed || 0} pts réalisés · ${m.active_tasks_count || 0} en cours`}
+              title={`${m.name} : ${formatPointsFr(m.charge_points_completed || 0)} pts réalisés · ${m.active_tasks_count || 0} en cours`}
             >
               <span className="font-semibold">{m.prenom}</span>
               <span className={`font-bold ${
@@ -1087,7 +1107,7 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
                   ? 'text-emerald-100'
                   : 'text-emerald-700'
               }`}>
-                {m.charge_points_completed || 0} pt{(m.charge_points_completed || 0) > 1 ? 's' : ''}
+                {formatPointsFr(m.charge_points_completed || 0)} pt{Number(m.charge_points_completed || 0) > 1 ? 's' : ''}
               </span>
             </button>
           ))}
@@ -1424,6 +1444,39 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
                   options={memberFilterOptions.map((m) => ({ value: m.id, label: m.label }))}
                   className="h-10 text-xs"
                 />
+              </div>
+
+              <div className="flex flex-col gap-1 sm:col-span-2 lg:col-span-4">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Labels de domaine
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedLabel('all')}
+                    className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                      selectedLabel === 'all'
+                        ? 'bg-emerald-700 text-white border-emerald-700'
+                        : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+                    }`}
+                  >
+                    Tous les labels
+                  </button>
+                  {TASK_DOMAIN_LABELS.map((lbl) => (
+                    <button
+                      key={lbl}
+                      type="button"
+                      onClick={() => setSelectedLabel((prev) => (prev === lbl ? 'all' : lbl))}
+                      className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                        selectedLabel === lbl
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 

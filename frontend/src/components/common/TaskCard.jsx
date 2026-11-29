@@ -8,6 +8,8 @@ import {
   isTaskOnsite,
   isTaskInMarket,
   getTaskPointsMeta,
+  getTaskPointsShare,
+  formatPointsFr,
   getCollectiveProgress,
   hasUserDoneCollectivePart,
 } from '../../utils/taskTaxonomy';
@@ -42,19 +44,45 @@ export default function TaskCard({
   const onsite = isTaskOnsite(task);
   const inMarket = isTaskInMarket(task);
   const pointsMeta = getTaskPointsMeta(task);
+  const pointsShare = getTaskPointsShare(task);
   const collective = getCollectiveProgress(task);
   const userDoneCollective = hasUserDoneCollectivePart(task, currentUser);
+  const labelsList = Array.isArray(task.labels) ? task.labels.filter(Boolean) : [];
+  const suggestions = Array.isArray(task.suggested_members) ? task.suggested_members : [];
+  const curUserToken = String(
+    typeof currentUser === 'string' ? currentUser : (currentUser?.prenom || currentUser?.name || '')
+  )
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split(/\s+/)[0];
+  const suggestedForMe = Boolean(
+    inMarket &&
+    curUserToken &&
+    suggestions.some((s) =>
+      String(s?.prenom || s?.name || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .includes(curUserToken)
+    )
+  );
+  const lastComment =
+    task.last_comment ||
+    (Array.isArray(task.comments) && task.comments.length > 0 ? task.comments[task.comments.length - 1] : null);
+  const commentsCount = Number(task.comments_count ?? (Array.isArray(task.comments) ? task.comments.length : 0));
 
   const isImmediate = urgencyMeta.value === 'Immédiate';
   const isRapid = urgencyMeta.value === 'Rapide';
   const subject = task.subject || task.location || task.domaine || task.property_name || 'SCI';
 
   let assigneeName = '';
-  if (Array.isArray(task.assigned_members) && task.assigned_members.length > 0) {
+  const assignedCount = Array.isArray(task.assigned_members) ? task.assigned_members.filter(Boolean).length : 0;
+  if (assignedCount > 0) {
     const first = task.assigned_members[0];
     assigneeName = typeof first === 'object' ? (first.name || first.prenom) : String(first);
-    if (task.assigned_members.length > 1) {
-      assigneeName = `${assigneeName.split(' ')[0]} +${task.assigned_members.length - 1}`;
+    if (assignedCount > 1) {
+      assigneeName = `${assigneeName.split(' ')[0]} +${assignedCount - 1}`;
     }
   } else if (task.assignee) {
     assigneeName = String(task.assignee);
@@ -63,6 +91,7 @@ export default function TaskCard({
   } else if (task.responsible) {
     assigneeName = String(task.responsible);
   }
+  const isTakenByOthers = Boolean(!inMarket && !collective.isCollective && isInProgress && !isAssigned && assigneeName);
 
   const initials = assigneeName
     ? assigneeName.split(' ').filter(Boolean).map((n) => n[0]).join('').slice(0, 2).toUpperCase()
@@ -88,6 +117,7 @@ export default function TaskCard({
 
   // Contextual single primary CTA
   const canDirectClaim = Boolean(onClaim && inMarket && isInProgress);
+  const canDirectJoin = Boolean(onClaim && isTakenByOthers);
   const canDirectCollectiveCheck = Boolean(onClaim && collective.isCollective && isInProgress && !userDoneCollective);
 
   let actionLabel = 'Ouvrir';
@@ -117,6 +147,11 @@ export default function TaskCard({
     actionLabel = 'Terminer';
     actionIcon = 'check_circle';
     actionClass = 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 font-bold';
+  } else if (canDirectJoin) {
+    actionLabel = 'Rejoindre';
+    actionIcon = 'group_add';
+    actionClass = 'bg-white hover:bg-emerald-50 text-emerald-900 border-emerald-200 font-semibold';
+    onActionClick = () => onClaim(task, 'join');
   }
 
   return (
@@ -129,6 +164,8 @@ export default function TaskCard({
           ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-300/80 hover:border-emerald-400'
           : inMarket
           ? 'bg-white dark:bg-slate-900 border border-emerald-200/90 hover:border-emerald-400 shadow-2xs hover:shadow-md'
+          : isTakenByOthers
+          ? 'bg-slate-50/75 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 hover:border-slate-300'
           : 'bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 hover:border-slate-300 shadow-2xs hover:shadow-md'
       } ${className}`}
     >
@@ -152,8 +189,11 @@ export default function TaskCard({
               {pointsMeta.bonusPoints > 0 ? 'trending_up' : 'stars'}
             </span>
             <span>
-              +{pointsMeta.effectivePoints} pt{pointsMeta.effectivePoints > 1 ? 's' : ''}
-              {pointsMeta.bonusPoints > 0 ? ` (+${pointsMeta.bonusPoints})` : ''}
+              +{formatPointsFr(pointsMeta.effectivePoints)} pt{pointsMeta.effectivePoints > 1 ? 's' : ''}
+              {pointsMeta.bonusPoints > 0 ? ` (+${formatPointsFr(pointsMeta.bonusPoints)})` : ''}
+              {!collective.isCollective && pointsShare.participantCount > 1
+                ? ` · ${formatPointsFr(pointsShare.perMemberShare)}/pers.`
+                : ''}
             </span>
           </span>
 
@@ -219,6 +259,54 @@ export default function TaskCard({
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2 break-words">
             {task.description}
           </p>
+        )}
+
+        {/* Labels de domaine & suggestion discrète selon l'historique */}
+        {(labelsList.length > 0 || suggestedForMe || (inMarket && suggestions.length > 0)) && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {labelsList.slice(0, 2).map((lbl) => (
+              <span
+                key={lbl}
+                className="px-2 py-0.5 rounded-md bg-slate-100/90 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium"
+              >
+                {lbl}
+              </span>
+            ))}
+            {suggestedForMe ? (
+              <span
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200/70 font-semibold"
+                title={suggestions[0]?.reason || 'Basé sur vos tâches similaires passées'}
+              >
+                <span className="material-symbols-outlined text-[12px]">auto_awesome</span>
+                Suggérée pour vous
+              </span>
+            ) : inMarket && suggestions.length > 0 ? (
+              <span
+                className="text-[11px] text-slate-400 truncate"
+                title={suggestions[0]?.reason}
+              >
+                Pertinent : {suggestions.map((s) => s.prenom).join(', ')}
+              </span>
+            ) : null}
+          </div>
+        )}
+
+        {/* Aperçu rapide de la discussion familiale */}
+        {lastComment && (
+          <div className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50/90 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 min-w-0">
+            <span className="material-symbols-outlined text-[14px] text-slate-400 shrink-0 mt-0.5">forum</span>
+            <p className="line-clamp-1 break-words flex-1 min-w-0">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                {String(lastComment.author_name || lastComment.author || '').split(' ')[0]} :
+              </span>{' '}
+              {lastComment.content}
+            </p>
+            {commentsCount > 1 && (
+              <span className="text-[10px] font-semibold text-slate-400 shrink-0">
+                {commentsCount}
+              </span>
+            )}
+          </div>
         )}
 
         {/* Compact progress bar (Collective OR Checklist) */}

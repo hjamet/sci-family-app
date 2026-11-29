@@ -105,10 +105,22 @@ from .services.workload_balancer import (
     compute_task_market_value,
     compute_collective_progress,
     parse_collective_completions,
+    parse_task_labels,
+    parse_task_contributors,
+    parse_assigned_members_list,
+    compute_task_member_points_share,
+    compute_task_similarity_suggestions,
+    canonicalize_member_display,
+    canonicalize_member_token,
     DEFAULT_COLLECTIVE_MEMBERS,
+    TASK_DOMAIN_LABELS,
     TASK_CHARGE_WEIGHTS,
     TASK_URGENCY_LEVELS,
     TASK_DIFFICULTY_LEVELS,
+)
+from .services.task_notifications_service import (
+    dispatch_stay_24h_reminders,
+    evaluate_last_place_reminders,
 )
 from .services.heating_telemetry_service import (
     LIVE_SNAPSHOT_REUSE_SECONDS,
@@ -2018,6 +2030,7 @@ def get_member_settings(
         "notif_invoice_approval_request": bool(getattr(member, "notif_invoice_approval_request", False)),
         "monthly_contribution": getattr(member, "monthly_contribution", 50.0),
         "is_coordinator": getattr(member, "is_coordinator", False),
+        "include_in_leaderboard": bool(getattr(member, "include_in_leaderboard", True)),
     }
 
 @app.get("/api/members/me/settings", response_model=MemberSettingsResponse)
@@ -2133,6 +2146,11 @@ def update_member_settings(
     if data.monthly_contribution is not None:
         member.monthly_contribution = data.monthly_contribution
 
+    if data.include_in_leaderboard is not None:
+        member.include_in_leaderboard = bool(data.include_in_leaderboard)
+        if not member.include_in_leaderboard:
+            member.was_last_in_leaderboard = False
+
     # Sync MemberSettings table if present
     try:
         with db.begin_nested():
@@ -2207,6 +2225,7 @@ def update_member_settings(
         "notif_invoice_approval_request": bool(getattr(member, "notif_invoice_approval_request", False)),
         "monthly_contribution": getattr(member, "monthly_contribution", 50.0),
         "is_coordinator": getattr(member, "is_coordinator", False),
+        "include_in_leaderboard": bool(getattr(member, "include_in_leaderboard", True)),
     }
 
 @app.get("/api/auth/settings", response_model=MemberSettingsResponse)
@@ -2245,7 +2264,41 @@ def update_settings_notifications(
 @app.get("/api/members", response_model=List[MemberResponse])
 @app.get("/api/users", response_model=List[UserResponse])
 def get_users(db: Session = Depends(get_db)):
+    ensure_tasks_shop_schema_once(engine)
     return db.query(Member).order_by(Member.id.asc()).all()
+
+
+@app.patch("/api/members/{member_id}/leaderboard-settings", tags=["Members"])
+def update_member_leaderboard_settings(
+    member_id: int,
+    payload: dict = Body(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Permet à un coordinateur d'inclure ou d'exclure un associé du classement et des relances du Magasin."""
+    ensure_tasks_shop_schema_once(engine)
+    if not getattr(current_user, "is_coordinator", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Action réservée aux coordinateurs (is_coordinator requis)."
+        )
+    member = db.query(Member).filter(Member.id == member_id).first()
+    if not member:
+        raise HTTPException(status_code=404, detail="Membre introuvable.")
+    if "include_in_leaderboard" not in payload or payload["include_in_leaderboard"] is None:
+        raise HTTPException(status_code=400, detail="Champ 'include_in_leaderboard' (booléen) requis.")
+    member.include_in_leaderboard = bool(payload["include_in_leaderboard"])
+    if not member.include_in_leaderboard:
+        member.was_last_in_leaderboard = False
+    db.commit()
+    db.refresh(member)
+    m_prenom, m_name = canonicalize_member_display(member)
+    return {
+        "id": member.id,
+        "prenom": m_prenom,
+        "name": m_name,
+        "include_in_leaderboard": bool(member.include_in_leaderboard),
+    }
 
 ALL_SCI_ROOMS = [
     # Le Presbytère (5 chambres)
@@ -4803,7 +4856,11 @@ def format_comment_response(comment: TaskComment) -> dict:
     }
 
 
-def format_task_response(task: Task, include_comments: bool = False) -> dict:
+def format_task_response(
+    task: Task,
+    include_comments: bool = False,
+    suggested_members: Optional[List[Dict[str, Any]]] = None,
+) -> dict:
     progress_pct, completed_steps, total_steps = compute_task_progress(task)
 
     assigned_members = []
@@ -4916,6 +4973,17 @@ def format_task_response(task: Task, include_comments: bool = False) -> dict:
     task_status_str = getattr(task, "status", "PROPOSED") or "PROPOSED"
     market_val = compute_task_market_value(task)
     collective_prog = compute_collective_progress(task)
+    points_share = compute_task_member_points_share(task)
+    task_labels = parse_task_labels(getattr(task, "labels", None))
+    explicit_contributors = parse_assigned_members_list(getattr(task, "contributors", None))
+    last_comment_obj = None
+    if comments_list:
+        lc = comments_list[-1]
+        last_comment_obj = {
+            "author_name": lc.get("author_name") or lc.get("author") or "",
+            "content": str(lc.get("content") or "")[:160],
+            "created_at": lc.get("created_at"),
+        }
     is_in_market = bool(market_val["is_in_market"])
     is_in_onsite_pool = bool(onsite_presence and is_in_market)
     data = {
@@ -4925,6 +4993,7 @@ def format_task_response(task: Task, include_comments: bool = False) -> dict:
         "description": getattr(task, "description", ""),
         "subject": getattr(task, "subject", "SCI"),
         "category": getattr(task, "category", None),
+        "labels": task_labels,
         "priority": canonical_urgency,
         "urgency": canonical_urgency,
         "status": task_status_str,
@@ -4938,6 +5007,10 @@ def format_task_response(task: Task, include_comments: bool = False) -> dict:
         "base_points": market_val["base_points"],
         "bonus_points": market_val["bonus_points"],
         "effective_points": market_val["effective_points"],
+        "points_share": points_share,
+        "contributors": points_share["participants"],
+        "explicit_contributors": explicit_contributors,
+        "suggested_members": suggested_members if suggested_members is not None else [],
         "days_waiting": market_val["days_waiting"],
         "step_days": market_val["step_days"],
         "next_increase_in_days": market_val["next_increase_in_days"],
@@ -4969,6 +5042,7 @@ def format_task_response(task: Task, include_comments: bool = False) -> dict:
         "created_at": getattr(task, "created_at", None),
         "updated_at": getattr(task, "updated_at", None),
         "comments_count": len(comments_list),
+        "last_comment": last_comment_obj,
         "progress_percent": progress_pct,
         "completed_steps": completed_steps,
         "total_steps": total_steps,
@@ -5009,6 +5083,7 @@ def list_tasks(
     onsite_presence: Optional[bool] = Query(None),
     onsite_pool: Optional[bool] = Query(None),
     in_market: Optional[bool] = Query(None),
+    label: Optional[str] = Query(None),
     db: Session = Depends(get_db)
 ):
     ensure_tasks_shop_schema_once(engine)
@@ -5062,6 +5137,8 @@ def list_tasks(
             (Task.assigned_members.ilike(f"%{user_name}%")) |
             (Task.created_by.ilike(f"%{user_name}%"))
         )
+    if label and label not in ["Tous", "Toutes", "ALL", "all"]:
+        query = query.filter(Task.labels.ilike(f"%{label.strip()}%"))
     if search:
         s = f"%{search.strip()}%"
         query = query.filter(
@@ -5069,7 +5146,8 @@ def list_tasks(
             Task.description.ilike(s) |
             Task.ref.ilike(s) |
             Task.category.ilike(s) |
-            Task.subject.ilike(s)
+            Task.subject.ilike(s) |
+            Task.labels.ilike(s)
         )
 
     try:
@@ -5085,7 +5163,19 @@ def list_tasks(
             selectinload(Task.assignee),
             selectinload(Task.admin_documents)
         ).order_by(Task.id.asc()).all()
-    return [format_task_response(t) for t in tasks]
+
+    all_members = db.query(Member).all()
+    all_tasks_for_sim = tasks if not (status_filter or search or label or assignee_id or assigned_members or in_market or onsite_pool) else db.query(Task).all()
+    formatted = []
+    for t in tasks:
+        st_up = (t.status or "").strip().upper()
+        sugg = (
+            compute_task_similarity_suggestions(t, all_members, all_tasks_for_sim, max_suggestions=2)
+            if st_up in ("EN_COURS", "A_FAIRE", "TODO", "PROPOSED") and not bool(getattr(t, "is_collective", False))
+            else []
+        )
+        formatted.append(format_task_response(t, suggested_members=sugg))
+    return formatted
 
 
 @app.post("/api/tasks", status_code=status.HTTP_201_CREATED)
@@ -5290,6 +5380,8 @@ def create_task(
         ref = candidate
 
     published_at_val = datetime.utcnow() if str(task_status).upper() in ("EN_COURS", "A_FAIRE", "TODO") else None
+    parsed_labels = parse_task_labels(payload.get("labels"))
+    labels_json = json.dumps(parsed_labels, ensure_ascii=False) if parsed_labels else None
     db_task = Task(
         ref=ref,
         title=title,
@@ -5308,6 +5400,7 @@ def create_task(
         charge_points=charge_points,
         published_at=published_at_val,
         locked_points=None,
+        labels=labels_json,
         is_collective=is_collective,
         collective_completions="{}" if is_collective else None,
         budget=budget,
@@ -5561,7 +5654,12 @@ def get_tasks_equity_summary(
 def get_task(task_id: str, db: Session = Depends(get_db)):
     ensure_tasks_shop_schema_once(engine)
     task = resolve_task_by_id_or_ref(task_id, db)
-    return format_task_response(task, include_comments=True)
+    sugg = []
+    if (task.status or "").strip().upper() in ("EN_COURS", "A_FAIRE", "TODO", "PROPOSED") and not bool(getattr(task, "is_collective", False)):
+        all_members = db.query(Member).all()
+        all_tasks = db.query(Task).all()
+        sugg = compute_task_similarity_suggestions(task, all_members, all_tasks, max_suggestions=2)
+    return format_task_response(task, include_comments=True, suggested_members=sugg)
 
 
 @app.patch("/api/tasks/{task_id}")
@@ -5616,6 +5714,13 @@ def update_task(
         task.subject = payload["subject"]
     if "category" in payload and payload["category"] is not None:
         task.category = payload["category"]
+    if "labels" in payload and payload["labels"] is not None:
+        clean_lbls = parse_task_labels(payload["labels"])
+        task.labels = json.dumps(clean_lbls, ensure_ascii=False) if clean_lbls else "[]"
+    if "contributors" in payload and payload["contributors"] is not None:
+        raw_c = parse_assigned_members_list(payload["contributors"])
+        canon_c = [canonicalize_member_display(c)[1] for c in raw_c]
+        task.contributors = json.dumps(list(dict.fromkeys(canon_c)), ensure_ascii=False) if canon_c else None
     if "urgency" in payload and payload["urgency"] is not None:
         task.priority = normalize_urgency(payload["urgency"])
     elif "priority" in payload and payload["priority"] is not None:
@@ -5933,11 +6038,17 @@ def delete_task(task_id: str, db: Session = Depends(get_db)):
 
 @app.post("/api/tasks/{task_id}/close")
 def close_task(task_id: str, req: TaskCloseRequest, db: Session = Depends(get_db)):
+    ensure_tasks_shop_schema_once(engine)
     task = resolve_task_by_id_or_ref(task_id, db)
     task.status = "ARCHIVEE"
     task.completion_notes = req.completion_notes
     if req.completion_docs:
         task.completion_docs = json.dumps(req.completion_docs)
+    if req.contributors is not None and len(req.contributors) > 0:
+        canon_contribs = list(dict.fromkeys(canonicalize_member_display(c)[1] for c in req.contributors if str(c).strip()))
+        if canon_contribs:
+            task.contributors = json.dumps(canon_contribs, ensure_ascii=False)
+            task.assigned_members = json.dumps(canon_contribs, ensure_ascii=False)
     task.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(task)
@@ -5954,21 +6065,36 @@ def close_task(task_id: str, req: TaskCloseRequest, db: Session = Depends(get_db
     except Exception as notif_err:
         logger.error(f"[NOTIF ERROR] Échec notification close_task: {notif_err}")
 
+    try:
+        evaluate_last_place_reminders(db, dry_run=False, trigger_source="task_close")
+    except Exception as rem_err:
+        logger.warning(f"[SMART REMINDER] Avertissement évaluation classement post-close: {rem_err}")
+
     return format_task_response(task, include_comments=True)
 
 
 @app.post("/api/tasks/{task_id}/validate")
 def validate_task_unified(
     task_id: str,
+    payload: Optional[dict] = Body(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    ensure_tasks_shop_schema_once(engine)
     if not getattr(current_user, "is_coordinator", False):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Action réservée aux coordinateurs (is_coordinator requis)."
         )
     task = resolve_task_by_id_or_ref(task_id, db)
+    if isinstance(payload, dict) and payload.get("contributors"):
+        raw_c = parse_assigned_members_list(payload.get("contributors"))
+        canon_c = list(dict.fromkeys(canonicalize_member_display(c)[1] for c in raw_c if str(c).strip()))
+        if canon_c:
+            task.contributors = json.dumps(canon_c, ensure_ascii=False)
+            task.assigned_members = json.dumps(canon_c, ensure_ascii=False)
+    if isinstance(payload, dict) and payload.get("completion_notes"):
+        task.completion_notes = str(payload["completion_notes"]).strip()
     if getattr(task, "is_recurring", False):
         task.last_completed_at = datetime.utcnow()
         task.status = "A_FAIRE"
@@ -6046,6 +6172,11 @@ def validate_task_unified(
                 )
     except Exception as notif_err:
         logger.error(f"[NOTIF ERROR] Échec notification validate_task: {notif_err}")
+
+    try:
+        evaluate_last_place_reminders(db, dry_run=False, trigger_source="task_validate")
+    except Exception as rem_err:
+        logger.warning(f"[SMART REMINDER] Avertissement évaluation classement post-validate: {rem_err}")
 
     return format_task_response(task, include_comments=True)
 
@@ -6386,6 +6517,7 @@ def submit_task_done(
     current_user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db)
 ):
+    ensure_tasks_shop_schema_once(engine)
     task = resolve_task_by_id_or_ref(task_id, db)
     task.status = "PENDING_VALIDATION"
     task.updated_at = datetime.utcnow()
@@ -6394,6 +6526,35 @@ def submit_task_done(
     if payload and payload.get("completion_docs"):
         val = payload["completion_docs"]
         task.completion_docs = json.dumps(val) if isinstance(val, list) else str(val)
+    if payload and payload.get("contributors") is not None:
+        raw_c = parse_assigned_members_list(payload.get("contributors"))
+        canon_c = list(dict.fromkeys(canonicalize_member_display(c)[1] for c in raw_c if str(c).strip()))
+        if not canon_c and current_user:
+            canon_c = [canonicalize_member_display(current_user)[1]]
+        if canon_c:
+            task.contributors = json.dumps(canon_c, ensure_ascii=False)
+            task.assigned_members = json.dumps(canon_c, ensure_ascii=False)
+            first_m = resolve_member_from_name(canon_c[0], db)
+            if first_m:
+                task.assignee_id = first_m.id
+            if task.locked_points is None:
+                task.locked_points = float(compute_task_market_value(task)["effective_points"])
+            share = compute_task_member_points_share(task)
+            if len(canon_c) > 1:
+                per_str = f"{share['per_member_share']:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+                tot_str = f"{share['total_points']:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+                names_short = ", ".join(c.split()[0] for c in canon_c)
+                c_msg = f"🤝 Co-validation soumise ({names_short}) : {tot_str} pts répartis uniformément ({per_str} pts chacun)."
+                if task.completion_notes:
+                    c_msg += f"\nNote : {task.completion_notes}"
+                db.add(TaskComment(
+                    task_id=task.id,
+                    author_id=current_user.id if current_user else None,
+                    author_name=current_user.name if current_user else canon_c[0],
+                    author_role=(current_user.role if current_user else "Membre Associé") or "Membre Associé",
+                    content=c_msg,
+                    reactions="{}"
+                ))
     db.commit()
     db.refresh(task)
 
@@ -6506,10 +6667,10 @@ def _handle_unified_task_claim(
         )
 
     mode = str((payload or {}).get("mode") or "claim").strip().lower()
-    if mode not in ("claim", "complete", "release", "complete_part", "uncomplete_part"):
+    if mode not in ("claim", "join", "complete", "release", "complete_part", "uncomplete_part"):
         raise HTTPException(
             status_code=400,
-            detail="Mode invalide (attendu : 'claim', 'complete', 'release', 'complete_part' ou 'uncomplete_part')."
+            detail="Mode invalide (attendu : 'claim', 'join', 'complete', 'release', 'complete_part' ou 'uncomplete_part')."
         )
 
     completion_notes = str((payload or {}).get("completion_notes") or "").strip() or None
@@ -6564,11 +6725,72 @@ def _handle_unified_task_claim(
         db.commit()
         db.refresh(task)
 
+        if mode == "complete_part":
+            try:
+                evaluate_last_place_reminders(db, dry_run=False, trigger_source="collective_part_complete")
+            except Exception as lp_err:
+                logger.warning(f"[LAST PLACE REMINDER] Erreur sur complete_part: {lp_err}")
+
         res_data = format_task_response(task, include_comments=True)
         res_data["claim_mode"] = mode
         return res_data
 
-    # --- MODE REMISE AU MAGASIN (ZERO e-mail) ---
+    # --- MODE REJOINDRE UNE TÂCHE DÉJÀ PRISE (multi-preneurs sur une même tâche individuelle, ZERO spam mail) ---
+    if mode == "join":
+        if bool(getattr(task, "is_collective", False)):
+            raise HTTPException(status_code=400, detail="Sur une tâche collective, utilisez le bouton « Ma part est faite ».")
+        market_before = compute_task_market_value(task)
+        locked_pts = float(task.locked_points) if task.locked_points else float(market_before["effective_points"])
+        existing_members = parse_assigned_members_list(task.assigned_members)
+        existing_assignees = resolve_task_assignees(task, db)
+        _, my_full = canonicalize_member_display(current_user)
+        my_tok = canonicalize_member_token(my_full)
+        already_in = any(canonicalize_member_token(x) == my_tok for x in existing_members)
+        if not already_in:
+            existing_members.append(my_full)
+        task.assigned_members = json.dumps(existing_members, ensure_ascii=False)
+        if not task.assignee_id:
+            task.assignee_id = current_user.id
+        task.locked_points = locked_pts
+        task.auto_assign_by_workload = False
+        task.updated_at = datetime.utcnow()
+
+        share_preview = round(locked_pts / max(1, len(existing_members)), 2)
+        share_str = f"{share_preview:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+        db.add(TaskComment(
+            task_id=task.id,
+            author_id=current_user.id,
+            author_name=my_full,
+            author_role=current_user.role or "Membre Associé",
+            content=f"🤝 {current_user.prenom} s'est joint à cette tâche ({len(existing_members)} participants · ~{share_str} pts chacun en cas de partage uniforme).",
+            reactions="{}"
+        ))
+        db.commit()
+        db.refresh(task)
+
+        # Cloche interne sobre uniquement pour les co-titulaires (ZERO e-mail)
+        for co_m in existing_assignees:
+            if co_m.id == current_user.id:
+                continue
+            try:
+                create_internal_notification(
+                    db=db,
+                    member_id=co_m.id,
+                    title=f"{current_user.prenom} vous rejoint sur : {task.title}",
+                    description=f"{current_user.prenom} s'est également positionné sur « {task.title} ». Vous pourrez répartir les points ensemble à la validation.",
+                    notif_type="task",
+                    link_path=f"/taches?task_id={task.id}",
+                    link_id=str(task.id),
+                )
+            except Exception as join_notif_err:
+                logger.warning(f"[JOIN NOTIF] {join_notif_err}")
+
+        res_data = format_task_response(task, include_comments=True)
+        res_data["claim_mode"] = "join"
+        res_data["locked_points"] = locked_pts
+        return res_data
+
+    # --- MODE REMISE AU MAGASIN / SE RETIRER (ZERO e-mail) ---
     if mode == "release":
         current_assignees = resolve_task_assignees(task, db)
         is_owner = any(m.id == current_user.id for m in current_assignees)
@@ -6577,13 +6799,25 @@ def _handle_unified_task_claim(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Seul le titulaire actuel ou un coordinateur peut remettre cette tâche au Magasin."
             )
-        task.assignee_id = None
-        task.assigned_members = "[]"
-        task.assigned_reservation_id = None
-        task.locked_points = None
-        task.auto_assign_by_workload = False
-        if not task.published_at:
-            task.published_at = task.created_at or datetime.utcnow()
+        existing_members = parse_assigned_members_list(task.assigned_members)
+        my_tok = canonicalize_member_token(current_user.name or current_user.prenom)
+        remaining = [m for m in existing_members if canonicalize_member_token(m) != my_tok]
+        release_all = bool((payload or {}).get("release_all", False))
+        if remaining and not release_all:
+            task.assigned_members = json.dumps(remaining, ensure_ascii=False)
+            first_rem = resolve_member_from_name(remaining[0], db)
+            task.assignee_id = first_rem.id if first_rem else None
+            comment_rel = f"🔄 {current_user.prenom} s'est retiré de cette tâche (toujours suivie par {', '.join(r.split()[0] for r in remaining)})."
+        else:
+            task.assignee_id = None
+            task.assigned_members = "[]"
+            task.assigned_reservation_id = None
+            task.locked_points = None
+            task.contributors = None
+            task.auto_assign_by_workload = False
+            if not task.published_at:
+                task.published_at = task.created_at or datetime.utcnow()
+            comment_rel = f"🔄 {current_user.prenom} a remis cette tâche dans le Magasin libre-service."
         task.updated_at = datetime.utcnow()
 
         db.add(TaskComment(
@@ -6591,7 +6825,7 @@ def _handle_unified_task_claim(
             author_id=current_user.id,
             author_name=current_user.name,
             author_role=current_user.role or "Membre Associé",
-            content=f"🔄 {current_user.prenom} a remis cette tâche dans le Magasin libre-service.",
+            content=comment_rel,
             reactions="{}"
         ))
         db.commit()
@@ -6601,9 +6835,9 @@ def _handle_unified_task_claim(
         res_data["claim_mode"] = "release"
         return res_data
 
-    # --- MODES 'claim' ET 'complete' (Magasin unifié À DISTANCE + SUR PLACE) ---
+    # --- MODES 'claim' ET 'complete' (Magasin unifié À DISTANCE + SUR PLACE + Co-validation décimale) ---
     market_before = compute_task_market_value(task)
-    locked_pts = int(market_before["effective_points"])
+    locked_pts = float(task.locked_points) if task.locked_points else float(market_before["effective_points"])
 
     previous_assignees = [m for m in resolve_task_assignees(task, db) if m.id != current_user.id]
     primary_previous = previous_assignees[0] if previous_assignees else None
@@ -6616,11 +6850,29 @@ def _handle_unified_task_claim(
     else:
         task.assigned_reservation_id = None
 
-    task.assignee_id = current_user.id
-    task.assigned_members = json.dumps([current_user.name], ensure_ascii=False)
+    _, my_canonical_name = canonicalize_member_display(current_user)
+    raw_contributors = (payload or {}).get("contributors")
+    if mode == "complete" and raw_contributors is not None:
+        parsed_c = parse_assigned_members_list(raw_contributors)
+        final_members = list(dict.fromkeys(canonicalize_member_display(c)[1] for c in parsed_c if str(c).strip()))
+        if not final_members:
+            final_members = [my_canonical_name]
+        task.contributors = json.dumps(final_members, ensure_ascii=False)
+        task.assigned_members = json.dumps(final_members, ensure_ascii=False)
+        first_c_member = resolve_member_from_name(final_members[0], db)
+        task.assignee_id = first_c_member.id if first_c_member else current_user.id
+        # Ne notifier en "reprise" que les anciens titulaires qui NE font PAS partie des co-contributeurs
+        contrib_tokens = {canonicalize_member_token(c) for c in final_members}
+        previous_assignees = [m for m in previous_assignees if canonicalize_member_token(m.name or m.prenom) not in contrib_tokens]
+    else:
+        final_members = [my_canonical_name]
+        task.assignee_id = current_user.id
+        task.assigned_members = json.dumps(final_members, ensure_ascii=False)
+        if mode == "complete":
+            task.contributors = json.dumps(final_members, ensure_ascii=False)
     task.auto_assign_by_workload = False
     task.locked_points = locked_pts
-    if primary_previous:
+    if primary_previous and primary_previous in previous_assignees:
         task.taken_over_from_id = primary_previous.id
 
     if mode == "complete":
@@ -6634,19 +6886,29 @@ def _handle_unified_task_claim(
     prev_names = ", ".join(m.prenom for m in previous_assignees)
     bonus_label = f" (dont +{market_before['bonus_points']} bonus attente)" if market_before["bonus_points"] > 0 else ""
     place_tag = " sur place" if is_onsite else ""
+    locked_str = f"{locked_pts:.2f}".rstrip("0").rstrip(".").replace(".", ",")
     if mode == "complete":
-        comment_text = (
-            f"✅ {current_user.prenom} a réalisé cette tâche{place_tag}"
-            + (f" (reprise à {prev_names})" if prev_names else " (prise au Magasin)")
-            + f" pour {locked_pts} pts{bonus_label}."
-        )
+        if len(final_members) > 1:
+            per_share = round(locked_pts / float(len(final_members)), 2)
+            per_str = f"{per_share:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+            co_names = ", ".join(m.split()[0] for m in final_members)
+            comment_text = (
+                f"✅ {current_user.prenom} a co-validé cette tâche{place_tag} avec {co_names} — "
+                f"{locked_str} pts{bonus_label} répartis uniformément ({per_str} pts chacun)."
+            )
+        else:
+            comment_text = (
+                f"✅ {current_user.prenom} a réalisé cette tâche{place_tag}"
+                + (f" (reprise à {prev_names})" if prev_names else " (prise au Magasin)")
+                + f" pour {locked_str} pts{bonus_label}."
+            )
         if completion_notes:
             comment_text += f"\nNote : {completion_notes}"
     else:
         comment_text = (
             f"🤝 {current_user.prenom} a pris cette tâche{place_tag}"
             + (f" (reprise à {prev_names})" if prev_names else " au Magasin libre-service")
-            + f" — valeur verrouillée à {locked_pts} pts{bonus_label}."
+            + f" — valeur verrouillée à {locked_str} pts{bonus_label}."
         )
 
     db.add(TaskComment(
@@ -6732,7 +6994,7 @@ def _handle_unified_task_claim(
                     db=db,
                     member_id=coord.id,
                     title=f"Validation finale requise : {task.title}",
-                    description=f"{current_user.prenom} a terminé « {task.title} » ({locked_pts} pts) et demande la validation finale.",
+                    description=f"{current_user.prenom} a terminé « {task.title} » ({locked_str} pts) et demande la validation finale.",
                     notif_type="task",
                     link_path=f"/taches?task_id={task.id}",
                     link_id=str(task.id),
@@ -6740,6 +7002,12 @@ def _handle_unified_task_claim(
                 )
         except Exception as coord_err:
             logger.error(f"[CLAIM COORD ERROR] {coord_err}")
+
+    if mode == "complete" and task.status == "ARCHIVEE":
+        try:
+            evaluate_last_place_reminders(db, dry_run=False, trigger_source="task_claim_complete")
+        except Exception as lp_err:
+            logger.warning(f"[LAST PLACE REMINDER] Erreur sur task_claim_complete: {lp_err}")
 
     res_data = format_task_response(task, include_comments=True)
     res_data["claim_mode"] = mode
@@ -12899,6 +13167,18 @@ async def cron_banking_sync(request: Request, db: Session = Depends(get_db)):
         logger.warning(f"[CRON] Avertissement sync tâches sur place : {pres_err}")
         presence_sync_res = {"error": str(pres_err)}
 
+    # 5. Notifications intelligentes : rappel séjour 24 h avant (découplé chaudière) + relance dernier au classement (cadence mensuelle)
+    smart_notifs_res = None
+    try:
+        ensure_tasks_shop_schema_once(engine)
+        smart_notifs_res = {
+            "stay_24h_reminders": dispatch_stay_24h_reminders(db, dry_run=False),
+            "last_place_reminders": evaluate_last_place_reminders(db, dry_run=False, trigger_source="cron_daily"),
+        }
+    except Exception as smart_err:
+        logger.warning(f"[CRON] Avertissement notifications intelligentes tâches : {smart_err}")
+        smart_notifs_res = {"error": str(smart_err)}
+
     return {
         "success": True,
         "cron": "banking-sync",
@@ -12906,6 +13186,40 @@ async def cron_banking_sync(request: Request, db: Session = Depends(get_db)):
         "drive_status": drive_status,
         "reconciliation": rec_res,
         "presence_tasks_sync": presence_sync_res,
+        "smart_task_notifications": smart_notifs_res,
+    }
+
+
+@app.api_route("/api/cron/smart-task-notifications", methods=["GET", "POST"], tags=["Crons"])
+async def cron_smart_task_notifications(request: Request, db: Session = Depends(get_db)):
+    """
+    Notifications intelligentes du Magasin de tâches (zéro spam) :
+    - Rappel de séjour J-1 (24 h avant l'arrivée, indépendant de l'allumage chaudière) ;
+    - Relance bienveillante du dernier au classement (indésactivable, à la bascule puis 1 fois / mois).
+    - GET : diagnostic dry-run 100 % lecture seule (0 e-mail, 0 écriture).
+    - POST : exécution réelle protégée par CRON_SECRET ou coordinateur connecté.
+    """
+    ensure_tasks_shop_schema_once(engine)
+    if request.method == "GET":
+        return {
+            "dry_run": True,
+            "stay_24h_reminders": dispatch_stay_24h_reminders(db, dry_run=True),
+            "last_place_reminders": evaluate_last_place_reminders(db, dry_run=True, trigger_source="api_dry_run"),
+        }
+
+    cron_secret = os.getenv("CRON_SECRET", "")
+    auth_header = request.headers.get("Authorization", "")
+    token = auth_header.replace("Bearer ", "", 1).strip() if auth_header.startswith("Bearer ") else ""
+    is_valid_cron = bool(cron_secret and token and secrets.compare_digest(token, cron_secret))
+    if not is_valid_cron:
+        user = get_optional_current_user(request, db)
+        if not user or not getattr(user, "is_coordinator", False):
+            verify_cron_auth(request)
+
+    return {
+        "dry_run": False,
+        "stay_24h_reminders": dispatch_stay_24h_reminders(db, dry_run=False),
+        "last_place_reminders": evaluate_last_place_reminders(db, dry_run=False, trigger_source="api_manual_cron"),
     }
 
 

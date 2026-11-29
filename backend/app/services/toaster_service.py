@@ -39,16 +39,22 @@ from .treasury_service import add_ledger_entry, get_member_treasury_summary
 from .workload_balancer import (
     _member_matches_key,
     calculate_workload_distribution,
+    canonicalize_member_display,
     compute_collective_progress,
     compute_task_market_value,
+    compute_task_member_points_share,
+    compute_task_similarity_suggestions,
     extract_upcoming_member_stays,
     get_task_charge_points,
     is_exempt_member,
     is_member_assigned_to_task,
+    is_member_contributor_to_task,
     is_member_creator_of_task,
     normalize_difficulty,
     normalize_status,
     normalize_urgency,
+    parse_assigned_members_list,
+    parse_task_labels,
 )
 
 logger = logging.getLogger("sci_api.toaster_service")
@@ -788,11 +794,13 @@ def compute_family_leaderboard(db: Session, period: str = "all") -> Dict[str, An
     for m in members:
         m_prenom_norm = _norm_text(format_member_prenom(m))
         m_name_norm = _norm_text(format_member_display_name(m))
+        _, m_canon_name = canonicalize_member_display(m)
         member_tasks = [t for t in all_tasks if is_member_assigned_to_task(m, t)]
         completed_tasks = [
-            t for t in member_tasks
+            t for t in all_tasks
             if not bool(getattr(t, "is_collective", False))
             and normalize_status(t.status) in COMPLETED_TASK_STATUSES
+            and is_member_contributor_to_task(m, t)
         ]
         # Parts individuelles réalisées sur les tâches collectives (créditées dès validation de sa part)
         collective_done_tasks = []
@@ -823,10 +831,12 @@ def compute_family_leaderboard(db: Session, period: str = "all") -> Dict[str, An
         completed_count = len(completed_tasks) + len(collective_done_tasks)
         created_bonus = len(created_approved)
         score_taches = completed_count + created_bonus
-        charge_pts_done = (
-            sum(compute_task_market_value(t)["effective_points"] for t in completed_tasks)
-            + sum(compute_task_market_value(t)["base_points"] for t in collective_done_tasks)
-        )
+        indiv_pts = 0.0
+        for ct in completed_tasks:
+            share_info = compute_task_member_points_share(ct)
+            indiv_pts += float(share_info["shares"].get(m_canon_name, share_info["per_member_share"]))
+        coll_pts = sum(float(compute_task_market_value(t)["base_points"]) for t in collective_done_tasks)
+        charge_pts_done = round(indiv_pts + coll_pts, 2)
         ratio = round((score_taches + 0.5) / (score_usage + 0.5), 2)
 
         entries.append(
@@ -836,6 +846,7 @@ def compute_family_leaderboard(db: Session, period: str = "all") -> Dict[str, An
                 "name": format_member_display_name(m),
                 "role": m.role or "Associé",
                 "is_exempt": is_exempt_member(m),
+                "include_in_leaderboard": not is_exempt_member(m),
                 "score_usage": score_usage,
                 "stays_count": stays_count_by_member_id.get(m.id, 0),
                 "score_taches": score_taches,
@@ -2283,25 +2294,44 @@ def execute_toaster_action(
         if not target_task and title_val and operation in ("complete", "close", "check", "assign", "update", "claim_onsite", "terminee", "approve", "reject"):
             target_task = prod_db.query(Task).filter(Task.title.ilike(f"%{title_val}%")).first()
 
-        if operation == "claim_onsite":
+        if operation in ("claim_onsite", "claim", "join", "complete_part"):
             if not target_task:
-                raise ValueError("Tâche sur place introuvable pour reprise.")
-            from ..main import claim_task_onsite as _claim_onsite_handler
-            claim_mode = str(merged_payload.get("claim_mode") or "claim").strip().lower()
+                raise ValueError("Tâche introuvable dans le Magasin.")
+            from ..main import claim_task_unified as _claim_unified_handler
+            default_mode = "join" if operation == "join" else ("complete_part" if operation == "complete_part" else "claim")
+            claim_mode = str(merged_payload.get("claim_mode") or default_mode).strip().lower()
             claim_notes = str(merged_payload.get("completion_notes") or "").strip() or None
-            claim_res = _claim_onsite_handler(
+            claim_payload: Dict[str, Any] = {"mode": claim_mode, "completion_notes": claim_notes}
+            if merged_payload.get("contributors") is not None:
+                claim_payload["contributors"] = merged_payload.get("contributors")
+            claim_res = _claim_unified_handler(
                 task_id=str(target_task.id),
-                payload={"mode": claim_mode, "completion_notes": claim_notes},
+                payload=claim_payload,
                 current_user=member,
                 db=prod_db,
             )
             extra_return["task_id"] = target_task.id
             notified_prev = claim_res.get("notified_previous_assignees") or []
             prev_txt = f" ({', '.join(notified_prev)} a été prévenu)" if notified_prev else ""
-            if claim_mode == "complete":
-                confirmation_msg = f"La tâche sur place #{target_task.id} « {target_task.title} » a été déclarée gérée par {member_prenom}{prev_txt}."
+            if claim_mode == "complete_part":
+                cp = claim_res.get("collective_progress") or {}
+                confirmation_msg = (
+                    f"Votre part de la tâche collective #{target_task.id} « {target_task.title} » est validée "
+                    f"({cp.get('done_count', 0)}/{cp.get('total_count', 6)})."
+                )
+            elif claim_mode == "join":
+                confirmation_msg = f"Vous avez rejoint la tâche #{target_task.id} « {target_task.title} » (les points seront partagés uniformément à la validation)."
+            elif claim_mode == "complete":
+                ps = claim_res.get("points_share") or {}
+                if ps.get("participant_count", 1) > 1:
+                    share_str = f"{ps['per_member_share']:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+                    confirmation_msg = (
+                        f"La tâche #{target_task.id} « {target_task.title} » a été co-validée ({ps['participant_count']} participants · {share_str} pts chacun){prev_txt}."
+                    )
+                else:
+                    confirmation_msg = f"La tâche #{target_task.id} « {target_task.title} » a été déclarée gérée par {member_prenom}{prev_txt}."
             else:
-                confirmation_msg = f"Vous avez repris la tâche sur place #{target_task.id} « {target_task.title} »{prev_txt}."
+                confirmation_msg = f"Vous avez pris la tâche #{target_task.id} « {target_task.title} » au Magasin{prev_txt}."
         elif operation in ("complete", "close", "check", "terminee", "termine"):
             if not target_task:
                 raise ValueError("Tâche introuvable pour clôture.")
@@ -2311,6 +2341,14 @@ def execute_toaster_action(
                     "Cette tâche est encore en attente d'approbation par un coordinateur (PROPOSED). "
                     "Ouvrez sa fiche pour l'examiner, choisir le responsable et l'approuver ou la rejeter."
                 )
+            raw_contribs = merged_payload.get("contributors")
+            if raw_contribs is not None:
+                parsed_c = parse_assigned_members_list(raw_contribs)
+                canon_c = list(dict.fromkeys(canonicalize_member_display(c)[1] for c in parsed_c if str(c).strip()))
+                if not canon_c:
+                    canon_c = [format_member_display_name(member)]
+                target_task.contributors = json.dumps(canon_c, ensure_ascii=False)
+                target_task.assigned_members = json.dumps(canon_c, ensure_ascii=False)
             # Cycle de vie cohérent avec TaskDetailModal.jsx :
             # - Un associé soumet en PENDING_VALIDATION (arbitrage coordinateur)
             # - Un coordinateur qui valide une tâche déjà PENDING_VALIDATION la clôture en DONE
@@ -2327,7 +2365,12 @@ def execute_toaster_action(
             )
             target_task.updated_at = datetime.utcnow()
             prod_db.commit()
-            confirmation_msg = f"La tâche #{target_task.id} « {target_task.title} » a été {msg_action}."
+            ps = compute_task_member_points_share(target_task)
+            share_suffix = ""
+            if ps["participant_count"] > 1:
+                per_s = f"{ps['per_member_share']:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+                share_suffix = f" ({ps['total_points']:g} pts partagés uniformément : {per_s} pts chacun)"
+            confirmation_msg = f"La tâche #{target_task.id} « {target_task.title} » a été {msg_action}{share_suffix}."
         elif operation == "assign":
             if not target_task:
                 raise ValueError("Tâche introuvable pour attribution.")
@@ -2397,6 +2440,10 @@ def execute_toaster_action(
                             updated_fields.append("budget")
                     except (ValueError, TypeError):
                         pass
+                if merged_payload.get("labels") is not None:
+                    new_lbls = parse_task_labels(merged_payload.get("labels"))
+                    target_task.labels = json.dumps(new_lbls, ensure_ascii=False) if new_lbls else "[]"
+                    updated_fields.append("labels")
                 if merged_payload.get("deadline") is not None:
                     dl_v = str(merged_payload.get("deadline") or "").strip()[:10] or None
                     if dl_v != target_task.deadline:
@@ -3016,6 +3063,8 @@ def execute_toaster_read_tool(
             t_difficulty = normalize_difficulty(t.complexity)
             t_market = compute_task_market_value(t)
             t_collective = compute_collective_progress(t)
+            t_share = compute_task_member_points_share(t)
+            t_labels = parse_task_labels(getattr(t, "labels", None))
             t_in_pool = bool(t_onsite and t_market["is_in_market"])
             out_tasks.append(
                 {
@@ -3025,6 +3074,7 @@ def execute_toaster_read_tool(
                     "description": t.description,
                     "subject": t.subject,
                     "category": t.category,
+                    "labels": t_labels,
                     "priority": t_urgency,
                     "urgency": t_urgency,
                     "complexity": t_difficulty,
@@ -3035,6 +3085,8 @@ def execute_toaster_read_tool(
                     "base_points": t_market["base_points"],
                     "bonus_points": t_market["bonus_points"],
                     "effective_points": t_market["effective_points"],
+                    "points_share": t_share,
+                    "contributors": t_share["participants"],
                     "is_collective": t_collective["is_collective"],
                     "collective_progress": t_collective,
                     "status": t.status,
@@ -3345,9 +3397,13 @@ def execute_toaster_read_tool(
             "taches_et_artisans": {
                 "skill_id": "taches_et_artisans",
                 "summary": (
-                    "Artisans clés : Chauffage EURL Ervan Bompais ; Fioul Éts Josse SAS (02 32 34 57 35) ; Fosses septiques SARL Les Vidanges Conchoises ; Piscine Declercq Conches. "
-                    "Deux axes indépendants sur chaque tâche : Urgence (Immédiate / Rapide / Normale / Sans urgence — rapidité d'action et système d'avance avant séjour) vs Difficulté (Très facile 1 pt / Facile 2 pts / Moyenne 3 pts / Difficile 5 pts / Très difficile 8 pts — pénibilité et points d'équité). "
-                    "Tâches sur place (onsite_presence=true) : visibles et reprenables en 1 clic sur /sejour (ou via propose_task_action operation='claim_onsite') avec notification automatique de l'ancien titulaire. Frédéric est toujours exempté des corvées."
+                    "Artisans clés : Chauffage EURL Ervan Bompais ; Fioul Éts Josse SAS (02 32 34 57 35) ; Fosses septiques SARL Les Vidanges Conchoises ; Piscine Declercq Conches ; Bricoleur Chad Riffet (06 17 21 89 26). "
+                    "Magasin de tâches unifié (Sur place & À distance) : chaque tâche distingue Urgence (Immédiate / Rapide / Normale / Sans urgence) et Difficulté (1/2/3/5/8 pts) + labels de domaine. "
+                    "Prime plafonnée sur tâches individuelles boudées (figée à la prise) ; suggestions discrètes selon l'historique/labels sans restreindre la liberté de prise ; plusieurs associés peuvent prendre une même tâche (operation='join'). "
+                    "Co-validation et partage uniforme décimal : à la validation, on peut déclarer seul(e) ou avec d'autres contributeurs (`contributors`), les points étant divisés uniformément avec décimales (ex. 10 pts à 3 -> 3,33 pts chacun). "
+                    "Tâches collectives (is_collective=true, ex. cartons) : barre N/6 avec validation individuelle (operation='complete_part') à points fixes par personne (zéro prime croissante pour les retardataires). "
+                    "Classement & relances : Élisabeth (Maman) et les 5 enfants participent activement (`include_in_leaderboard=true`), Frédéric reste exempté par défaut (`false`, réglable par coordinateur). "
+                    "Notifications sobres : jamais de tâches dans l'appel de fonds ; rappel de séjour J-1 (24 h avant, indépendant de la chaudière) avec tâches prises + tâches libres sur place ; relance bienveillante indésactivable du dernier au classement au passage dernier puis 1x/mois (uniquement si tâches libres, écart >= 1,5 pt et 0 tâche en cours)."
                 ),
             },
             "votes_et_ag": {
@@ -3648,6 +3704,22 @@ def execute_toaster_read_tool(
                     checklist_parsed = []
                 t_market_card = compute_task_market_value(t)
                 t_coll_card = compute_collective_progress(t)
+                t_share_card = compute_task_member_points_share(t)
+                t_labels_card = parse_task_labels(getattr(t, "labels", None))
+                t_comments_card = (
+                    prod_db.query(TaskComment)
+                    .filter(TaskComment.task_id == t.id)
+                    .order_by(TaskComment.created_at.desc())
+                    .all()
+                )
+                last_c_card = (
+                    {
+                        "author_name": sanitize_display_user_name(t_comments_card[0].author_name),
+                        "content": str(t_comments_card[0].content or "")[:140],
+                    }
+                    if t_comments_card
+                    else None
+                )
                 cards.append(
                     {
                         "id": t.id,
@@ -3656,6 +3728,7 @@ def execute_toaster_read_tool(
                         "description": t.description,
                         "subject": t.subject,
                         "category": t.category or t.subject,
+                        "labels": t_labels_card,
                         "priority": normalize_urgency(t.priority),
                         "urgency": normalize_urgency(t.priority),
                         "complexity": normalize_difficulty(t.complexity),
@@ -3666,11 +3739,15 @@ def execute_toaster_read_tool(
                         "base_points": t_market_card["base_points"],
                         "bonus_points": t_market_card["bonus_points"],
                         "effective_points": t_market_card["effective_points"],
+                        "points_share": t_share_card,
+                        "contributors": t_share_card["participants"],
                         "days_waiting": t_market_card["days_waiting"],
                         "next_increase_in_days": t_market_card["next_increase_in_days"],
                         "is_in_market": t_market_card["is_in_market"],
                         "is_collective": t_coll_card["is_collective"],
                         "collective_progress": t_coll_card,
+                        "comments_count": len(t_comments_card),
+                        "last_comment": last_c_card,
                         "budget": float(t.budget or 0.0),
                         "deadline": t.deadline,
                         "is_recurring": bool(t.is_recurring),

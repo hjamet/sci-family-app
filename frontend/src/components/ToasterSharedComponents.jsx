@@ -13,6 +13,8 @@ import {
   isTaskInMarket,
   isTaskInOnsitePool,
   getTaskPointsMeta,
+  getTaskPointsShare,
+  formatPointsFr,
   getCollectiveProgress,
 } from '../utils/taskTaxonomy';
 
@@ -680,6 +682,11 @@ function SharedLeaderboardWidget({ data }) {
                   )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0 text-xs">
+                  {m.charge_points_completed !== undefined && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-200 font-mono font-bold">
+                      {formatPointsFr(m.charge_points_completed)} pts
+                    </span>
+                  )}
                   <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono font-bold">
                     Ratio {Number(m.ratio || 0).toFixed(2)}
                   </span>
@@ -1293,8 +1300,11 @@ function SharedTasksWidget({ data, isCoordinator = false, onInspectTask, onOpenS
                                   : 'bg-emerald-50 text-emerald-800 border-emerald-200'
                               }`}
                             >
-                              +{ptsMeta.effectivePoints} pt{ptsMeta.effectivePoints > 1 ? 's' : ''}
-                              {ptsMeta.bonusPoints > 0 ? ` (+${ptsMeta.bonusPoints})` : ''}
+                              +{formatPointsFr(ptsMeta.effectivePoints)} pt{ptsMeta.effectivePoints > 1 ? 's' : ''}
+                              {ptsMeta.bonusPoints > 0 ? ` (+${formatPointsFr(ptsMeta.bonusPoints)})` : ''}
+                              {!collProg.isCollective && getTaskPointsShare(t).participantCount > 1
+                                ? ` · ${formatPointsFr(getTaskPointsShare(t).perMemberShare)}/pers.`
+                                : ''}
                             </span>
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
                               onsiteFlag ? 'bg-teal-50 text-teal-900 border-teal-200' : 'bg-indigo-50 text-indigo-800 border-indigo-200'

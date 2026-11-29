@@ -13,9 +13,9 @@ import {
   CheckSquare
 } from 'lucide-react';
 import TaskDetailModal from './TaskDetailModal';
-import { fetchTasks, fetchReservations } from '../api';
+import { fetchTasks, fetchReservations, fetchMembersList } from '../api';
 import { resolveUserMeta, isTaskAssignedToUser } from '../utils/taskAssignment';
-import { hasUserDoneCollectivePart } from '../utils/taskTaxonomy';
+import { hasUserDoneCollectivePart, getTaskPointsMeta, getTaskPointsShare, formatPointsFr } from '../utils/taskTaxonomy';
 import ErrorBoundary from './common/ErrorBoundary';
 
 const ALL_7_MEMBERS = [
@@ -85,6 +85,7 @@ const PERIOD_OPTIONS = [
 function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
   const [realTasks, setRealTasks] = useState([]);
   const [reservations, setReservations] = useState([]);
+  const [membersMeta, setMembersMeta] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState(null);
   const [selectedTask, setSelectedTask] = useState(null);
@@ -105,9 +106,10 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
       setLoading(true);
       setErrorMsg(null);
 
-      const [tasksRes, resDataRes] = await Promise.allSettled([
+      const [tasksRes, resDataRes, membersRes] = await Promise.allSettled([
         fetchTasks(),
         fetchReservations(),
+        fetchMembersList(),
       ]);
 
       if (tasksRes.status === 'fulfilled' && Array.isArray(tasksRes.value)) {
@@ -118,6 +120,9 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
 
       if (resDataRes.status === 'fulfilled' && Array.isArray(resDataRes.value)) {
         setReservations(resDataRes.value);
+      }
+      if (membersRes.status === 'fulfilled' && Array.isArray(membersRes.value)) {
+        setMembersMeta(membersRes.value);
       }
     } catch (err) {
       console.error('Workload API error:', err);
@@ -178,15 +183,32 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
         name: member.fullName,
       });
 
+      const dbMember = membersMeta.find((dbm) => Number(dbm.id) === Number(member.id));
+      const dynamicIsExempt = dbMember && dbMember.include_in_leaderboard !== undefined && dbMember.include_in_leaderboard !== null
+        ? !Boolean(dbMember.include_in_leaderboard)
+        : Boolean(member.isExempt);
+
       // Tâches réelles associées
       const memberTasks = realTasks.filter((t) => isTaskAssignedToUser(t, userMeta));
 
       // Tâches réelles complétées / validées (individuelles terminées + parts collectives validées)
-      const completedIndividualTasks = memberTasks.filter((t) => !t.is_collective && isTaskCompleted(t));
+      const completedIndividualTasks = realTasks.filter((t) => {
+        if (t.is_collective || !isTaskCompleted(t)) return false;
+        const contribs = Array.isArray(t.contributors) && t.contributors.length > 0 ? t.contributors : null;
+        if (contribs) {
+          return isTaskAssignedToUser({ ...t, assigned_members: contribs, assignee: null, assignee_id: null }, userMeta);
+        }
+        return isTaskAssignedToUser(t, userMeta);
+      });
       const completedCollectiveTasks = realTasks.filter(
         (t) => Boolean(t.is_collective) && hasUserDoneCollectivePart(t, userMeta)
       );
       const completedTasks = [...completedIndividualTasks, ...completedCollectiveTasks];
+
+      // Points décimaux réels réalisés (partage uniforme sur co-validation + barème fixe collectif)
+      const indivPts = completedIndividualTasks.reduce((acc, t) => acc + Number(getTaskPointsShare(t).perMemberShare || 0), 0);
+      const collPts = completedCollectiveTasks.reduce((acc, t) => acc + Number(getTaskPointsMeta(t).basePoints || 0), 0);
+      const charge_points_completed = Math.round((indivPts + collPts) * 100) / 100;
 
       // Tâches réelles créées par le membre et validées par un superviseur
       const createdApprovedTasks = realTasks.filter(
@@ -207,8 +229,10 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
 
       return {
         ...member,
+        isExempt: dynamicIsExempt,
         score_usage,
         score_taches,
+        charge_points_completed,
         ratio,
         memberTasks,
         completedTasks,
@@ -249,7 +273,7 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
       ...activeList.map((m, idx) => ({ ...m, activeRank: allEqual ? null : idx + 1 })),
       ...exemptList.map((m) => ({ ...m, activeRank: null })),
     ];
-  }, [selectedPeriod, reservations, realTasks]);
+  }, [selectedPeriod, reservations, realTasks, membersMeta]);
 
   // Échelles max pour les barres de progression
   const maxUsage = useMemo(() => {
@@ -450,9 +474,12 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
                       {/* Implication Ratio Badge */}
                       <div className="flex items-center gap-2 self-start sm:self-auto">
                         <div className="text-right">
-                          <div className="flex items-center gap-1.5 justify-end">
+                          <div className="flex items-center gap-1.5 justify-end flex-wrap">
+                            <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-xl bg-amber-50 text-amber-900 border border-amber-200">
+                              {formatPointsFr(member.charge_points_completed || 0)} pt{Number(member.charge_points_completed || 0) > 1 ? 's' : ''}
+                            </span>
                             <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                              Indice de participation :
+                              Indice :
                             </span>
                             <span
                               className={`text-sm sm:text-base font-black px-2 py-0.5 rounded-xl border ${

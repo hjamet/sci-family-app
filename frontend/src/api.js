@@ -1365,16 +1365,19 @@ export async function requestTaskValidation(taskId, data = {}) {
 }
 
 
-export async function validateTask(taskId) {
+export async function validateTask(taskId, data = null) {
+  const hasBody = data && typeof data === 'object' && Object.keys(data).length > 0;
   const res = await fetch(`${API_BASE}/tasks/${taskId}/validate`, {
     method: 'POST',
-    headers: getAuthHeaders(),
+    headers: hasBody ? getAuthJsonHeaders() : getAuthHeaders(),
+    ...(hasBody ? { body: JSON.stringify(data) } : {}),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || 'Erreur lors de la validation de la tâche');
   }
   invalidateApiCache('tasks');
+  invalidateApiCache('workload');
   return res.json();
 }
 
@@ -1446,6 +1449,32 @@ export async function fetchTaskEquitySummary(period = 'all') {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || "Erreur lors du chargement de l'équilibre participatif");
   }
+  return res.json();
+}
+
+export async function fetchMembersList() {
+  const res = await fetch(`${API_BASE}/members`, {
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Erreur lors du chargement des associés');
+  }
+  return res.json();
+}
+
+export async function updateMemberLeaderboardSetting(memberId, includeInLeaderboard) {
+  const res = await fetch(`${API_BASE}/members/${memberId}/leaderboard-settings`, {
+    method: 'PATCH',
+    headers: getAuthJsonHeaders(),
+    body: JSON.stringify({ include_in_leaderboard: Boolean(includeInLeaderboard) }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Erreur lors de la mise à jour du réglage de classement');
+  }
+  invalidateApiCache('tasks');
+  invalidateApiCache('workload');
   return res.json();
 }
 
