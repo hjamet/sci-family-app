@@ -45,12 +45,12 @@ function normalizeStatus(st) {
 
 function isTaskAssignedToAssociate(task, associateName) {
   if (!task || !associateName) return false;
-  const aNorm = associateName.toLowerCase().trim();
+  const aNorm = canonName(associateName).toLowerCase().trim();
   const aClean = aNorm.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
   const checkMatch = (val) => {
     if (!val) return false;
-    const vNorm = String(val).toLowerCase().trim();
+    const vNorm = canonName(val).toLowerCase().trim();
     const vClean = vNorm.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     return vClean === aClean || vClean.includes(aClean) || aClean.includes(vClean);
   };

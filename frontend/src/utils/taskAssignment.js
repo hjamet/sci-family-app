@@ -11,8 +11,10 @@ export const CANONICAL_ASSOCIATES_MAP = {
   josephine: 4,
   eugenie: 5,
   frederic: 6,
+  papa: 6,
   maman: 7,
   elisabeth: 7,
+  elizabeth: 7,
 };
 
 export const MEMBER_ID_TO_NAME = {
@@ -306,6 +308,15 @@ export function isTaskAssignedToUser(task, userMetaOrUser) {
     }
     const s = stripAccents(String(val));
     if (!s) return false;
+    // Résolution canonique des alias (ex. Maman / Elizabeth / Élisabeth -> id 7)
+    if (uId != null) {
+      const tokens = s.split(/[^a-z0-9]+/).filter(Boolean);
+      for (const tok of tokens) {
+        if (CANONICAL_ASSOCIATES_MAP[tok] != null && CANONICAL_ASSOCIATES_MAP[tok] === uId) {
+          return true;
+        }
+      }
+    }
     if (uFirst && (s === uFirst || s.includes(uFirst) || uFirst.includes(s))) return true;
     if (uName && (s === uName || s.includes(uName) || uName.includes(s))) return true;
     return false;

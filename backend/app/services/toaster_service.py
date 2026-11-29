@@ -37,6 +37,7 @@ from ..models import (
 from .call_for_funds_service import reconcile_open_calls_for_member
 from .treasury_service import add_ledger_entry, get_member_treasury_summary
 from .workload_balancer import (
+    _member_matches_key,
     calculate_workload_distribution,
     compute_collective_progress,
     compute_task_market_value,
@@ -800,8 +801,7 @@ def compute_family_leaderboard(db: Session, period: str = "all") -> Dict[str, An
                 continue
             coll = compute_collective_progress(t)
             if any(
-                (m_prenom_norm and m_prenom_norm in _norm_text(cm))
-                or (m_name_norm and m_name_norm in _norm_text(cm))
+                _member_matches_key(m_name_norm or m_prenom_norm, cm)
                 for cm in coll["completed_members"]
             ):
                 collective_done_tasks.append(t)
@@ -847,11 +847,18 @@ def compute_family_leaderboard(db: Session, period: str = "all") -> Dict[str, An
             }
         )
 
+    # Les 6 participants actifs (dont Élisabeth/Maman, hors Frédéric exempté) sont classés #1..#N en tête ;
+    # les associés exemptés restent visibles à la suite avec rank=None pour ne jamais fausser le dernier rang.
     entries.sort(
-        key=lambda x: (-x["ratio"], -x["score_taches"], x["score_usage"], x["prenom"])
+        key=lambda x: (1 if x["is_exempt"] else 0, -x["ratio"], -x["score_taches"], x["score_usage"], x["prenom"])
     )
-    for idx, entry in enumerate(entries, start=1):
-        entry["rank"] = idx
+    active_rank = 0
+    for entry in entries:
+        if entry["is_exempt"]:
+            entry["rank"] = None
+        else:
+            active_rank += 1
+            entry["rank"] = active_rank
 
     period_labels = {
         "all": "Toute la période",

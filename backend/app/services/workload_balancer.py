@@ -109,6 +109,45 @@ def _strip_accents_lower(value: Optional[str]) -> str:
     )
 
 
+_MEMBER_FIRST_TOKEN_ALIASES: Dict[str, str] = {
+    "maman": "elisabeth",
+    "elizabeth": "elisabeth",
+    "elisabeth": "elisabeth",
+    "papa": "frederic",
+    "frederic": "frederic",
+}
+
+
+def canonicalize_member_token(value: Optional[str]) -> str:
+    """Résout le prénom canonique sans accent (unifie Maman / Elizabeth / Élisabeth -> elisabeth, Papa -> frederic)."""
+    clean = _strip_accents_lower(value)
+    if not clean:
+        return ""
+    tokens = [t for t in re.split(r"[^a-z0-9]+", clean) if t]
+    for tok in tokens:
+        if tok in _MEMBER_FIRST_TOKEN_ALIASES:
+            return _MEMBER_FIRST_TOKEN_ALIASES[tok]
+    return tokens[0] if tokens else ""
+
+
+def canonicalize_member_display(member: Any) -> Tuple[str, str]:
+    """Retourne (prenom_canonique, nom_complet_canonique) en affichant toujours Élisabeth Jamet (jamais 'Maman' ni 'Les parents')."""
+    if isinstance(member, dict):
+        m_prenom = member.get("prenom") or ""
+        m_name = member.get("name") or ""
+    else:
+        m_prenom = getattr(member, "prenom", None) or ""
+        m_name = getattr(member, "name", None) or (str(member) if not hasattr(member, "prenom") else "")
+    tok = canonicalize_member_token(f"{m_prenom} {m_name}")
+    if tok == "elisabeth":
+        return ("Élisabeth", "Élisabeth Jamet")
+    if tok == "frederic":
+        return ("Frédéric", "Frédéric Jamet")
+    clean_p = str(m_prenom).strip() or (str(m_name).strip().split()[0] if str(m_name).strip() else "Associé")
+    clean_n = str(m_name).strip() or f"{clean_p} Jamet"
+    return (clean_p, clean_n)
+
+
 def normalize_urgency(raw: Optional[str]) -> str:
     """
     Normalise l'axe URGENCE (« à quel point faut-il agir vite ? ») :
@@ -249,9 +288,9 @@ def _member_matches_key(member_label: str, key_label: str) -> bool:
         return False
     if m_clean == k_clean:
         return True
-    m_first = m_clean.split()[0]
-    k_first = k_clean.split()[0]
-    return len(m_first) >= 3 and m_first == k_first
+    m_tok = canonicalize_member_token(m_clean)
+    k_tok = canonicalize_member_token(k_clean)
+    return len(m_tok) >= 3 and m_tok == k_tok
 
 
 def compute_collective_progress(task: Any) -> Dict[str, Any]:
@@ -410,14 +449,14 @@ def normalize_status(st: Optional[str]) -> str:
 
 def is_exempt_member(member: Any) -> bool:
     """
-    Exempte Frédéric Jamet (Papa) des corvées et des recommandations
+    Exempte uniquement Frédéric Jamet (Papa) des corvées, du classement actif et des relances
     (il finance déjà la SCI à hauteur de plus de 20 fois les autres membres).
+    Élisabeth Jamet (Maman) est explicitement INCLUSE parmi les 6 participants actifs
+    au même titre que les 5 enfants (jamais regroupée sous « les parents »).
     """
     m_name = (getattr(member, "name", None) or (member.get("name") if isinstance(member, dict) else "") or str(member)).lower()
     m_prenom = (getattr(member, "prenom", None) or (member.get("prenom") if isinstance(member, dict) else "")).lower()
-    clean_name = "".join(c for c in unicodedata.normalize("NFD", m_name) if unicodedata.category(c) != "Mn")
-    clean_prenom = "".join(c for c in unicodedata.normalize("NFD", m_prenom) if unicodedata.category(c) != "Mn")
-    if "frederic" in clean_prenom or "frederic" in clean_name:
+    if canonicalize_member_token(f"{m_prenom} {m_name}") == "frederic":
         return True
     monthly = getattr(member, "monthly_contribution", 0.0) or (member.get("monthly_contribution", 0.0) if isinstance(member, dict) else 0.0)
     try:
@@ -434,9 +473,7 @@ def is_member_assigned_to_task(member: Any, task: Any) -> bool:
     if m_id is not None and t_assignee_id is not None and m_id == t_assignee_id:
         return True
 
-    m_name = (getattr(member, "name", None) or (member.get("name") if isinstance(member, dict) else "") or str(member)).strip()
-    m_prenom = (getattr(member, "prenom", None) or (member.get("prenom") if isinstance(member, dict) else "")).strip()
-
+    m_prenom, m_name = canonicalize_member_display(member)
     assigned = getattr(task, "assigned_members", None) if not isinstance(task, dict) else task.get("assigned_members")
     if isinstance(assigned, str):
         try:
@@ -446,14 +483,16 @@ def is_member_assigned_to_task(member: Any, task: Any) -> bool:
     elif not isinstance(assigned, list):
         assigned = [getattr(task, "assignee", None)] if getattr(task, "assignee", None) else []
 
-    clean_prenom = "".join(c for c in unicodedata.normalize("NFD", m_prenom.lower()) if unicodedata.category(c) != "Mn")
-    clean_name = "".join(c for c in unicodedata.normalize("NFD", m_name.lower()) if unicodedata.category(c) != "Mn")
+    clean_prenom = _strip_accents_lower(m_prenom)
+    clean_name = _strip_accents_lower(m_name)
 
     for a in (assigned or []):
         if not a:
             continue
-        a_str = str(a).strip().lower()
-        a_clean = "".join(c for c in unicodedata.normalize("NFD", a_str) if unicodedata.category(c) != "Mn")
+        a_str = str(a).strip()
+        if _member_matches_key(m_name, a_str) or _member_matches_key(m_prenom, a_str):
+            return True
+        a_clean = _strip_accents_lower(a_str)
         if clean_name and (clean_name in a_clean or a_clean in clean_name):
             return True
         if clean_prenom and (clean_prenom in a_clean or a_clean in clean_prenom):
@@ -466,12 +505,13 @@ def is_member_creator_of_task(member: Any, task: Any) -> bool:
     creator = getattr(task, "created_by", None) if not isinstance(task, dict) else task.get("created_by")
     if not creator:
         return False
-    c_str = str(creator).strip().lower()
-    c_clean = "".join(c for c in unicodedata.normalize("NFD", c_str) if unicodedata.category(c) != "Mn")
-    m_name = (getattr(member, "name", None) or (member.get("name") if isinstance(member, dict) else "") or str(member)).strip().lower()
-    m_prenom = (getattr(member, "prenom", None) or (member.get("prenom") if isinstance(member, dict) else "")).strip().lower()
-    clean_prenom = "".join(c for c in unicodedata.normalize("NFD", m_prenom) if unicodedata.category(c) != "Mn")
-    clean_name = "".join(c for c in unicodedata.normalize("NFD", m_name) if unicodedata.category(c) != "Mn")
+    c_str = str(creator).strip()
+    m_prenom, m_name = canonicalize_member_display(member)
+    if _member_matches_key(m_name, c_str) or _member_matches_key(m_prenom, c_str):
+        return True
+    c_clean = _strip_accents_lower(c_str)
+    clean_prenom = _strip_accents_lower(m_prenom)
+    clean_name = _strip_accents_lower(m_name)
     if clean_name and (clean_name in c_clean or c_clean in clean_name):
         return True
     if clean_prenom and (clean_prenom in c_clean or c_clean in clean_prenom):
@@ -602,20 +642,29 @@ def _reservation_involves_member(res: Any, member: Any) -> bool:
     """
     Vérifie si un associé est le titulaire ou un co-participant familial d'une réservation
     (user_name ou section participants dans notes, en ignorant le bloc [Domotique: ...]).
+    Gère l'équivalence Maman / Elizabeth / Élisabeth.
     """
-    m_name = getattr(member, "name", None) if not isinstance(member, dict) else member.get("name", "")
-    m_prenom = getattr(member, "prenom", None) if not isinstance(member, dict) else member.get("prenom", "")
+    m_prenom, m_name = canonicalize_member_display(member)
+    m_tok = canonicalize_member_token(m_prenom or m_name)
     clean_name = _strip_accents_lower(m_name)
     clean_prenom = _strip_accents_lower(m_prenom)
     if not clean_prenom and clean_name:
         clean_prenom = clean_name.split()[0]
 
+    aliases = {clean_prenom}
+    if m_tok == "elisabeth":
+        aliases.update({"elisabeth", "elizabeth", "maman"})
+    elif m_tok == "frederic":
+        aliases.update({"frederic", "papa"})
+    aliases = {a for a in aliases if a and len(a) >= 3}
+
     u_name = res.get("user_name", "") if isinstance(res, dict) else getattr(res, "user_name", "")
     clean_u = _strip_accents_lower(u_name)
     if clean_name and clean_name in clean_u:
         return True
-    if clean_prenom and len(clean_prenom) >= 3 and re.search(rf"\b{re.escape(clean_prenom)}\b", clean_u):
-        return True
+    for al in aliases:
+        if re.search(rf"\b{re.escape(al)}\b", clean_u):
+            return True
 
     notes = res.get("notes", "") if isinstance(res, dict) else getattr(res, "notes", "")
     if notes:
@@ -628,9 +677,10 @@ def _reservation_involves_member(res: Any, member: Any) -> bool:
         )
         if clean_name and clean_name in clean_notes:
             return True
-        if has_participant_hint and clean_prenom and len(clean_prenom) >= 3:
-            if re.search(rf"\b{re.escape(clean_prenom)}\b", clean_notes):
-                return True
+        if has_participant_hint:
+            for al in aliases:
+                if re.search(rf"\b{re.escape(al)}\b", clean_notes):
+                    return True
     return False
 
 
@@ -671,7 +721,7 @@ def extract_upcoming_member_stays(
         for m in eligible_members:
             if not _reservation_involves_member(res, m):
                 continue
-            m_name = m.name if hasattr(m, "name") else (m.get("name") if isinstance(m, dict) else str(m))
+            _, m_name = canonicalize_member_display(m)
             prev = best_by_member.get(m_name)
             if prev is None or (days_until, start_d.isoformat()) < (prev["days_until_stay"], prev["start_date"]):
                 best_by_member[m_name] = {
@@ -703,7 +753,7 @@ def compute_member_subject_expertise(
     }
     counts: Dict[str, int] = {}
     for m in (members or []):
-        m_name = m.name if hasattr(m, "name") else (m.get("name") if isinstance(m, dict) else str(m))
+        _, m_name = canonicalize_member_display(m)
         counts[m_name] = 0
 
     if not target_tokens or not tasks:
@@ -725,7 +775,7 @@ def compute_member_subject_expertise(
             if is_exempt_member(m):
                 continue
             if is_member_assigned_to_task(m, t):
-                m_name = m.name if hasattr(m, "name") else (m.get("name") if isinstance(m, dict) else str(m))
+                _, m_name = canonicalize_member_display(m)
                 counts[m_name] = counts.get(m_name, 0) + 1
 
     return counts
@@ -840,9 +890,8 @@ def get_task_recommendations(
 
         score = calculate_reservation_score(s_date, e_date, accepts_extra, rc, cu, cohab)
         for m in eligible_members:
-            m_name = m.name if hasattr(m, "name") else (m.get("name") if isinstance(m, dict) else str(m))
-            m_prenom = m.prenom if hasattr(m, "prenom") else (m.get("prenom") if isinstance(m, dict) else "")
-            if (m_prenom and m_prenom.lower() in u_name.lower()) or (m_name and m_name.lower() in u_name.lower()):
+            if _reservation_involves_member(res, m):
+                _, m_name = canonicalize_member_display(m)
                 usage_by_name[m_name] = usage_by_name.get(m_name, 0.0) + score
 
     # 2. Analyse des tâches à l'échelle globale de la SCI
@@ -853,7 +902,7 @@ def get_task_recommendations(
     m_creation_bonus: Dict[str, float] = {}
 
     for m in eligible_members:
-        m_name = m.name if hasattr(m, "name") else (m.get("name") if isinstance(m, dict) else str(m))
+        _, m_name = canonicalize_member_display(m)
         m_active_tasks[m_name] = []
         m_active_charge[m_name] = 0.0
         m_completed_charge[m_name] = 0.0
@@ -874,7 +923,7 @@ def get_task_recommendations(
             is_approved = st_norm not in UNAPPROVED_STATUSES
 
             for m in eligible_members:
-                m_name = m.name if hasattr(m, "name") else (m.get("name") if isinstance(m, dict) else str(m))
+                _, m_name = canonicalize_member_display(m)
                 if is_member_assigned_to_task(m, t):
                     if is_active:
                         m_active_tasks[m_name].append({
@@ -923,10 +972,7 @@ def get_task_recommendations(
 
     candidates = []
     for m in eligible_members:
-        m_name = m.name if hasattr(m, "name") else (m.get("name") if isinstance(m, dict) else str(m))
-        m_prenom = m.prenom if hasattr(m, "prenom") else (m.get("prenom") if isinstance(m, dict) else "")
-        if not m_prenom:
-            m_prenom = m_name.split()[0] if m_name else "Associé"
+        m_prenom, m_name = canonicalize_member_display(m)
 
         u_score = usage_by_name.get(m_name, 0.0)
         act_tasks = m_active_tasks.get(m_name, [])

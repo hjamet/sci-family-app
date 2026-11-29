@@ -287,6 +287,17 @@ export function getTaskPointsMeta(task) {
   };
 }
 
+function canonicalFirstToken(val) {
+  const clean = stripAccentsLower(val);
+  if (!clean) return '';
+  const tokens = clean.split(/[^a-z0-9]+/).filter(Boolean);
+  for (const tok of tokens) {
+    if (tok === 'maman' || tok === 'elizabeth' || tok === 'elisabeth') return 'elisabeth';
+    if (tok === 'papa' || tok === 'frederic') return 'frederic';
+  }
+  return tokens[0] || '';
+}
+
 export function getCollectiveProgress(task) {
   if (!task || !task.is_collective) {
     return { isCollective: false, doneCount: 0, totalCount: 0, percent: 0, participants: [], completedMembers: [], pendingMembers: [] };
@@ -311,9 +322,9 @@ export function getCollectiveProgress(task) {
     : {};
   const keys = Object.keys(completions);
   const participants = members.map((name) => {
-    const first = stripAccentsLower(name).split(' ')[0];
+    const first = canonicalFirstToken(name);
     const matchKey = keys.find((k) => {
-      const kf = stripAccentsLower(k).split(' ')[0];
+      const kf = canonicalFirstToken(k);
       return stripAccentsLower(k) === stripAccentsLower(name) || (first.length >= 3 && kf === first);
     });
     return {
@@ -344,10 +355,10 @@ export function hasUserDoneCollectivePart(task, currentUser) {
   const uName = typeof currentUser === 'string'
     ? currentUser
     : (currentUser.prenom || currentUser.name || '');
-  const uFirst = stripAccentsLower(uName).split(' ')[0];
+  const uFirst = canonicalFirstToken(uName);
   if (!uFirst) return false;
   return prog.participants.some((p) => {
-    const pFirst = stripAccentsLower(p.name).split(' ')[0];
+    const pFirst = canonicalFirstToken(p.name);
     return p.done && (pFirst === uFirst || stripAccentsLower(p.name).includes(uFirst));
   });
 }

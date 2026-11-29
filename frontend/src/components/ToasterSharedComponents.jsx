@@ -670,7 +670,7 @@ function SharedLeaderboardWidget({ data }) {
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="w-6 text-center text-sm font-black text-slate-600 shrink-0">
-                    {idx < 3 ? medals[idx] : `#${m.rank || idx + 1}`}
+                    {m.is_exempt ? '—' : (m.rank && m.rank <= 3 ? medals[m.rank - 1] : `#${m.rank || idx + 1}`)}
                   </span>
                   <span className="text-xs font-bold text-forest-deep truncate">{m.name || m.prenom}</span>
                   {m.is_exempt && (

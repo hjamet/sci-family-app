@@ -15,6 +15,7 @@ import {
 import TaskDetailModal from './TaskDetailModal';
 import { fetchTasks, fetchReservations } from '../api';
 import { resolveUserMeta, isTaskAssignedToUser } from '../utils/taskAssignment';
+import { hasUserDoneCollectivePart } from '../utils/taskTaxonomy';
 import ErrorBoundary from './common/ErrorBoundary';
 
 const ALL_7_MEMBERS = [
@@ -23,7 +24,7 @@ const ALL_7_MEMBERS = [
   { id: 3, prenom: 'Hortense', fullName: 'Hortense Jamet', role: 'Membre Associé', color: 'from-rose-500 to-pink-600', badgeColor: 'bg-rose-50 text-rose-700 border-rose-200' },
   { id: 4, prenom: 'Joséphine', fullName: 'Joséphine Jamet', role: 'Coordinatrice Adjointe', color: 'from-emerald-500 to-teal-600', badgeColor: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   { id: 5, prenom: 'Eugénie', fullName: 'Eugénie Jamet', role: 'Membre Associé', color: 'from-amber-500 to-orange-600', badgeColor: 'bg-amber-50 text-amber-700 border-amber-200' },
-  { id: 6, prenom: 'Frédéric', fullName: 'Frédéric Jamet', role: 'Membre Associé', color: 'from-blue-500 to-indigo-600', badgeColor: 'bg-blue-50 text-blue-700 border-blue-200' },
+  { id: 6, prenom: 'Frédéric', fullName: 'Frédéric Jamet', role: 'Membre Associé', isExempt: true, color: 'from-blue-500 to-indigo-600', badgeColor: 'bg-blue-50 text-blue-700 border-blue-200' },
   { id: 7, prenom: 'Élisabeth', aliases: ['Maman', 'Elisabeth', 'Elizabeth'], fullName: 'Élisabeth Jamet', role: 'Membre Associé', color: 'from-teal-500 to-emerald-600', badgeColor: 'bg-teal-50 text-teal-700 border-teal-200' },
 ];
 
@@ -180,8 +181,12 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
       // Tâches réelles associées
       const memberTasks = realTasks.filter((t) => isTaskAssignedToUser(t, userMeta));
 
-      // Tâches réelles complétées / validées (assignées au membre et terminées)
-      const completedTasks = memberTasks.filter((t) => isTaskCompleted(t));
+      // Tâches réelles complétées / validées (individuelles terminées + parts collectives validées)
+      const completedIndividualTasks = memberTasks.filter((t) => !t.is_collective && isTaskCompleted(t));
+      const completedCollectiveTasks = realTasks.filter(
+        (t) => Boolean(t.is_collective) && hasUserDoneCollectivePart(t, userMeta)
+      );
+      const completedTasks = [...completedIndividualTasks, ...completedCollectiveTasks];
 
       // Tâches réelles créées par le membre et validées par un superviseur
       const createdApprovedTasks = realTasks.filter(
@@ -212,19 +217,21 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
       };
     });
 
-    // Détection d'égalité globale des scores et ratios
-    const allEqual = list.length > 0 && list.every(
-      (m) => Math.abs(m.ratio - list[0].ratio) < 0.001 &&
-             m.score_taches === list[0].score_taches &&
-             m.score_usage === list[0].score_usage
+    // Séparer les 6 participants actifs (dont Élisabeth, sans regroupement « les parents ») de Frédéric exempté
+    const activeList = list.filter((m) => !m.isExempt);
+    const exemptList = list.filter((m) => m.isExempt);
+
+    // Détection d'égalité globale parmi les participants actifs
+    const allEqual = activeList.length > 0 && activeList.every(
+      (m) => Math.abs(m.ratio - activeList[0].ratio) < 0.001 &&
+             m.score_taches === activeList[0].score_taches &&
+             m.score_usage === activeList[0].score_usage
     );
 
     if (allEqual) {
-      // En cas d'égalité totale : ordre alphabétique neutre, aucun classement arbitraire
-      list.sort((a, b) => a.prenom.localeCompare(b.prenom));
+      activeList.sort((a, b) => a.prenom.localeCompare(b.prenom));
     } else {
-      // Tri décroissant selon le ratio d'implication
-      list.sort((a, b) => {
+      activeList.sort((a, b) => {
         if (Math.abs(b.ratio - a.ratio) > 0.001) {
           return b.ratio - a.ratio;
         }
@@ -238,7 +245,10 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
       });
     }
 
-    return list;
+    return [
+      ...activeList.map((m, idx) => ({ ...m, activeRank: allEqual ? null : idx + 1 })),
+      ...exemptList.map((m) => ({ ...m, activeRank: null })),
+    ];
   }, [selectedPeriod, reservations, realTasks]);
 
   // Échelles max pour les barres de progression
@@ -355,19 +365,24 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
           {/* Members List sorted descending by implication ratio */}
           <div className="space-y-4 pt-1">
             {(() => {
-              const allEqual = processedMembers.length > 0 && processedMembers.every(
-                (m) => Math.abs(m.ratio - processedMembers[0].ratio) < 0.001 &&
-                       m.score_taches === processedMembers[0].score_taches &&
-                       m.score_usage === processedMembers[0].score_usage
+              const activeOnly = processedMembers.filter((m) => !m.isExempt);
+              const allEqual = activeOnly.length > 0 && activeOnly.every(
+                (m) => Math.abs(m.ratio - activeOnly[0].ratio) < 0.001 &&
+                       m.score_taches === activeOnly[0].score_taches &&
+                       m.score_usage === activeOnly[0].score_usage
               );
 
-              return processedMembers.map((member, index) => {
-                const isFirst = !allEqual && index === 0;
-                const isSecond = !allEqual && index === 1;
-                const isThird = !allEqual && index === 2;
+              return processedMembers.map((member) => {
+                const isExempt = Boolean(member.isExempt);
+                const rankNum = member.activeRank;
+                const isFirst = !isExempt && !allEqual && rankNum === 1;
+                const isSecond = !isExempt && !allEqual && rankNum === 2;
+                const isThird = !isExempt && !allEqual && rankNum === 3;
 
-                const medal = allEqual ? null : isFirst ? '🥇' : isSecond ? '🥈' : isThird ? '🥉' : null;
-                const rankLabel = allEqual
+                const medal = isExempt || allEqual ? null : isFirst ? '🥇' : isSecond ? '🥈' : isThird ? '🥉' : null;
+                const rankLabel = isExempt
+                  ? 'Exempté corvées'
+                  : allEqual
                   ? 'Ex-æquo'
                   : isFirst
                   ? '#1 Premier contributeur'
@@ -375,7 +390,7 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
                   ? '#2'
                   : isThird
                   ? '#3'
-                  : `#${index + 1}`;
+                  : `#${rankNum}`;
 
                 const pctUsage = member.score_usage > 0
                   ? Math.min(100, Math.round((member.score_usage / maxUsage) * 100))
