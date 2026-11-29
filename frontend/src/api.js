@@ -1478,6 +1478,38 @@ export async function updateMemberLeaderboardSetting(memberId, includeInLeaderbo
   return res.json();
 }
 
+export async function fetchEmailPreviewSimulation({
+  includeNextStay = true,
+  ignoreGuards = false,
+  limit = 30,
+} = {}) {
+  const qs = new URLSearchParams({
+    include_next_stay: String(Boolean(includeNextStay)),
+    ignore_guards: String(Boolean(ignoreGuards)),
+    limit: String(limit),
+  });
+  const res = await fetch(`${API_BASE}/admin/email-preview/status-and-simulation?${qs.toString()}`, {
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Erreur lors du chargement de la prévisualisation des e-mails');
+  }
+  return res.json();
+}
+
+export async function clearEmailPreviewOutbox() {
+  const res = await fetch(`${API_BASE}/admin/email-preview/outbox`, {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Erreur lors de la réinitialisation du journal de test');
+  }
+  return res.json();
+}
+
 export async function acceptTask(taskId, data = {}) {
   const hasBody = data && Object.keys(data).length > 0;
   const res = await fetch(`${API_BASE}/tasks/${taskId}/accept`, {

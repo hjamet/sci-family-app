@@ -40,7 +40,7 @@ class Member(Base):
     notif_calls_for_funds = synonym("notif_new_invoices")
     notif_invoice_approval_request = Column(Boolean, default=False, nullable=True)
     payment_reference = Column(String(50), unique=True, index=True, nullable=True)  # ex: "HLV-HENRI"
-    include_in_leaderboard = Column(Boolean, default=True, nullable=False, server_default="1")  # Inclusion dans le classement & relances d'équité (Élisabeth=True, Frédéric=False)
+    include_in_leaderboard = Column(Boolean, default=True, nullable=False, server_default="1")  # Inclusion dans le classement & relances d'équité (5 enfants=True ; parents Élisabeth & Frédéric=False par défaut, purement facultatif)
     last_rank_reminder_at = Column(DateTime, nullable=True)  # Dernier e-mail de relance « dernier au classement » (cadence mensuelle)
     was_last_in_leaderboard = Column(Boolean, default=False, nullable=False, server_default="0")  # Transition vers la dernière place du classement
 
@@ -666,5 +666,22 @@ class AppErrorLog(Base):
     page_url = Column(String(500), nullable=True)
     resolved = Column(Boolean, default=False, nullable=False, server_default="0", index=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+class EmailPreviewLog(Base):
+    """Journal persistant des e-mails interceptés en mode prévisualisation / dry-run (0 envoi réel)."""
+    __tablename__ = "email_preview_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    trigger_action = Column(String(100), nullable=False, index=True)
+    trigger_source = Column(String(100), nullable=True)
+    subject = Column(String(400), nullable=False)
+    recipients_json = Column(Text, nullable=False, default="[]")
+    recipients_names_json = Column(Text, nullable=False, default="[]")
+    html_content = Column(Text, nullable=False, default="")
+    status = Column(String(40), nullable=False, default="preview_only")
+    reason = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
 
 

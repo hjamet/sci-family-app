@@ -42,7 +42,7 @@ export default function WelcomeOnboardingModal({
   const activeRelease = internalRelease || release;
   const activePages = (internalPages && internalPages.length > 0) ? internalPages : pages;
 
-  const totalPages = activePages.length || 6;
+  const totalPages = activePages.length || 1;
   const currentPage = activePages[currentPageIndex] || null;
   const isFirstPage = currentPageIndex === 0;
   const isLastPage = currentPageIndex === totalPages - 1;
@@ -129,50 +129,50 @@ export default function WelcomeOnboardingModal({
       aria-modal="true"
       aria-labelledby="onboarding-modal-title"
     >
-      <div className="relative w-full max-w-3xl bg-surface-container-lowest border border-border-subtle/80 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] sm:max-h-[88vh] text-on-surface animate-in zoom-in-95 duration-200">
+      <div className="relative w-full max-w-3xl bg-[#FCFBF8] border border-[#DDD5C7] rounded-[10px] shadow-2xl overflow-hidden flex flex-col max-h-[92vh] sm:max-h-[88vh] text-[#1C2320] animate-in zoom-in-95 duration-200">
         
         {/* Top Header : Badge release + Stepper + Bouton Fermer */}
-        <div className="px-6 pt-5 pb-4 border-b border-border-subtle/60 bg-gradient-to-b from-surface-container-low/50 to-transparent">
+        <div className="px-5 sm:px-7 pt-5 pb-4 border-b border-[#DDD5C7] bg-[#F6F2EA]">
           <div className="flex items-center justify-between gap-4 mb-3">
-            <div className="flex items-center gap-2.5">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-primary/10 text-primary border border-primary/20 shadow-2xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[6px] text-xs font-semibold bg-[#E6EFEA] text-[#1E4D3E] border border-[#C6DCD0] shrink-0">
                 <span className="material-symbols-outlined text-[15px]">auto_stories</span>
-                {activeRelease?.version ? `Version ${activeRelease.version}` : 'Guide Pratique'}
+                {activeRelease?.version ? `Version ${activeRelease.version}` : 'Nouveautés'}
               </span>
-              <span className="hidden sm:inline-block text-xs font-semibold text-on-surface-variant truncate max-w-xs" title={activeRelease?.title}>
-                {activeRelease?.title || 'SCI Hellenvilliers'}
+              <span className="hidden sm:inline-block text-xs font-medium text-[#535B55] truncate max-w-sm" title={activeRelease?.title}>
+                {activeRelease?.title || 'Domaine d’Hellenvilliers'}
               </span>
             </div>
 
-            {/* Bouton Fermer (croix) */}
+            {/* Bouton Fermer */}
             <button
               type="button"
               onClick={handleSkip}
               disabled={isSubmitting}
-              className="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-slate-200/60 transition-colors cursor-pointer"
+              className="px-2.5 py-1 rounded-[6px] flex items-center gap-1 text-xs font-medium text-[#535B55] hover:text-[#1C2320] hover:bg-[#EDE7DB] transition-colors cursor-pointer shrink-0"
               title="Fermer (Échap)"
               aria-label="Fermer"
             >
-              <span className="material-symbols-outlined text-[20px]">close</span>
+              <span>Fermer</span>
+              <span className="material-symbols-outlined text-[17px]">close</span>
             </button>
           </div>
 
-          {/* Stepper Progress Bar unique et fluide */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs font-bold text-on-surface-variant">
-              <span className="flex items-center gap-1.5 text-primary">
+          {/* Barre de progression calme */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs font-medium text-[#535B55]">
+              <span className="flex items-center gap-1.5 text-[#1E4D3E] font-semibold">
                 <span className="material-symbols-outlined text-[16px]">
-                  {currentPage?.icon || 'help'}
+                  {currentPage?.icon || 'checklist'}
                 </span>
                 Page {currentPageIndex + 1} sur {totalPages}
               </span>
-              <span className="text-slate-500 font-medium">{progressPercent}%</span>
+              <span className="text-[#7A827B] font-mono text-[11px]">{progressPercent}%</span>
             </div>
 
-            {/* Barre de progression unique, moderne et fluide */}
-            <div className="w-full bg-slate-200/80 rounded-full h-2 overflow-hidden">
+            <div className="w-full bg-[#DDD5C7] rounded-full h-1.5 overflow-hidden">
               <div
-                className="bg-primary h-2 rounded-full transition-all duration-300 ease-out"
+                className="bg-[#1E4D3E] h-1.5 rounded-full transition-all duration-200 ease-out"
                 style={{ width: `${progressPercent}%` }}
               />
             </div>
@@ -180,49 +180,44 @@ export default function WelcomeOnboardingModal({
         </div>
 
         {/* Scrollable Content Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-5 sm:px-8 sm:py-6 space-y-6">
+        <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-7 sm:py-6 space-y-5 bg-[#FCFBF8]">
           {currentPage && (
-            <div className="space-y-6 animate-in fade-in slide-in-from-right-3 duration-200" key={currentPage.id || currentPageIndex}>
+            <div className="space-y-5 animate-in fade-in duration-150" key={currentPage.id || currentPageIndex}>
               
               {/* En-tête de la page active */}
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-3">
-                  <div className="w-12 h-12 rounded-2xl bg-sage-soft text-primary flex items-center justify-center shrink-0 shadow-xs border border-sage-border/60">
-                    <span className="material-symbols-outlined text-2xl">
-                      {currentPage.icon || 'star'}
-                    </span>
-                  </div>
-                  <div>
-                    <h2 id="onboarding-modal-title" className="text-xl sm:text-2xl font-bold text-on-surface tracking-tight leading-snug">
-                      {currentPage.title}
-                    </h2>
-                    {currentPage.subtitle && (
-                      <p className="text-sm font-medium text-emerald-800/80">
-                        {currentPage.subtitle}
-                      </p>
-                    )}
-                  </div>
-                </div>
+              <div className="space-y-1">
+                <h2
+                  id="onboarding-modal-title"
+                  className="text-xl sm:text-2xl font-semibold text-[#1C2320] tracking-tight leading-snug"
+                  style={{ fontFamily: 'Fraunces, Georgia, serif' }}
+                >
+                  {currentPage.title}
+                </h2>
+                {currentPage.subtitle && (
+                  <p className="text-sm text-[#535B55]">
+                    {currentPage.subtitle}
+                  </p>
+                )}
               </div>
 
-              {/* Cartes d'explications ergonomiques */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4">
+              {/* Cartes d'explications épurées */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                 {Array.isArray(currentPage.cards) && currentPage.cards.map((card, idx) => (
                   <div
                     key={idx}
-                    className="p-4 rounded-2xl bg-canvas-slate/80 hover:bg-canvas-slate border border-border-subtle/80 hover:border-primary/20 shadow-2xs transition-all duration-200 flex flex-col gap-2"
+                    className="p-4 rounded-[8px] bg-[#F6F2EA]/80 border border-[#DDD5C7] flex flex-col gap-2"
                   >
                     <div className="flex items-center gap-2.5">
-                      <div className="w-7 h-7 rounded-lg bg-white text-primary flex items-center justify-center shrink-0 border border-slate-200/80 shadow-3xs">
-                        <span className="material-symbols-outlined text-[17px]">
+                      <div className="w-7 h-7 rounded-[6px] bg-[#FCFBF8] text-[#1E4D3E] flex items-center justify-center shrink-0 border border-[#DDD5C7]">
+                        <span className="material-symbols-outlined text-[16px]">
                           {card.icon || 'check'}
                         </span>
                       </div>
-                      <h3 className="font-bold text-sm text-on-surface leading-tight">
+                      <h3 className="font-semibold text-sm text-[#1C2320] leading-snug">
                         {card.title}
                       </h3>
                     </div>
-                    <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed whitespace-pre-line pl-9.5">
+                    <p className="text-[13px] sm:text-sm text-[#535B55] leading-relaxed whitespace-pre-line">
                       {card.text}
                     </p>
                   </div>
@@ -233,7 +228,7 @@ export default function WelcomeOnboardingModal({
               {(!currentPage.cards || currentPage.cards.length === 0) && Array.isArray(currentPage.paragraphs) && (
                 <div className="space-y-3">
                   {currentPage.paragraphs.map((p, idx) => (
-                    <div key={idx} className="p-4 rounded-2xl bg-canvas-slate border border-border-subtle text-sm text-on-surface-variant leading-relaxed">
+                    <div key={idx} className="p-4 rounded-[8px] bg-[#F6F2EA] border border-[#DDD5C7] text-sm text-[#535B55] leading-relaxed">
                       {typeof p === 'string' ? p : p.text || p.title}
                     </div>
                   ))}
@@ -245,16 +240,16 @@ export default function WelcomeOnboardingModal({
         </div>
 
         {/* Modal Footer : Navigation boutons */}
-        <div className="px-6 py-4 border-t border-border-subtle/80 bg-surface-container-low/40 flex items-center justify-between gap-3">
+        <div className="px-5 sm:px-7 py-4 border-t border-[#DDD5C7] bg-[#F6F2EA] flex items-center justify-between gap-3">
           
           {/* Bouton Passer */}
           <button
             type="button"
             onClick={handleSkip}
             disabled={isSubmitting}
-            className="text-xs sm:text-sm font-semibold text-slate-500 hover:text-slate-800 px-3 py-2 rounded-xl hover:bg-slate-200/50 transition-colors cursor-pointer"
+            className="text-xs sm:text-sm font-medium text-[#7A827B] hover:text-[#1C2320] px-2.5 py-2 rounded-[6px] hover:bg-[#EDE7DB] transition-colors cursor-pointer"
           >
-            Passer le guide
+            Passer
           </button>
 
           {/* Boutons Précédent & Suivant / Terminer */}
@@ -264,9 +259,9 @@ export default function WelcomeOnboardingModal({
                 type="button"
                 onClick={handlePrev}
                 disabled={isSubmitting}
-                className="px-4 py-2.5 rounded-xl border border-border-subtle bg-white hover:bg-slate-50 text-on-surface text-xs sm:text-sm font-semibold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 py-2 rounded-[6px] border border-[#DDD5C7] bg-[#FCFBF8] hover:bg-[#EDE7DB] text-[#1C2320] text-xs sm:text-sm font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
               >
-                <span className="material-symbols-outlined text-[18px]">arrow_back</span>
+                <span className="material-symbols-outlined text-[17px]">arrow_back</span>
                 Précédent
               </button>
             )}
@@ -276,17 +271,17 @@ export default function WelcomeOnboardingModal({
                 type="button"
                 onClick={handleNext}
                 disabled={isSubmitting}
-                className="px-5 py-2.5 rounded-xl bg-primary hover:bg-primary-container text-white text-xs sm:text-sm font-bold transition-all shadow-sm flex items-center gap-1.5 cursor-pointer hover:shadow-md"
+                className="px-4 py-2 rounded-[6px] bg-[#1E4D3E] hover:bg-[#15392E] text-white text-xs sm:text-sm font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 Suivant
-                <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
+                <span className="material-symbols-outlined text-[17px]">arrow_forward</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={handleFinish}
                 disabled={isSubmitting}
-                className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-700 via-primary to-emerald-900 hover:from-emerald-800 hover:to-emerald-950 text-white text-xs sm:text-sm font-bold transition-all shadow-md flex items-center gap-2 cursor-pointer hover:scale-[1.02] active:scale-[0.98]"
+                className="px-5 py-2 rounded-[6px] bg-[#1E4D3E] hover:bg-[#15392E] text-white text-xs sm:text-sm font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 {isSubmitting ? (
                   <>
@@ -295,8 +290,8 @@ export default function WelcomeOnboardingModal({
                   </>
                 ) : (
                   <>
-                    C'est parti !
-                    <span className="text-base">🚀</span>
+                    <span>C&apos;est noté, merci</span>
+                    <span className="material-symbols-outlined text-[17px]">check</span>
                   </>
                 )}
               </button>

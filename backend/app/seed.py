@@ -106,7 +106,7 @@ def seed_database(db: Session = None, force: bool = False):
                     password=hash_password(os.getenv("USER_MAMAN_PASS") or os.getenv("MEMBER_PASSWORD_MAMAN", "W1tY2mK9vL5nR1pT")),
                     role="Membre Associé",
                     is_coordinator=False,
-                    include_in_leaderboard=True,
+                    include_in_leaderboard=False,
                     avatar_color="teal"
                 ),
                 Member(

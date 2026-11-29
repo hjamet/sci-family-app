@@ -41,6 +41,7 @@ import {
   fetchMembersList,
   updateMemberLeaderboardSetting
 } from '../api';
+import EmailDryRunTesterPanel from '../components/EmailDryRunTesterPanel';
 
 // Correspondance des rôles et badges officiels de la SCI
 const ASSOCIATE_ROLES = {
@@ -1352,7 +1353,7 @@ export default function SettingsPage({ currentUser }) {
           </div>
 
           <p className="text-xs text-slate-600 mb-4 leading-relaxed">
-            Choisissez quels associés participent au classement des points et reçoivent la relance mensuelle s'ils passent derniers. Par défaut, les 5 enfants et Élisabeth participent activement ; seul Frédéric est exempté.
+            Choisissez quels associés participent au classement des points et reçoivent la relance mensuelle s&apos;ils passent derniers. Par défaut, seuls les 5 enfants participent au classement et aux relances ; Élisabeth et Frédéric sont en participation purement facultative (ils peuvent toujours prendre des tâches manuellement, sans aucune obligation ni e-mail de relance).
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1373,7 +1374,7 @@ export default function SettingsPage({ currentUser }) {
                         )
                       );
                       showToast(
-                        `${m.prenom} ${res.include_in_leaderboard ? 'inclus(e) dans' : 'exclu(e) du'} classement et des relances.`,
+                        `${m.prenom} ${res.include_in_leaderboard ? 'inclus(e) dans' : 'passé(e) en mode facultatif hors'} classement et relances.`,
                         'success'
                       );
                     } catch (err) {
@@ -1389,9 +1390,14 @@ export default function SettingsPage({ currentUser }) {
                   } ${busy ? 'opacity-60' : ''}`}
                 >
                   <div className="min-w-0">
-                    <span className="text-sm font-bold text-slate-900 block truncate">{m.name || m.prenom}</span>
+                    <span className="text-sm font-bold text-slate-900 block truncate">
+                      {String(m.name || m.prenom || '')
+                        .replace(/Maman\s*\(\s*[ÉE]lisabeth\s*\)\s*Jamet/gi, 'Élisabeth Jamet')
+                        .replace(/\bMaman\s+Jamet\b/gi, 'Élisabeth Jamet')
+                        .replace(/^Maman$/i, 'Élisabeth Jamet')}
+                    </span>
                     <span className="text-[11px] text-slate-500">
-                      {included ? 'Inclus dans le classement & relances' : 'Exempté du classement & relances'}
+                      {included ? 'Inclus dans le classement & relances' : 'Facultatif · zéro relance (prise manuelle libre)'}
                     </span>
                   </div>
                   <div className={`w-11 h-6 flex items-center rounded-full p-1 duration-300 ease-in-out shrink-0 ${included ? 'bg-primary' : 'bg-slate-300'}`}>
@@ -1401,6 +1407,15 @@ export default function SettingsPage({ currentUser }) {
               );
             })}
           </div>
+        </section>
+      )}
+
+      {/* ======================================================== */}
+      {/* SECTION 5 (COORDINATEUR) : MODE TEST & APERÇU DES MAILS  */}
+      {/* ======================================================== */}
+      {isCoordinator && (
+        <section id="email-dry-run-studio">
+          <EmailDryRunTesterPanel />
         </section>
       )}
 

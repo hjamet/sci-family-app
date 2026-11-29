@@ -22,14 +22,14 @@ from sqlalchemy.orm import Session, selectinload, joinedload
 from sqlalchemy import func, or_, and_
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 
-from .database import engine, Base, get_db, ensure_tasks_presence_schema_once, ensure_tasks_shop_schema_once, ensure_error_logs_schema_once
+from .database import engine, Base, get_db, ensure_tasks_presence_schema_once, ensure_tasks_shop_schema_once, ensure_error_logs_schema_once, ensure_email_preview_schema_once
 from .models import (
     Property, User, Member, Issue, Comment, IssueComment, Reservation, Project,
     ProjectVote, ProjectComment, AdminDocument, DocumentCategory, MemberAvailability,
     VademecumItem, MaintenanceTask, StayTaskAssignment, Task, TaskComment, Log,
     BankAccount, BankTransaction, BankAuthSession, MemberSettings, ThermalSettings,
     Notification, AppRelease, MemberReleaseView,
-    CallForFunds, MemberExpense, MemberLedgerEntry, AppErrorLog
+    CallForFunds, MemberExpense, MemberLedgerEntry, AppErrorLog, EmailPreviewLog
 )
 from .schemas import (
     LoginRequest, PropertyResponse, UserResponse, MemberResponse, TokenResponse,
@@ -112,6 +112,8 @@ from .services.workload_balancer import (
     compute_task_similarity_suggestions,
     canonicalize_member_display,
     canonicalize_member_token,
+    is_exempt_member,
+    is_parent_member,
     DEFAULT_COLLECTIVE_MEMBERS,
     TASK_DOMAIN_LABELS,
     TASK_CHARGE_WEIGHTS,
@@ -194,6 +196,7 @@ from .services.email_service import (
     APP_BASE_URL,
     is_email_disabled,
     is_test_mode,
+    is_task_emails_preview_only,
     send_call_for_funds_email,
     accord_fr,
     format_a_demeure,
@@ -353,8 +356,42 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 @app.get("/api/emails/recent", tags=["Emails"])
-def get_recent_emails():
-    """Retourne la liste des récents e-mails dispatchés ou simulés (max 20)."""
+def get_recent_emails(db: Session = Depends(get_db)):
+    """Retourne la liste des récents e-mails dispatchés ou interceptés en mode prévisualisation (max 30)."""
+    ensure_email_preview_schema_once(engine)
+    persisted_rows = (
+        db.query(EmailPreviewLog)
+        .order_by(EmailPreviewLog.created_at.desc(), EmailPreviewLog.id.desc())
+        .limit(30)
+        .all()
+    )
+    persisted_entries = []
+    for row in persisted_rows:
+        try:
+            recips = json.loads(row.recipients_json) if row.recipients_json else []
+        except ValueError:
+            recips = []
+        try:
+            names = json.loads(row.recipients_names_json) if row.recipients_names_json else []
+        except ValueError:
+            names = []
+        persisted_entries.append({
+            "id": f"preview-{row.id}",
+            "preview_log_id": row.id,
+            "created_at": (row.created_at.isoformat() + "Z") if row.created_at else None,
+            "trigger_action": row.trigger_action,
+            "trigger_source": row.trigger_source,
+            "subject": row.subject,
+            "recipients": recips,
+            "recipients_names": names,
+            "html_content": row.html_content,
+            "status": row.status or "preview_only",
+            "reason": row.reason,
+            "is_simulated": True,
+            "preview_only": True,
+        })
+    if persisted_entries:
+        return persisted_entries
     return RECENT_DISPATCHED_EMAILS
 
 
@@ -2265,6 +2302,7 @@ def update_settings_notifications(
 @app.get("/api/users", response_model=List[UserResponse])
 def get_users(db: Session = Depends(get_db)):
     ensure_tasks_shop_schema_once(engine)
+    ensure_email_preview_schema_once(engine)
     return db.query(Member).order_by(Member.id.asc()).all()
 
 
@@ -5633,6 +5671,7 @@ def get_tasks_equity_summary(
     son nombre de tâches actives, et le compteur global du Magasin libre-service.
     """
     ensure_tasks_shop_schema_once(engine)
+    ensure_email_preview_schema_once(engine)
     from .services.toaster_service import compute_family_leaderboard
     lb = compute_family_leaderboard(db, period=period)
     all_tasks = db.query(Task).all()
@@ -5646,6 +5685,7 @@ def get_tasks_equity_summary(
         "period": lb.get("period", period),
         "market_count": market_count,
         "collective_open_count": collective_open_count,
+        "preview_only_mode": is_task_emails_preview_only(),
         "members": lb.get("members", []),
     }
 
@@ -6068,7 +6108,12 @@ def close_task(task_id: str, req: TaskCloseRequest, db: Session = Depends(get_db
         logger.error(f"[NOTIF ERROR] Échec notification close_task: {notif_err}")
 
     try:
-        evaluate_last_place_reminders(db, dry_run=False, trigger_source="task_close")
+        evaluate_last_place_reminders(
+            db,
+            dry_run=is_task_emails_preview_only(),
+            trigger_source="task_close",
+            log_intercepted=True,
+        )
     except Exception as rem_err:
         logger.warning(f"[SMART REMINDER] Avertissement évaluation classement post-close: {rem_err}")
 
@@ -6178,7 +6223,12 @@ def validate_task_unified(
         logger.error(f"[NOTIF ERROR] Échec notification validate_task: {notif_err}")
 
     try:
-        evaluate_last_place_reminders(db, dry_run=False, trigger_source="task_validate")
+        evaluate_last_place_reminders(
+            db,
+            dry_run=is_task_emails_preview_only(),
+            trigger_source="task_validate",
+            log_intercepted=True,
+        )
     except Exception as rem_err:
         logger.warning(f"[SMART REMINDER] Avertissement évaluation classement post-validate: {rem_err}")
 
@@ -6731,7 +6781,12 @@ def _handle_unified_task_claim(
 
         if mode == "complete_part":
             try:
-                evaluate_last_place_reminders(db, dry_run=False, trigger_source="collective_part_complete")
+                evaluate_last_place_reminders(
+                    db,
+                    dry_run=is_task_emails_preview_only(),
+                    trigger_source="collective_part_complete",
+                    log_intercepted=True,
+                )
             except Exception as lp_err:
                 logger.warning(f"[LAST PLACE REMINDER] Erreur sur complete_part: {lp_err}")
 
@@ -7009,7 +7064,12 @@ def _handle_unified_task_claim(
 
     if mode == "complete" and task.status == "ARCHIVEE":
         try:
-            evaluate_last_place_reminders(db, dry_run=False, trigger_source="task_claim_complete")
+            evaluate_last_place_reminders(
+                db,
+                dry_run=is_task_emails_preview_only(),
+                trigger_source="task_claim_complete",
+                log_intercepted=True,
+            )
         except Exception as lp_err:
             logger.warning(f"[LAST PLACE REMINDER] Erreur sur task_claim_complete: {lp_err}")
 
@@ -13172,12 +13232,16 @@ async def cron_banking_sync(request: Request, db: Session = Depends(get_db)):
         presence_sync_res = {"error": str(pres_err)}
 
     # 5. Notifications intelligentes : rappel séjour 24 h avant (découplé chaudière) + relance dernier au classement (cadence mensuelle)
+    # Respecte strictement le coupe-circuit pré-lancement (`TASK_EMAILS_LIVE_ENABLED != 'true'` => dry_run=True, 0 envoi).
     smart_notifs_res = None
     try:
         ensure_tasks_shop_schema_once(engine)
+        ensure_email_preview_schema_once(engine)
+        preview_only = is_task_emails_preview_only()
         smart_notifs_res = {
-            "stay_24h_reminders": dispatch_stay_24h_reminders(db, dry_run=False),
-            "last_place_reminders": evaluate_last_place_reminders(db, dry_run=False, trigger_source="cron_daily"),
+            "preview_only_mode": preview_only,
+            "stay_24h_reminders": dispatch_stay_24h_reminders(db, dry_run=preview_only),
+            "last_place_reminders": evaluate_last_place_reminders(db, dry_run=preview_only, trigger_source="cron_daily"),
         }
     except Exception as smart_err:
         logger.warning(f"[CRON] Avertissement notifications intelligentes tâches : {smart_err}")
@@ -13198,15 +13262,18 @@ async def cron_banking_sync(request: Request, db: Session = Depends(get_db)):
 async def cron_smart_task_notifications(request: Request, db: Session = Depends(get_db)):
     """
     Notifications intelligentes du Magasin de tâches (zéro spam) :
-    - Rappel de séjour J-1 (24 h avant l'arrivée, indépendant de l'allumage chaudière) ;
-    - Relance bienveillante du dernier au classement (indésactivable, à la bascule puis 1 fois / mois).
+    - Rappel de séjour J-1 (24 h avant l'arrivée, indépendant de l'allumage chaudière, parents exclus) ;
+    - Relance bienveillante du dernier au classement (parents exclus, 5 enfants par défaut, à la bascule puis 1 fois / mois).
     - GET : diagnostic dry-run 100 % lecture seule (0 e-mail, 0 écriture).
-    - POST : exécution réelle protégée par CRON_SECRET ou coordinateur connecté.
+    - POST : respecte `TASK_EMAILS_LIVE_ENABLED` (dry-run tant que non activé explicitement).
     """
     ensure_tasks_shop_schema_once(engine)
+    ensure_email_preview_schema_once(engine)
+    preview_only = is_task_emails_preview_only()
     if request.method == "GET":
         return {
             "dry_run": True,
+            "preview_only_mode": preview_only,
             "stay_24h_reminders": dispatch_stay_24h_reminders(db, dry_run=True),
             "last_place_reminders": evaluate_last_place_reminders(db, dry_run=True, trigger_source="api_dry_run"),
         }
@@ -13221,10 +13288,130 @@ async def cron_smart_task_notifications(request: Request, db: Session = Depends(
             verify_cron_auth(request)
 
     return {
-        "dry_run": False,
-        "stay_24h_reminders": dispatch_stay_24h_reminders(db, dry_run=False),
-        "last_place_reminders": evaluate_last_place_reminders(db, dry_run=False, trigger_source="api_manual_cron"),
+        "dry_run": preview_only,
+        "preview_only_mode": preview_only,
+        "stay_24h_reminders": dispatch_stay_24h_reminders(db, dry_run=preview_only),
+        "last_place_reminders": evaluate_last_place_reminders(db, dry_run=preview_only, trigger_source="api_manual_cron"),
     }
+
+
+@app.get("/api/admin/email-preview/status-and-simulation", tags=["Emails"])
+def get_email_preview_status_and_simulation(
+    include_next_stay: bool = Query(True, description="Simuler aussi le prochain séjour confirmé à venir (> 25h)"),
+    ignore_guards: bool = Query(False, description="Afficher l'aperçu HTML même si les garde-fous anti-spam filtrent aujourd'hui"),
+    limit: int = Query(30, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Centre de Test & Prévisualisation des E-mails (Mode Dry-Run, réservé aux coordinateurs) :
+    100 % lecture seule, 0 e-mail réel envoyé, 0 notification famille créée.
+    Permet à Henri de vérifier exactement quels e-mails seraient envoyés (relance dernier au classement,
+    rappel séjour J-1, e-mails interceptés lors des tests en direct) et que les parents (Élisabeth & Frédéric)
+    ne reçoivent strictement aucune relance.
+    """
+    if not getattr(current_user, "is_coordinator", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Action réservée aux coordinateurs (is_coordinator requis)."
+        )
+    ensure_tasks_shop_schema_once(engine)
+    ensure_email_preview_schema_once(engine)
+
+    preview_only = is_task_emails_preview_only()
+    all_members = db.query(Member).order_by(Member.id.asc()).all()
+    parents_status = []
+    for m in all_members:
+        if is_parent_member(m):
+            m_prenom, m_name = canonicalize_member_display(m)
+            parents_status.append({
+                "member_id": m.id,
+                "prenom": m_prenom,
+                "name": m_name,
+                "include_in_leaderboard": bool(getattr(m, "include_in_leaderboard", False)),
+                "is_optional_no_reminders": is_exempt_member(m),
+                "can_claim_tasks_manually": True,
+            })
+
+    stay_sim = dispatch_stay_24h_reminders(
+        db,
+        dry_run=True,
+        include_next_upcoming=include_next_stay,
+        include_email_preview=True,
+    )
+    last_place_sim = evaluate_last_place_reminders(
+        db,
+        dry_run=True,
+        trigger_source="coordinator_preview_studio",
+        include_email_preview=True,
+        ignore_guards_for_preview=ignore_guards,
+    )
+
+    outbox_rows = (
+        db.query(EmailPreviewLog)
+        .order_by(EmailPreviewLog.created_at.desc(), EmailPreviewLog.id.desc())
+        .limit(limit)
+        .all()
+    )
+    intercepted_outbox = []
+    for row in outbox_rows:
+        try:
+            recips = json.loads(row.recipients_json) if row.recipients_json else []
+        except ValueError:
+            recips = []
+        try:
+            names = json.loads(row.recipients_names_json) if row.recipients_names_json else []
+        except ValueError:
+            names = []
+        intercepted_outbox.append({
+            "id": f"preview-{row.id}",
+            "preview_log_id": row.id,
+            "created_at": (row.created_at.isoformat() + "Z") if row.created_at else None,
+            "trigger_action": row.trigger_action,
+            "trigger_source": row.trigger_source,
+            "subject": row.subject,
+            "recipients": recips,
+            "recipients_names": names,
+            "html_content": row.html_content,
+            "status": row.status or "preview_only",
+            "reason": row.reason,
+            "is_simulated": True,
+            "preview_only": True,
+        })
+
+    return {
+        "preview_only_mode": preview_only,
+        "task_emails_live_enabled": not preview_only,
+        "cron_schedule_active": False,
+        "parents_policy": {
+            "all_parents_optional": all(p["is_optional_no_reminders"] for p in parents_status),
+            "parents": parents_status,
+            "summary": "Élisabeth et Frédéric peuvent prendre toute tâche manuellement, sans aucune obligation, sans classement et sans e-mail de relance.",
+        },
+        "call_for_funds_policy": "Aucune tâche n'est jamais ajoutée dans l'e-mail d'appel de fonds mensuel.",
+        "stay_24h_simulation": stay_sim,
+        "last_place_simulation": last_place_sim,
+        "intercepted_outbox": intercepted_outbox,
+        "intercepted_outbox_count": len(intercepted_outbox),
+    }
+
+
+@app.delete("/api/admin/email-preview/outbox", tags=["Emails"])
+def clear_email_preview_outbox(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Vide le journal des e-mails interceptés en mode prévisualisation (coordinateur uniquement)."""
+    if not getattr(current_user, "is_coordinator", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Action réservée aux coordinateurs (is_coordinator requis)."
+        )
+    ensure_email_preview_schema_once(engine)
+    deleted_count = db.query(EmailPreviewLog).delete()
+    db.commit()
+    RECENT_DISPATCHED_EMAILS.clear()
+    return {"status": "ok", "deleted_count": int(deleted_count or 0)}
 
 
 @app.api_route("/api/cron/presence-task-sync", methods=["GET", "POST"], tags=["Crons"])

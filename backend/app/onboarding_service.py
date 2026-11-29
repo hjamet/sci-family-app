@@ -13,6 +13,75 @@ logger = logging.getLogger("sci_onboarding")
 INITIAL_RELEASE_VERSION = "1.0.0"
 INITIAL_RELEASE_TITLE = "Guide de Bienvenue & Fonctionnement de la SCI Hellenvilliers"
 
+PATCH_110_VERSION = "1.1.0"
+PATCH_110_TITLE = "Nouveautés : une gestion des tâches plus simple"
+
+PATCH_110_PAGES: List[Dict[str, Any]] = [
+    {
+        "id": 1,
+        "step": 1,
+        "badge": "Page 1 sur 2",
+        "title": "Une nouvelle façon plus simple de gérer les tâches",
+        "icon": "checklist",
+        "subtitle": "Inspirée de vos retours et de ce qui fonctionne le mieux au quotidien",
+        "cards": [
+            {
+                "icon": "forum",
+                "title": "Pourquoi ce changement ?",
+                "text": "À partir de vos retours et de ce que j'ai observé sur la manière dont les tâches avancent vraiment, j'ai simplifié toute la page des tâches. L'idée est d'éviter les attributions compliquées d'avance et de rendre les choses plus fluides pour tout le monde."
+            },
+            {
+                "icon": "storefront",
+                "title": "Chacun choisit librement",
+                "text": "Toutes les tâches à faire sont rassemblées au même endroit, avec une étiquette claire « Sur place » ou « À distance ». Quand vous avez un moment, il vous suffit de choisir celle qui vous convient."
+            },
+            {
+                "icon": "stars",
+                "title": "Un petit côté ludique, sans rien compliquer",
+                "text": "Chaque tâche rapporte quelques points selon l'effort demandé. Si une tâche attend longtemps sans trouver preneur, sa valeur monte doucement pour encourager quelqu'un à la prendre. Il n'y a rien de spécial à apprendre : tout se calcule tout seul."
+            },
+            {
+                "icon": "auto_awesome",
+                "title": "Mr. Collins reste à jour",
+                "text": "Si vous préférez ne pas chercher dans les menus, vous pouvez toujours demander simplement à Mr. Collins quelles tâches sont libres ou lui dire celle que vous venez de terminer."
+            }
+        ]
+    },
+    {
+        "id": 2,
+        "step": 2,
+        "badge": "Page 2 sur 2",
+        "title": "En pratique : à plusieurs, et sans pression",
+        "icon": "favorite",
+        "subtitle": "Tout reste souple, familial et rassurant pour chacun",
+        "cards": [
+            {
+                "icon": "group",
+                "title": "Travailler à plusieurs sur une tâche",
+                "text": "Plusieurs personnes peuvent se mettre ensemble sur une même tâche. Au moment de la valider, le site demande simplement si quelqu'un vous a aidé : les points sont alors partagés équitablement entre les participants."
+            },
+            {
+                "icon": "done_all",
+                "title": "Les rares tâches communes",
+                "text": "Quand une tâche concerne tout le monde (par exemple ranger ses affaires personnelles), chacun coche simplement le bouton « J'ai fait ma part » une fois que c'est bon de son côté."
+            },
+            {
+                "icon": "spa",
+                "title": "Pour Maman et Papa : zéro obligation",
+                "text": "Élisabeth et Frédéric ne sont pas dans le classement et ne reçoivent aucun e-mail de relance. Vous pouvez bien sûr prendre une tâche manuellement si cela vous fait plaisir, mais c'est 100 % libre et facultatif."
+            },
+            {
+                "icon": "history_edu",
+                "title": "Rien d'autre ne change pour vous",
+                "text": "Vos séjours, le chauffage automatique, les documents et vos habitudes sur le site restent exactement les mêmes. Vous pourrez retrouver ces notes de mise à jour à tout moment dans l'onglet Statistiques."
+            }
+        ]
+    }
+]
+
+CURRENT_RELEASE_VERSION = PATCH_110_VERSION
+CURRENT_RELEASE_TITLE = PATCH_110_TITLE
+
 DEFAULT_ONBOARDING_PAGES: List[Dict[str, Any]] = [
     {
         "id": 1,
@@ -255,13 +324,13 @@ def run_onboarding_migrations(target_engine):
                 """))
                 conn.commit()
 
-            # Synchronisation garantie de la release canonique v1.0.0
-            pages_json_str = json.dumps(DEFAULT_ONBOARDING_PAGES, ensure_ascii=False)
-            res = conn.execute(
-                text("SELECT id, pages_json, title FROM app_releases WHERE version = :version"),
+            # Synchronisation garantie de la release historique v1.0.0 et de la release active v1.1.0
+            pages_100_str = json.dumps(DEFAULT_ONBOARDING_PAGES, ensure_ascii=False)
+            res_100 = conn.execute(
+                text("SELECT id, pages_json, title, is_active FROM app_releases WHERE version = :version"),
                 {"version": INITIAL_RELEASE_VERSION}
             ).fetchone()
-            if not res:
+            if not res_100:
                 conn.execute(
                     text("""
                         INSERT INTO app_releases (version, title, pages_json, is_active, created_at)
@@ -270,22 +339,54 @@ def run_onboarding_migrations(target_engine):
                     {
                         "version": INITIAL_RELEASE_VERSION,
                         "title": INITIAL_RELEASE_TITLE,
-                        "pages_json": pages_json_str,
+                        "pages_json": pages_100_str,
+                        "is_active": False,
+                        "created_at": datetime(2026, 10, 15, 12, 0, 0)
+                    }
+                )
+                logger.info(f"[ONBOARDING MIGRATION] Inserted historical release v{INITIAL_RELEASE_VERSION}.")
+            elif res_100[1] != pages_100_str or res_100[2] != INITIAL_RELEASE_TITLE or bool(res_100[3]):
+                conn.execute(
+                    text("UPDATE app_releases SET pages_json = :pages_json, title = :title, is_active = :is_active WHERE version = :version"),
+                    {
+                        "pages_json": pages_100_str,
+                        "title": INITIAL_RELEASE_TITLE,
+                        "is_active": False,
+                        "version": INITIAL_RELEASE_VERSION
+                    }
+                )
+
+            pages_110_str = json.dumps(PATCH_110_PAGES, ensure_ascii=False)
+            res_110 = conn.execute(
+                text("SELECT id, pages_json, title, is_active FROM app_releases WHERE version = :version"),
+                {"version": PATCH_110_VERSION}
+            ).fetchone()
+            if not res_110:
+                conn.execute(
+                    text("""
+                        INSERT INTO app_releases (version, title, pages_json, is_active, created_at)
+                        VALUES (:version, :title, :pages_json, :is_active, :created_at)
+                    """),
+                    {
+                        "version": PATCH_110_VERSION,
+                        "title": PATCH_110_TITLE,
+                        "pages_json": pages_110_str,
                         "is_active": True,
                         "created_at": datetime.utcnow()
                     }
                 )
-                logger.info(f"[ONBOARDING MIGRATION] Inserted canonical release v{INITIAL_RELEASE_VERSION}.")
-            elif res[1] != pages_json_str or res[2] != INITIAL_RELEASE_TITLE:
+                logger.info(f"[ONBOARDING MIGRATION] Inserted active release v{PATCH_110_VERSION}.")
+            elif res_110[1] != pages_110_str or res_110[2] != PATCH_110_TITLE or not bool(res_110[3]):
                 conn.execute(
-                    text("UPDATE app_releases SET pages_json = :pages_json, title = :title WHERE version = :version"),
+                    text("UPDATE app_releases SET pages_json = :pages_json, title = :title, is_active = :is_active WHERE version = :version"),
                     {
-                        "pages_json": pages_json_str,
-                        "title": INITIAL_RELEASE_TITLE,
-                        "version": INITIAL_RELEASE_VERSION
+                        "pages_json": pages_110_str,
+                        "title": PATCH_110_TITLE,
+                        "is_active": True,
+                        "version": PATCH_110_VERSION
                     }
                 )
-                logger.info(f"[ONBOARDING MIGRATION] Updated release v{INITIAL_RELEASE_VERSION} pages_json in database.")
+                logger.info(f"[ONBOARDING MIGRATION] Updated release v{PATCH_110_VERSION} pages_json in database.")
             conn.commit()
             logger.info("[ONBOARDING MIGRATION] Migrations completed successfully.")
         except Exception as exc:
@@ -296,34 +397,49 @@ def run_onboarding_migrations(target_engine):
 
 def seed_initial_onboarding(db: Session) -> "AppRelease":
     """
-    Seed initial au démarrage si aucune release n'existe.
-    Garantit la présence et la synchronisation de la release version '1.0.0' avec les 6 pages.
+    Seed idempotent des releases canoniques :
+    - v1.0.0 : guide complet historique (conservé dans VersionHistoryTable, is_active=False)
+    - v1.1.0 : patch notes simples du nouveau fonctionnement des tâches (is_active=True, affichée 1x à la connexion)
     """
     from .models import AppRelease
     try:
-        release = db.query(AppRelease).filter(AppRelease.version == INITIAL_RELEASE_VERSION).first()
-        updated_pages = json.dumps(DEFAULT_ONBOARDING_PAGES, ensure_ascii=False)
-        if not release:
-            logger.info(f"[ONBOARDING SEED] Creating initial release v{INITIAL_RELEASE_VERSION}...")
-            release = AppRelease(
+        updated_100 = json.dumps(DEFAULT_ONBOARDING_PAGES, ensure_ascii=False)
+        rel_100 = db.query(AppRelease).filter(AppRelease.version == INITIAL_RELEASE_VERSION).first()
+        if not rel_100:
+            rel_100 = AppRelease(
                 version=INITIAL_RELEASE_VERSION,
                 title=INITIAL_RELEASE_TITLE,
-                pages_json=updated_pages,
+                pages_json=updated_100,
+                is_active=False,
+                created_at=datetime(2026, 10, 15, 12, 0, 0)
+            )
+            db.add(rel_100)
+        else:
+            if rel_100.pages_json != updated_100 or rel_100.title != INITIAL_RELEASE_TITLE or rel_100.is_active:
+                rel_100.pages_json = updated_100
+                rel_100.title = INITIAL_RELEASE_TITLE
+                rel_100.is_active = False
+
+        updated_110 = json.dumps(PATCH_110_PAGES, ensure_ascii=False)
+        rel_110 = db.query(AppRelease).filter(AppRelease.version == PATCH_110_VERSION).first()
+        if not rel_110:
+            rel_110 = AppRelease(
+                version=PATCH_110_VERSION,
+                title=PATCH_110_TITLE,
+                pages_json=updated_110,
                 is_active=True,
                 created_at=datetime.utcnow()
             )
-            db.add(release)
-            db.commit()
-            db.refresh(release)
-            logger.info(f"[ONBOARDING SEED] Initial release v{INITIAL_RELEASE_VERSION} created successfully.")
+            db.add(rel_110)
         else:
-            if release.pages_json != updated_pages or release.title != INITIAL_RELEASE_TITLE:
-                release.pages_json = updated_pages
-                release.title = INITIAL_RELEASE_TITLE
-                db.commit()
-                db.refresh(release)
-                logger.info(f"[ONBOARDING SEED] Updated pages_json for release v{INITIAL_RELEASE_VERSION}.")
-        return release
+            if rel_110.pages_json != updated_110 or rel_110.title != PATCH_110_TITLE or not rel_110.is_active:
+                rel_110.pages_json = updated_110
+                rel_110.title = PATCH_110_TITLE
+                rel_110.is_active = True
+
+        db.commit()
+        db.refresh(rel_110)
+        return rel_110
     except Exception as exc:
         logger.error(f"[ONBOARDING SEED ERROR] Failed to seed release: {exc}")
         db.rollback()
@@ -335,27 +451,14 @@ seed_initial_release_if_empty = seed_initial_onboarding
 
 
 def get_current_release(db: Session, version: Optional[str] = None) -> Optional["AppRelease"]:
-    """Retourne la release spécifiée ou la dernière release active."""
+    """Retourne la release spécifiée ou la dernière release active (synchronise v1.0.0 et v1.1.0 au vol)."""
     from .models import AppRelease
+    seed_initial_onboarding(db)
     query = db.query(AppRelease)
     if version:
         rel = query.filter(AppRelease.version == version).first()
     else:
         rel = query.filter(AppRelease.is_active == True).order_by(AppRelease.created_at.desc()).first()
-
-    # Synchronisation immédiate si la release v1.0.0 en base a un contenu obsolète
-    if rel and rel.version == INITIAL_RELEASE_VERSION:
-        updated_pages = json.dumps(DEFAULT_ONBOARDING_PAGES, ensure_ascii=False)
-        if rel.pages_json != updated_pages or rel.title != INITIAL_RELEASE_TITLE:
-            rel.pages_json = updated_pages
-            rel.title = INITIAL_RELEASE_TITLE
-            try:
-                db.commit()
-                db.refresh(rel)
-                logger.info(f"[ONBOARDING AUTO-SYNC] In-flight sync of release v{INITIAL_RELEASE_VERSION}.")
-            except Exception as e:
-                db.rollback()
-                logger.warning(f"[ONBOARDING AUTO-SYNC ERROR] {e}")
     return rel
 
 

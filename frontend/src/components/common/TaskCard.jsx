@@ -12,6 +12,7 @@ import {
   formatPointsFr,
   getCollectiveProgress,
   hasUserDoneCollectivePart,
+  isUserCollectiveParticipant,
 } from '../../utils/taskTaxonomy';
 
 export default function TaskCard({
@@ -46,6 +47,7 @@ export default function TaskCard({
   const pointsMeta = getTaskPointsMeta(task);
   const pointsShare = getTaskPointsShare(task);
   const collective = getCollectiveProgress(task);
+  const userInCollective = isUserCollectiveParticipant(task, currentUser);
   const userDoneCollective = hasUserDoneCollectivePart(task, currentUser);
   const labelsList = Array.isArray(task.labels) ? task.labels.filter(Boolean) : [];
   const suggestions = Array.isArray(task.suggested_members) ? task.suggested_members : [];
@@ -118,7 +120,7 @@ export default function TaskCard({
   // Contextual single primary CTA
   const canDirectClaim = Boolean(onClaim && inMarket && isInProgress);
   const canDirectJoin = Boolean(onClaim && isTakenByOthers);
-  const canDirectCollectiveCheck = Boolean(onClaim && collective.isCollective && isInProgress && !userDoneCollective);
+  const canDirectCollectiveCheck = Boolean(onClaim && collective.isCollective && isInProgress && userInCollective && !userDoneCollective);
 
   let actionLabel = 'Ouvrir';
   let actionIcon = 'arrow_forward';

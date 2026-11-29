@@ -19,6 +19,7 @@ import {
 } from '../api';
 import TaskDetailModal from './TaskDetailModal';
 import VoteRoofModal from './VoteRoofModal';
+import EmailDryRunTesterPanel from './EmailDryRunTesterPanel';
 import { CardSkeleton, TasksContainerSkeleton, VoteCardSkeleton } from './SkeletonLoaders';
 import CustomSelect from './CustomSelect';
 import TaskCard from './common/TaskCard';
@@ -57,6 +58,7 @@ import {
   getTaskPointsMeta,
   formatPointsFr,
   hasUserDoneCollectivePart,
+  isUserCollectiveParticipant,
 } from '../utils/taskTaxonomy';
 
 export {
@@ -108,6 +110,8 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
   const [isRoofVoteModalOpen, setIsRoofVoteModalOpen] = useState(false);
   const [selectedVoteForModal, setSelectedVoteForModal] = useState(null);
   const [isVoteModalInitialEditing, setIsVoteModalInitialEditing] = useState(false);
+  const [previewOnlyMode, setPreviewOnlyMode] = useState(true);
+  const [isEmailDryRunOpen, setIsEmailDryRunOpen] = useState(false);
 
   // Ouverture automatique de modale si URL contient task_id ou project_id (Annotation 6)
   const location = useLocation();
@@ -335,6 +339,9 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
       }
       if (equityResult.status === 'fulfilled' && Array.isArray(equityResult.value?.members)) {
         setEquityMembers(equityResult.value.members.filter((m) => !m.is_exempt));
+        if (typeof equityResult.value.preview_only_mode === 'boolean') {
+          setPreviewOnlyMode(equityResult.value.preview_only_mode);
+        }
       }
     } catch (err) {
       console.warn('API loadTasks notice:', err);
@@ -786,7 +793,7 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
   const countMine = useMemo(
     () =>
       activeTasks.filter((t) => {
-        if (t.is_collective && !hasUserDoneCollectivePart(t, currentUser)) return true;
+        if (t.is_collective && isUserCollectiveParticipant(t, currentUser) && !hasUserDoneCollectivePart(t, currentUser)) return true;
         return isTaskAssignedToUser(t, userMeta) && !isTaskProposed(t) && !isTaskPendingValidation(t);
       }).length,
     [activeTasks, userMeta, currentUser]
@@ -805,7 +812,7 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
       if (archived || !isTaskInMarket(t)) return false;
     } else if (workflowFilter === 'MINE') {
       if (archived) return false;
-      const isCollectivePendingForMe = Boolean(t.is_collective && !hasUserDoneCollectivePart(t, currentUser));
+      const isCollectivePendingForMe = Boolean(t.is_collective && isUserCollectiveParticipant(t, currentUser) && !hasUserDoneCollectivePart(t, currentUser));
       const isMyAssigned = isTaskAssignedToUser(t, userMeta) && !isTaskProposed(t) && !isTaskPendingValidation(t);
       if (!isCollectivePendingForMe && !isMyAssigned) return false;
     } else if (workflowFilter === 'REVIEW') {
@@ -1063,6 +1070,18 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
             <span className="material-symbols-outlined text-[18px] text-emerald-700">how_to_vote</span>
             <span>Proposer un vote</span>
           </button>
+
+          {isCoordinator && (
+            <button
+              onClick={() => setIsEmailDryRunOpen(true)}
+              className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-[#F6EFE0] hover:bg-[#EFE3C8] border border-[#DFCCA3] text-[#7A5416] text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              type="button"
+              title="Vérifier quels e-mails seraient envoyés sans rien envoyer à la famille"
+            >
+              <span className="material-symbols-outlined text-[18px]">mark_email_read</span>
+              <span>{previewOnlyMode ? 'Aperçu e-mails (0 envoi)' : 'Simulateur e-mails'}</span>
+            </button>
+          )}
 
           <button
             onClick={() => window.print()}
@@ -1600,6 +1619,39 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
           onProjectCreated={handleProjectCreated}
           onTaskCreated={handleTaskCreated}
         />
+      )}
+
+      {/* Tiroir Latéral Coordinateur : Centre de test & prévisualisation des e-mails (Mode Dry-Run) */}
+      {isCoordinator && isEmailDryRunOpen && (
+        <div
+          className="fixed inset-0 z-[80] bg-slate-950/60 backdrop-blur-xs flex justify-end animate-in fade-in duration-150"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Centre de test et prévisualisation des e-mails"
+          onClick={() => setIsEmailDryRunOpen(false)}
+        >
+          <div
+            className="w-full max-w-3xl h-full bg-[#F6F2EA] border-l border-[#DDD5C7] shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-[#DDD5C7] bg-[#FCFBF8] flex items-center justify-between gap-3 shrink-0">
+              <div className="text-xs font-semibold text-[#535B55] uppercase tracking-wider">
+                Coordination · Mode Test E-mails (Dry-Run)
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsEmailDryRunOpen(false)}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#535B55] hover:text-[#1C2320] px-2.5 py-1 rounded-[6px] hover:bg-[#EDE7DB] transition-colors cursor-pointer"
+              >
+                <span>Fermer</span>
+                <span className="material-symbols-outlined text-[16px]">close</span>
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+              <EmailDryRunTesterPanel compact />
+            </div>
+          </div>
+        </div>
       )}
 
     </div>

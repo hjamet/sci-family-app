@@ -29,8 +29,10 @@ export default function EmailPreviewModal({ isOpen, onClose, email }) {
     ? email.recipients_names
     : recipientsList;
 
-  const isReal = (email.status === 'sent' && !email.is_simulated) || Boolean(email.delivered);
+  const isReal = (email.status === 'sent' && !email.is_simulated && !email.preview_only) || Boolean(email.delivered);
+  const isPreviewOnly = !isReal && Boolean(email.preview_only || email.status === 'preview_only');
   const isSimulated = !isReal && Boolean(
+    isPreviewOnly ||
     email.is_simulated ||
     email.test_mode ||
     email.status === 'simulated' ||
@@ -54,8 +56,8 @@ export default function EmailPreviewModal({ isOpen, onClose, email }) {
                 Aperçu de l'e-mail
               </span>
               {isSimulated ? (
-                <span className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 px-2.5 py-0.5 rounded-full">
-                  Simulé (Coupe-circuit actif)
+                <span className="text-xs font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 px-2.5 py-0.5 rounded-full">
+                  {isPreviewOnly ? 'Mode prévisualisation (0 envoi réel)' : 'Simulé (Coupe-circuit actif)'}
                 </span>
               ) : (
                 <span className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 px-2.5 py-0.5 rounded-full">

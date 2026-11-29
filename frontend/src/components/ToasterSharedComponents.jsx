@@ -676,8 +676,8 @@ function SharedLeaderboardWidget({ data }) {
                   </span>
                   <span className="text-xs font-bold text-forest-deep truncate">{m.name || m.prenom}</span>
                   {m.is_exempt && (
-                    <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold">
-                      Exempté corvées
+                    <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold">
+                      Facultatif
                     </span>
                   )}
                 </div>

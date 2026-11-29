@@ -859,8 +859,8 @@ def compute_family_leaderboard(db: Session, period: str = "all") -> Dict[str, An
             }
         )
 
-    # Les 6 participants actifs (dont Élisabeth/Maman, hors Frédéric exempté) sont classés #1..#N en tête ;
-    # les associés exemptés restent visibles à la suite avec rank=None pour ne jamais fausser le dernier rang.
+    # Les 5 participants actifs par défaut (hors parents Élisabeth & Frédéric en participation facultative) sont classés #1..#N en tête ;
+    # les associés facultatifs / exemptés restent visibles à la suite avec rank=None pour ne jamais fausser le dernier rang.
     entries.sort(
         key=lambda x: (1 if x["is_exempt"] else 0, -x["ratio"], -x["score_taches"], x["score_usage"], x["prenom"])
     )
@@ -3413,9 +3413,9 @@ def execute_toaster_read_tool(
                     "Magasin de tâches unifié (Sur place & À distance) : chaque tâche distingue Urgence (Immédiate / Rapide / Normale / Sans urgence) et Difficulté (1/2/3/5/8 pts) + labels de domaine. "
                     "Prime plafonnée sur tâches individuelles boudées (figée à la prise) ; suggestions discrètes selon l'historique/labels sans restreindre la liberté de prise ; plusieurs associés peuvent prendre une même tâche (operation='join'). "
                     "Co-validation et partage uniforme décimal : à la validation, on peut déclarer seul(e) ou avec d'autres contributeurs (`contributors`), les points étant divisés uniformément avec décimales (ex. 10 pts à 3 -> 3,33 pts chacun). "
-                    "Tâches collectives (is_collective=true, ex. cartons) : barre N/6 avec validation individuelle (operation='complete_part') à points fixes par personne (zéro prime croissante pour les retardataires). "
-                    "Classement & relances : Élisabeth (Maman) et les 5 enfants participent activement (`include_in_leaderboard=true`), Frédéric reste exempté par défaut (`false`, réglable par coordinateur). "
-                    "Notifications sobres : jamais de tâches dans l'appel de fonds ; rappel de séjour J-1 (24 h avant, indépendant de la chaudière) avec tâches prises + tâches libres sur place ; relance bienveillante indésactivable du dernier au classement au passage dernier puis 1x/mois (uniquement si tâches libres, écart >= 1,5 pt et 0 tâche en cours)."
+                    "Tâches collectives (is_collective=true, ex. cartons) : barre N/5 (les 5 enfants par défaut ; parents facultatifs) avec validation individuelle (operation='complete_part') à points fixes par personne (zéro prime croissante pour les retardataires). "
+                    "Classement & relances : seuls les 5 enfants participent par défaut au classement et aux relances (`include_in_leaderboard=true`) ; Élisabeth (Maman) et Frédéric (Papa) sont tous les deux en participation purement facultative (`include_in_leaderboard=false` par défaut) — ils peuvent toujours prendre des tâches manuellement s'ils le souhaitent, mais n'ont aucune obligation et ne reçoivent strictement aucun e-mail de relance. "
+                    "Notifications sobres : jamais de tâches dans l'appel de fonds ; rappel de séjour J-1 (24 h avant, indépendant de la chaudière) avec tâches prises + tâches libres sur place (exclusivement pour les associés inclus, jamais pour les parents) ; relance bienveillante du dernier au classement au passage dernier puis 1x/mois (uniquement si tâches libres, écart >= 1,5 pt et 0 tâche en cours). En phase de pré-lancement (`TASK_EMAILS_LIVE_ENABLED=false`), tous les e-mails tâches/relances sont en mode prévisualisation (0 envoi réel)."
                 ),
             },
             "votes_et_ag": {

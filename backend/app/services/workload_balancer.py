@@ -214,10 +214,9 @@ MARKET_ESCALATION_STEP_DAYS: Dict[str, int] = {
     "Sans urgence": 14,
 }
 
-# Associés éligibles par défaut pour une tâche collective (les 6 non-exemptés, hors Frédéric)
+# Associés éligibles par défaut pour une tâche collective (les 5 enfants uniquement ; parents Élisabeth & Frédéric facultatifs)
 DEFAULT_COLLECTIVE_MEMBERS: Tuple[str, ...] = (
     "Henri Jamet",
-    "Élisabeth Jamet",
     "Joséphine Jamet",
     "Hortense Jamet",
     "Marguerite Jamet",
@@ -447,12 +446,35 @@ def normalize_status(st: Optional[str]) -> str:
     return clean
 
 
+def is_parent_member(member: Any) -> bool:
+    """
+    Identifie les deux parents (Frédéric Jamet & Élisabeth Jamet / Maman).
+    Leur participation aux tâches est purement facultative : ils peuvent toujours prendre
+    des tâches manuellement s'ils le souhaitent, sans aucune obligation, classement ni relance e-mail.
+    """
+    m_name = (getattr(member, "name", None) or (member.get("name") if isinstance(member, dict) else "") or str(member)).lower()
+    m_prenom = (getattr(member, "prenom", None) or (member.get("prenom") if isinstance(member, dict) else "")).lower()
+    m_email = (getattr(member, "email", None) or (member.get("email") if isinstance(member, dict) else "") or "").strip().lower()
+    if canonicalize_member_token(f"{m_prenom} {m_name}") in ("frederic", "elisabeth"):
+        return True
+    if m_email in ("frdjamet@gmail.com", "frederic_jamet@orange.fr", "elizabeth_jamet@yahoo.fr", "elisabeth.jamet@yahoo.fr"):
+        return True
+    monthly = getattr(member, "monthly_contribution", 0.0) or (member.get("monthly_contribution", 0.0) if isinstance(member, dict) else 0.0)
+    try:
+        if float(monthly) >= 500.0:
+            return True
+    except (ValueError, TypeError):
+        pass
+    return False
+
+
 def is_exempt_member(member: Any) -> bool:
     """
-    Détermine si un associé est exclu du classement actif, des suggestions de corvées et des relances.
-    1. Respecte en priorité le réglage explicite `include_in_leaderboard` par associé (False => exclu, True => inclus).
-    2. Repli canonique si le champ est absent : seul Frédéric Jamet (Papa, contribution >= 500 €) est exempté ;
-       Élisabeth Jamet (Maman) est explicitement INCLUSE parmi les 6 participants actifs au même titre que les 5 enfants.
+    Détermine si un associé est en participation facultative (hors classement, hors suggestions automatiques
+    et hors e-mails de relance) :
+    1. Respecte en priorité le réglage explicite `include_in_leaderboard` par associé (False => facultatif/exclu, True => inclus).
+    2. Repli canonique si le champ est absent : les deux parents (Frédéric & Élisabeth / Maman) sont purement
+       facultatifs par défaut ; seuls les 5 enfants participent au classement et aux relances.
     """
     explicit_flag = (
         member.get("include_in_leaderboard")
@@ -464,17 +486,7 @@ def is_exempt_member(member: Any) -> bool:
     if explicit_flag is True:
         return False
 
-    m_name = (getattr(member, "name", None) or (member.get("name") if isinstance(member, dict) else "") or str(member)).lower()
-    m_prenom = (getattr(member, "prenom", None) or (member.get("prenom") if isinstance(member, dict) else "")).lower()
-    if canonicalize_member_token(f"{m_prenom} {m_name}") == "frederic":
-        return True
-    monthly = getattr(member, "monthly_contribution", 0.0) or (member.get("monthly_contribution", 0.0) if isinstance(member, dict) else 0.0)
-    try:
-        if float(monthly) >= 500.0:
-            return True
-    except (ValueError, TypeError):
-        pass
-    return False
+    return is_parent_member(member)
 
 
 TASK_DOMAIN_LABELS: Tuple[str, ...] = (

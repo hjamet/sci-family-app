@@ -77,6 +77,77 @@ def is_test_mode() -> bool:
     return os.getenv("EMAIL_TEST_MODE", "false").strip().lower() in ("true", "1", "yes")
 
 
+# ==============================================================================
+# MODE PRÉVISUALISATION / DRY-RUN AVANT LANCEMENT DES TÂCHES (ZÉRO SPAM FAMILLE)
+# ==============================================================================
+# Tant que TASK_EMAILS_LIVE_ENABLED != 'true' (par défaut 'false' pendant les tests d'Henri),
+# 100 % des e-mails liés aux tâches, au Magasin, aux rappels séjour J-1 et au classement
+# sont interceptés AVANT Resend (0 appel réseau, 0 mail envoyé à la famille) et enregistrés
+# dans la table `email_preview_logs` pour inspection visuelle dans l'application.
+TASK_PREVIEW_ONLY_TRIGGER_PREFIXES = (
+    "task_",
+    "stay_24h_reminder",
+    "last_place_leaderboard_reminder",
+    "mention",
+)
+
+
+def is_task_emails_preview_only() -> bool:
+    """Retourne True tant que TASK_EMAILS_LIVE_ENABLED n'est pas explicitement activé ('true'/'1'/'yes')."""
+    return os.getenv("TASK_EMAILS_LIVE_ENABLED", "false").strip().lower() not in ("true", "1", "yes")
+
+
+def is_preview_only_trigger(trigger_action: Optional[str]) -> bool:
+    """Indique si cet événement e-mail relève du mode prévisualisation tâches/relances."""
+    action = str(trigger_action or "").strip().lower()
+    if not action:
+        return False
+    return any(action.startswith(pref) for pref in TASK_PREVIEW_ONLY_TRIGGER_PREFIXES)
+
+
+def persist_email_preview_log(
+    trigger_action: str,
+    subject: str,
+    recipients: Union[str, List[str]],
+    html_content: str,
+    recipients_names: Optional[List[str]] = None,
+    status: str = "preview_only",
+    trigger_source: Optional[str] = None,
+    reason: Optional[str] = None,
+) -> Optional[int]:
+    """
+    Consigne l'e-mail intercepté dans la table persistante `email_preview_logs`
+    (survit aux cold starts serverless Vercel) via une session dédiée courte.
+    """
+    try:
+        from ..database import SessionLocal, engine, ensure_email_preview_schema_once
+        from ..models import EmailPreviewLog
+        ensure_email_preview_schema_once(engine)
+        recips_list = [recipients] if isinstance(recipients, str) else [str(r) for r in (recipients or []) if str(r).strip()]
+        names_list = list(recipients_names) if recipients_names else []
+        if not names_list:
+            for r in recips_list:
+                names_list.append(r.split("@")[0].replace(".", " ").replace("_", " ").title())
+        with SessionLocal() as preview_db:
+            log_row = EmailPreviewLog(
+                trigger_action=str(trigger_action or "preview"),
+                trigger_source=str(trigger_source) if trigger_source else None,
+                subject=str(subject or "(sans objet)")[:400],
+                recipients_json=json.dumps(recips_list, ensure_ascii=False),
+                recipients_names_json=json.dumps(names_list, ensure_ascii=False),
+                html_content=str(html_content or ""),
+                status=str(status or "preview_only"),
+                reason=str(reason) if reason else None,
+            )
+            preview_db.add(log_row)
+            preview_db.commit()
+            preview_db.refresh(log_row)
+            return log_row.id
+    except Exception as exc:
+        logger.warning(f"[EMAIL PREVIEW LOG] Échec persistance aperçu e-mail ({trigger_action}): {exc}")
+        return None
+
+
 def get_circuit_breaker_response() -> dict:
     """Retour standardisé du coupe-circuit d'urgence."""
     log_msg = "[COUPE-CIRCUIT] Envoi d'email totalement désactivé (urgence). Aucun email envoyé."
@@ -257,10 +328,20 @@ def _dispatch_and_record(
     html_body: str,
     recipients_names: Optional[List[str]] = None,
     actually_send: bool = True,
-    attachments: Optional[List[Dict[str, Any]]] = None
+    attachments: Optional[List[Dict[str, Any]]] = None,
+    persist_preview: bool = True,
+    trigger_source: Optional[str] = None,
+    preview_reason: Optional[str] = None,
 ) -> dict:
-    """Envoie l'e-mail via send_email() si actif, puis consigne son statut RÉEL."""
-    should_send = actually_send and not is_email_disabled() and not is_test_mode()
+    """
+    Envoie l'e-mail via send_email() si actif, puis consigne son statut RÉEL.
+    Si le mode prévisualisation tâches/relances est actif (`is_task_emails_preview_only()`),
+    intercepte 100 % des e-mails tâches/séjour J-1/classement (0 appel Resend) et les persiste
+    dans `email_preview_logs` pour inspection dans le Centre de test e-mails d'Henri.
+    """
+    intercepted_by_preview = is_task_emails_preview_only() and is_preview_only_trigger(trigger_action)
+    should_send = actually_send and not is_email_disabled() and not is_test_mode() and not intercepted_by_preview
+
     if should_send:
         res = send_email(
             to_email=to_email,
@@ -278,6 +359,38 @@ def _dispatch_and_record(
             status=real_status,
             store_in_recent=True
         )
+    elif intercepted_by_preview:
+        preview_status = "preview_only"
+        email_entry = record_dispatched_email(
+            trigger_action=trigger_action,
+            subject=subject,
+            recipients=to_email,
+            html_content=html_body,
+            recipients_names=recipients_names,
+            status=preview_status,
+            store_in_recent=persist_preview
+        )
+        email_entry["is_simulated"] = True
+        email_entry["preview_only"] = True
+        if persist_preview:
+            log_id = persist_email_preview_log(
+                trigger_action=trigger_action,
+                subject=subject,
+                recipients=to_email,
+                html_content=html_body,
+                recipients_names=recipients_names,
+                status=preview_status,
+                trigger_source=trigger_source or "app_action",
+                reason=preview_reason or (
+                    "Intercepté en mode prévisualisation (TASK_EMAILS_LIVE_ENABLED=false) — 0 e-mail réel envoyé."
+                    if actually_send
+                    else "Prévisualisation (envoi non déclenché par préférence destinataire)."
+                ),
+            )
+            if log_id is not None:
+                email_entry["preview_log_id"] = log_id
+        logger.info(f"[EMAIL PREVIEW ONLY] 0 envoi Resend ({trigger_action}) -> '{subject}' pour {to_email}")
+        res = {"status": preview_status, "simulated": True, "preview_only": True, "id": email_entry["id"]}
     else:
         email_entry = record_dispatched_email(
             trigger_action=trigger_action,
@@ -288,7 +401,8 @@ def _dispatch_and_record(
             status="simulated",
             store_in_recent=is_test_mode()
         )
-        res = {"status": "simulated", "id": email_entry["id"]}
+        email_entry["is_simulated"] = True
+        res = {"status": "simulated", "simulated": True, "id": email_entry["id"]}
 
     if isinstance(res, dict):
         res["_email_dispatched"] = email_entry
@@ -2093,6 +2207,9 @@ def send_stay_24h_reminder_email(
     assigned_onsite_tasks: Optional[List[Dict[str, Any]]] = None,
     available_onsite_tasks: Optional[List[Dict[str, Any]]] = None,
     actually_send: bool = True,
+    persist_preview: bool = True,
+    trigger_source: Optional[str] = None,
+    preview_reason: Optional[str] = None,
 ) -> dict:
     """
     Template 11 : RAPPEL DE SÉJOUR J-1 (24 h à l'avance, totalement indépendant de la chaudière).
@@ -2191,6 +2308,9 @@ def send_stay_24h_reminder_email(
         html_body=html_body,
         recipients_names=[recipient_name] if recipient_name else None,
         actually_send=actually_send,
+        persist_preview=persist_preview,
+        trigger_source=trigger_source,
+        preview_reason=preview_reason,
     )
 
 
@@ -2202,6 +2322,9 @@ def send_last_place_reminder_email(
     free_tasks: Optional[List[Dict[str, Any]]] = None,
     is_monthly_followup: bool = False,
     actually_send: bool = True,
+    persist_preview: bool = True,
+    trigger_source: Optional[str] = None,
+    preview_reason: Optional[str] = None,
 ) -> dict:
     """
     Template 12 : RELANCE BIENVEILLANTE DU DERNIER AU CLASSEMENT (indésactivable, au passage dernier puis 1x/mois).
@@ -2275,6 +2398,9 @@ def send_last_place_reminder_email(
         html_body=html_body,
         recipients_names=[recipient_name] if recipient_name else None,
         actually_send=actually_send,
+        persist_preview=persist_preview,
+        trigger_source=trigger_source,
+        preview_reason=preview_reason,
     )
 
 

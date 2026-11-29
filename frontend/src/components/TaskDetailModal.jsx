@@ -787,7 +787,7 @@ export default function TaskDetailModal({
     const isExemptMember = (name) => {
       if (!name) return false;
       const clean = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-      return clean.includes('frederic');
+      return clean.includes('frederic') || clean.includes('elisabeth') || clean.includes('elizabeth') || clean.includes('maman');
     };
 
     const recList = Array.isArray(recommendations) ? recommendations : [];

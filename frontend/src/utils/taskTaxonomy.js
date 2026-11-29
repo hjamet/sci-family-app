@@ -183,7 +183,6 @@ export function isTaskOnsite(task) {
 
 export const DEFAULT_COLLECTIVE_MEMBERS = [
   'Henri Jamet',
-  'Élisabeth Jamet',
   'Joséphine Jamet',
   'Hortense Jamet',
   'Marguerite Jamet',
@@ -395,6 +394,20 @@ export function getCollectiveProgress(task) {
     completedMembers,
     pendingMembers,
   };
+}
+
+export function isUserCollectiveParticipant(task, currentUser) {
+  if (!task || !task.is_collective || !currentUser) return false;
+  const prog = getCollectiveProgress(task);
+  const uName = typeof currentUser === 'string'
+    ? currentUser
+    : (currentUser.prenom || currentUser.name || '');
+  const uFirst = canonicalFirstToken(uName);
+  if (!uFirst) return false;
+  return prog.participants.some((p) => {
+    const pFirst = canonicalFirstToken(p.name);
+    return pFirst === uFirst || stripAccentsLower(p.name).includes(uFirst);
+  });
 }
 
 export function hasUserDoneCollectivePart(task, currentUser) {

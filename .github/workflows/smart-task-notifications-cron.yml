@@ -1,18 +1,29 @@
 name: Smart Task Notifications Cron (24h Stay & Last-Place Reminders)
 
 on:
-  schedule:
-    # Exécution horaire pour déclencher le rappel de séjour précisément ~24 h avant l'arrivée
-    # (quel que soit l'horaire d'arrivée 15h/18h/20h) et vérifier la relance mensuelle du dernier
-    - cron: '10 * * * *'
+  # DÉSACTIVÉ PENDANT LA PHASE DE TEST / PRÉVISUALISATION D'HENRI (0 e-mail automatique).
+  # Réactiver uniquement après validation du mode prévisualisation et activation de TASK_EMAILS_LIVE_ENABLED=true :
+  # schedule:
+  #   - cron: '10 * * * *'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Simulation lecture seule sans envoi d'e-mail (true recommandé)"
+        required: false
+        default: 'true'
 
 jobs:
   smart-task-notifications:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger Smart Task Notifications Endpoint
+      - name: Trigger Smart Task Notifications Endpoint (Dry-Run Safe)
         run: |
-          curl -fsS -X POST https://hellenvilliers.henri-jamet.com/api/cron/smart-task-notifications \
-            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
-            -H "Content-Type: application/json"
+          DRY_RUN="${{ github.event.inputs.dry_run || 'true' }}"
+          if [ "$DRY_RUN" = "true" ]; then
+            curl -fsS -X GET "https://hellenvilliers.henri-jamet.com/api/cron/smart-task-notifications" \
+              -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}"
+          else
+            curl -fsS -X POST "https://hellenvilliers.henri-jamet.com/api/cron/smart-task-notifications" \
+              -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+              -H "Content-Type: application/json"
+          fi

@@ -95,10 +95,10 @@ export default function TaskEquityAssignmentSelector({
   const [directSaveSuccess, setDirectSaveSuccess] = useState(false);
   const [directSaveError, setDirectSaveError] = useState('');
 
-  // 1. Filtrage strict de Frédéric Jamet (exempté de corvées par équité financière)
+  // 1. Filtrage des deux parents (Frédéric & Élisabeth : participation purement facultative, zéro assignation imposée)
   const eligibleAssociates = useMemo(() => {
     const list = Array.isArray(associates) && associates.length > 0 ? associates : DEFAULT_ASSOCIATES;
-    return list.filter((name) => name && !/fr[eé]d[eé]ric/i.test(name));
+    return list.filter((name) => name && !/fr[eé]d[eé]ric|[eé]lisabeth|elizabeth|\bmaman\b/i.test(name));
   }, [associates]);
 
   // 2. Calcul des charges réelles de chaque associé

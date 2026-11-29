@@ -305,6 +305,12 @@ def init_db(target_engine=None, force_init: bool = False):
         import logging
         logging.getLogger("sci_api").warning(f"Notice auto-migration database.py (tasks_shop): {shop_mig_err}")
 
+    try:
+        ensure_email_preview_schema_once(eng)
+    except Exception as preview_mig_err:
+        import logging
+        logging.getLogger("sci_api").warning(f"Notice auto-migration database.py (email_preview): {preview_mig_err}")
+
 _TASKS_PRESENCE_SCHEMA_READY = False
 
 
@@ -375,7 +381,7 @@ def ensure_tasks_shop_schema_once(target_engine=None) -> bool:
     du Magasin de tâches unifié, de la co-validation, des labels, du classement par membre
     et des notifications intelligentes (rappel séjour 24 h + relance dernier au classement) :
     - tasks : published_at, locked_points, is_collective, collective_completions, labels, contributors
-    - members : include_in_leaderboard (Frédéric=False, Élisabeth & 5 enfants=True), last_rank_reminder_at, was_last_in_leaderboard
+    - members : include_in_leaderboard (5 enfants=True ; parents Élisabeth & Frédéric=False par défaut), last_rank_reminder_at, was_last_in_leaderboard
     - reservations : stay_reminder_24h_sent_at
     """
     global _TASKS_SHOP_SCHEMA_READY
@@ -424,9 +430,13 @@ def ensure_tasks_shop_schema_once(target_engine=None) -> bool:
                         conn.execute(text("ALTER TABLE members ADD COLUMN include_in_leaderboard BOOLEAN DEFAULT 1 NOT NULL;"))
                         conn.execute(text("""
                             UPDATE members
-                            SET include_in_leaderboard = 0
+                            SET include_in_leaderboard = 0, was_last_in_leaderboard = 0
                             WHERE LOWER(COALESCE(prenom, '')) LIKE 'fr%d%ric%'
                                OR LOWER(COALESCE(name, '')) LIKE '%fr%d%ric%'
+                               OR LOWER(COALESCE(prenom, '')) IN ('maman', 'elisabeth', 'élisabeth', 'elizabeth')
+                               OR LOWER(COALESCE(name, '')) LIKE '%lisabeth%'
+                               OR LOWER(COALESCE(name, '')) LIKE '%lizabeth%'
+                               OR LOWER(COALESCE(email, '')) IN ('frdjamet@gmail.com', 'elizabeth_jamet@yahoo.fr', 'elisabeth.jamet@yahoo.fr')
                                OR COALESCE(monthly_contribution, 0) >= 500;
                         """))
                     if "last_rank_reminder_at" in missing_m:
@@ -482,9 +492,13 @@ def ensure_tasks_shop_schema_once(target_engine=None) -> bool:
                         conn.execute(text("ALTER TABLE members ADD COLUMN IF NOT EXISTS include_in_leaderboard BOOLEAN DEFAULT TRUE NOT NULL;"))
                         conn.execute(text("""
                             UPDATE members
-                            SET include_in_leaderboard = FALSE
+                            SET include_in_leaderboard = FALSE, was_last_in_leaderboard = FALSE
                             WHERE LOWER(COALESCE(prenom, '')) LIKE 'fr%d%ric%'
                                OR LOWER(COALESCE(name, '')) LIKE '%fr%d%ric%'
+                               OR LOWER(COALESCE(prenom, '')) IN ('maman', 'elisabeth', 'élisabeth', 'elizabeth')
+                               OR LOWER(COALESCE(name, '')) LIKE '%lisabeth%'
+                               OR LOWER(COALESCE(name, '')) LIKE '%lizabeth%'
+                               OR LOWER(COALESCE(email, '')) IN ('frdjamet@gmail.com', 'elizabeth_jamet@yahoo.fr', 'elisabeth.jamet@yahoo.fr')
                                OR COALESCE(monthly_contribution, 0) >= 500;
                         """))
                     conn.execute(text("ALTER TABLE members ADD COLUMN IF NOT EXISTS last_rank_reminder_at TIMESTAMP;"))
@@ -576,6 +590,113 @@ def ensure_error_logs_schema_once(target_engine=None) -> bool:
                 conn.commit()
 
     _ERROR_LOGS_SCHEMA_READY = True
+    return True
+
+
+_EMAIL_PREVIEW_SCHEMA_READY = False
+
+
+def ensure_email_preview_schema_once(target_engine=None) -> bool:
+    """
+    Vérification lecture seule (zéro verrou DDL dès que la table existe) de `email_preview_logs`.
+    Lors de la toute première création de la table (migration v1.1.0), applique aussi une unique fois
+    la politique parentale facultative (Élisabeth & Frédéric : include_in_leaderboard = FALSE, zéro relance)
+    sur les bases déjà migrées auparavant, sans jamais écraser un réglage ultérieur du coordinateur.
+    """
+    global _EMAIL_PREVIEW_SCHEMA_READY
+    if _EMAIL_PREVIEW_SCHEMA_READY:
+        return True
+
+    eng = target_engine or engine
+    from sqlalchemy import text
+    with eng.connect() as conn:
+        if eng.dialect.name == "sqlite":
+            exists = conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type='table' AND name='email_preview_logs'")
+            ).fetchone()
+            if not exists:
+                conn.execute(text("""
+                    CREATE TABLE IF NOT EXISTS email_preview_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        trigger_action VARCHAR(100) NOT NULL,
+                        trigger_source VARCHAR(100),
+                        subject VARCHAR(400) NOT NULL,
+                        recipients_json TEXT NOT NULL DEFAULT '[]',
+                        recipients_names_json TEXT NOT NULL DEFAULT '[]',
+                        html_content TEXT NOT NULL DEFAULT '',
+                        status VARCHAR(40) NOT NULL DEFAULT 'preview_only',
+                        reason TEXT,
+                        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    );
+                """))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_email_preview_logs_created_at ON email_preview_logs (created_at);"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_email_preview_logs_trigger ON email_preview_logs (trigger_action);"))
+                # Migration unique v1.1.0 : les deux parents (Élisabeth & Frédéric) en participation purement facultative
+                has_members = conn.execute(
+                    text("SELECT name FROM sqlite_master WHERE type='table' AND name='members'")
+                ).fetchone()
+                if has_members:
+                    existing_m_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(members)")).fetchall()}
+                    if "include_in_leaderboard" in existing_m_cols:
+                        conn.execute(text("""
+                            UPDATE members
+                            SET include_in_leaderboard = 0, was_last_in_leaderboard = 0
+                            WHERE LOWER(COALESCE(prenom, '')) LIKE 'fr%d%ric%'
+                               OR LOWER(COALESCE(name, '')) LIKE '%fr%d%ric%'
+                               OR LOWER(COALESCE(prenom, '')) IN ('maman', 'elisabeth', 'élisabeth', 'elizabeth')
+                               OR LOWER(COALESCE(name, '')) LIKE '%lisabeth%'
+                               OR LOWER(COALESCE(name, '')) LIKE '%lizabeth%'
+                               OR LOWER(COALESCE(email, '')) IN ('frdjamet@gmail.com', 'elizabeth_jamet@yahoo.fr', 'elisabeth.jamet@yahoo.fr')
+                               OR COALESCE(monthly_contribution, 0) >= 500;
+                        """))
+                conn.commit()
+        else:
+            exists = conn.execute(text("""
+                SELECT 1
+                FROM information_schema.tables
+                WHERE table_schema = current_schema()
+                  AND table_name = 'email_preview_logs'
+            """)).fetchone()
+            if not exists:
+                conn.execute(text("SET LOCAL lock_timeout = '5s';"))
+                conn.execute(text("""
+                    CREATE TABLE IF NOT EXISTS email_preview_logs (
+                        id SERIAL PRIMARY KEY,
+                        trigger_action VARCHAR(100) NOT NULL,
+                        trigger_source VARCHAR(100),
+                        subject VARCHAR(400) NOT NULL,
+                        recipients_json TEXT NOT NULL DEFAULT '[]',
+                        recipients_names_json TEXT NOT NULL DEFAULT '[]',
+                        html_content TEXT NOT NULL DEFAULT '',
+                        status VARCHAR(40) NOT NULL DEFAULT 'preview_only',
+                        reason TEXT,
+                        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    );
+                """))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_email_preview_logs_created_at ON email_preview_logs (created_at);"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_email_preview_logs_trigger ON email_preview_logs (trigger_action);"))
+                # Migration unique v1.1.0 : les deux parents (Élisabeth & Frédéric) en participation purement facultative
+                has_col = conn.execute(text("""
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = 'members'
+                      AND column_name = 'include_in_leaderboard'
+                """)).fetchone()
+                if has_col:
+                    conn.execute(text("""
+                        UPDATE members
+                        SET include_in_leaderboard = FALSE, was_last_in_leaderboard = FALSE
+                        WHERE LOWER(COALESCE(prenom, '')) LIKE 'fr%d%ric%'
+                           OR LOWER(COALESCE(name, '')) LIKE '%fr%d%ric%'
+                           OR LOWER(COALESCE(prenom, '')) IN ('maman', 'elisabeth', 'élisabeth', 'elizabeth')
+                           OR LOWER(COALESCE(name, '')) LIKE '%lisabeth%'
+                           OR LOWER(COALESCE(name, '')) LIKE '%lizabeth%'
+                           OR LOWER(COALESCE(email, '')) IN ('frdjamet@gmail.com', 'elizabeth_jamet@yahoo.fr', 'elisabeth.jamet@yahoo.fr')
+                           OR COALESCE(monthly_contribution, 0) >= 500;
+                    """))
+                conn.commit()
+
+    _EMAIL_PREVIEW_SCHEMA_READY = True
     return True
 
 
