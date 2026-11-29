@@ -6049,6 +6049,8 @@ def close_task(task_id: str, req: TaskCloseRequest, db: Session = Depends(get_db
         if canon_contribs:
             task.contributors = json.dumps(canon_contribs, ensure_ascii=False)
             task.assigned_members = json.dumps(canon_contribs, ensure_ascii=False)
+    if task.locked_points is None and not bool(getattr(task, "is_collective", False)):
+        task.locked_points = float(compute_task_market_value(task)["effective_points"])
     task.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(task)
@@ -6095,6 +6097,8 @@ def validate_task_unified(
             task.assigned_members = json.dumps(canon_c, ensure_ascii=False)
     if isinstance(payload, dict) and payload.get("completion_notes"):
         task.completion_notes = str(payload["completion_notes"]).strip()
+    if task.locked_points is None and not bool(getattr(task, "is_collective", False)):
+        task.locked_points = float(compute_task_market_value(task)["effective_points"])
     if getattr(task, "is_recurring", False):
         task.last_completed_at = datetime.utcnow()
         task.status = "A_FAIRE"

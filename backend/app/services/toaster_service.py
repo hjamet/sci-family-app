@@ -169,6 +169,7 @@ def normalize_time_hhmm(raw_val: Any, fallback: str = "15:00") -> str:
     return fallback
 
 COMPLETED_TASK_STATUSES = {
+    "DONE",
     "TERMINE",
     "TERMINEE",
     "VALIDE",
@@ -2291,7 +2292,7 @@ def execute_toaster_action(
         target_task = None
         if task_id:
             target_task = prod_db.query(Task).filter(Task.id == int(task_id)).first()
-        if not target_task and title_val and operation in ("complete", "close", "check", "assign", "update", "claim_onsite", "terminee", "approve", "reject"):
+        if not target_task and title_val and operation in ("complete", "close", "check", "assign", "update", "claim_onsite", "claim", "join", "complete_part", "terminee", "approve", "reject"):
             target_task = prod_db.query(Task).filter(Task.title.ilike(f"%{title_val}%")).first()
 
         if operation in ("claim_onsite", "claim", "join", "complete_part"):
@@ -2349,6 +2350,11 @@ def execute_toaster_action(
                     canon_c = [format_member_display_name(member)]
                 target_task.contributors = json.dumps(canon_c, ensure_ascii=False)
                 target_task.assigned_members = json.dumps(canon_c, ensure_ascii=False)
+                first_contrib_m = resolve_member(prod_db, member_prenom=canon_c[0].split()[0], allow_default_fallback=False)
+                if first_contrib_m:
+                    target_task.assignee_id = first_contrib_m.id
+            if target_task.locked_points is None and not bool(getattr(target_task, "is_collective", False)):
+                target_task.locked_points = float(compute_task_market_value(target_task)["effective_points"])
             # Cycle de vie cohérent avec TaskDetailModal.jsx :
             # - Un associé soumet en PENDING_VALIDATION (arbitrage coordinateur)
             # - Un coordinateur qui valide une tâche déjà PENDING_VALIDATION la clôture en DONE
@@ -2365,6 +2371,12 @@ def execute_toaster_action(
             )
             target_task.updated_at = datetime.utcnow()
             prod_db.commit()
+            if new_status == "DONE":
+                try:
+                    from .task_notifications_service import evaluate_last_place_reminders
+                    evaluate_last_place_reminders(prod_db, dry_run=False, trigger_source="toaster_complete")
+                except Exception as lp_err:
+                    logger.warning(f"[TOASTER LAST PLACE REMINDER] {lp_err}")
             ps = compute_task_member_points_share(target_task)
             share_suffix = ""
             if ps["participant_count"] > 1:

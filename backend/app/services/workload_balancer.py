@@ -203,7 +203,7 @@ def get_task_charge_points(complexity: Optional[str]) -> int:
 
 
 ACTIVE_STATUSES = {"EN_COURS", "A_FAIRE", "TODO"}
-COMPLETED_STATUSES = {"TERMINEE", "TERMINE", "VALIDE", "VALIDEE", "CLOS", "CLOTUREE", "COMPLETED", "ARCHIVEE"}
+COMPLETED_STATUSES = {"DONE", "TERMINEE", "TERMINE", "VALIDE", "VALIDEE", "CLOS", "CLOTUREE", "COMPLETED", "ARCHIVEE", "ARCHIVE"}
 UNAPPROVED_STATUSES = {"PROPOSED", "PROPOSEE", "REJECTED", "REJETEE", "BROUILLON", "DRAFT"}
 
 # Cadence d'escalade temporelle du Magasin de tâches (+1 pt tous les N jours sans preneur)
@@ -396,7 +396,7 @@ def compute_task_market_value(task: Any, now: Optional[datetime] = None) -> Dict
     locked_val = None
     if raw_locked is not None:
         try:
-            lv = int(raw_locked)
+            lv = round(float(raw_locked), 2)
             if lv > 0:
                 locked_val = lv
         except (ValueError, TypeError):
@@ -415,8 +415,8 @@ def compute_task_market_value(task: Any, now: Optional[datetime] = None) -> Dict
         effective_points = base_points + bonus_points
         next_increase_in_days = (step_days - (days_waiting % step_days)) if bonus_points < max_bonus else None
     elif locked_val is not None:
-        effective_points = max(base_points, locked_val)
-        bonus_points = max(0, effective_points - base_points)
+        effective_points = round(max(float(base_points), locked_val), 2)
+        bonus_points = round(max(0.0, effective_points - float(base_points)), 2)
         days_waiting = 0
         next_increase_in_days = None
     else:
@@ -622,15 +622,42 @@ def is_member_contributor_to_task(member: Any, task: Any) -> bool:
     return is_member_assigned_to_task(member, task)
 
 
+_SEMANTIC_TOPIC_CLUSTERS: Dict[str, Tuple[str, ...]] = {
+    "topic_chauffage": ("chaudiere", "chauffage", "fioul", "fuel", "bruleur", "viessmann", "vitoladens", "bompais", "josse", "cuve", "radiateur", "vitoconnect", "ramonage", "thermostat"),
+    "topic_piscine": ("piscine", "klereo", "filtration", "chlore", "bassin", "declercq", "pompe", "chaleur", "hivernage", "bidon", "redox"),
+    "topic_bricolage": ("porte", "fenetre", "volet", "serrure", "bricolage", "menuiserie", "riffet", "chad", "reparation", "reparer", "casse", "cassee", "desaxe", "desaxee", "charpente", "poutre", "toiture", "peinture", "artisan", "devis"),
+    "topic_jardin": ("jardin", "jardinier", "jardinage", "haie", "tonte", "tondre", "elagage", "perrot", "paysage", "arbre", "pelouse", "taille", "parc", "exterieur"),
+    "topic_electricite": ("electricite", "electrique", "enedis", "linky", "tempo", "compteur", "disjoncteur", "electricien", "meance", "tableau", "wifi", "fibre", "bbox", "reseau"),
+    "topic_eau": ("sepase", "assainissement", "fosse", "septique", "vidange", "conchoise", "plomberie", "fuite", "robinet", "gouttiere"),
+    "topic_admin": ("assurance", "maif", "banque", "swan", "indy", "impot", "fonciere", "facture", "contrat", "notaire", "statut", "fiscal", "cotisation", "tresorerie", "comptable", "mairie"),
+    "topic_rangement": ("rangement", "ranger", "carton", "cartons", "emmaus", "placard", "placards", "linge", "drap", "draps", "vaisselle", "menage", "nettoyage", "cuisine", "bibliotheque", "palier"),
+}
+
+_SEMANTIC_WORD_TO_TOPICS: Dict[str, List[str]] = {}
+for _topic_key, _words in _SEMANTIC_TOPIC_CLUSTERS.items():
+    for _w in _words:
+        _SEMANTIC_WORD_TO_TOPICS.setdefault(_w, []).append(_topic_key)
+
+
 def _extract_semantic_keywords(text_val: Optional[str]) -> set:
     clean = _strip_accents_lower(text_val)
     if not clean:
         return set()
-    tokens = re.findall(r"[a-z]{4,}", clean)
+    tokens = re.findall(r"[a-z]{3,}", clean)
     result = set()
     for tok in tokens:
-        if tok in _FR_STOPWORDS:
+        if tok in ("edf", "pac", "cpl"):
+            if tok == "edf":
+                result.add("topic_electricite")
+            elif tok == "pac":
+                result.add("topic_piscine")
+            elif tok == "cpl":
+                result.add("topic_electricite")
             continue
+        if len(tok) < 4 or tok in _FR_STOPWORDS:
+            continue
+        for topic_tag in _SEMANTIC_WORD_TO_TOPICS.get(tok, ()):
+            result.add(topic_tag)
         # Léger stemming français (pluriels / suffixes courants)
         stem = tok
         for suf in ("ements", "ement", "ations", "ation", "iques", "ique", "eurs", "euse", "ages", "age", "ees", "ies", "es", "s"):
@@ -638,6 +665,8 @@ def _extract_semantic_keywords(text_val: Optional[str]) -> set:
                 stem = stem[:-len(suf)]
                 break
         result.add(stem)
+        for topic_tag in _SEMANTIC_WORD_TO_TOPICS.get(stem, ()):
+            result.add(topic_tag)
     return result
 
 

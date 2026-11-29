@@ -1,0 +1,18 @@
+name: Smart Task Notifications Cron (24h Stay & Last-Place Reminders)
+
+on:
+  schedule:
+    # Exécution horaire pour déclencher le rappel de séjour précisément ~24 h avant l'arrivée
+    # (quel que soit l'horaire d'arrivée 15h/18h/20h) et vérifier la relance mensuelle du dernier
+    - cron: '10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  smart-task-notifications:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Smart Task Notifications Endpoint
+        run: |
+          curl -fsS -X POST https://hellenvilliers.henri-jamet.com/api/cron/smart-task-notifications \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            -H "Content-Type: application/json"

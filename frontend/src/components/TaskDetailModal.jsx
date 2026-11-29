@@ -1388,32 +1388,52 @@ export default function TaskDetailModal({
 
   const openCoValidationModal = (source = 'submit') => {
     const meFull = resolveMemberDisplayName(currentUserName) || currentUserName || 'Henri Jamet';
+    const declaredContribs = Array.isArray(task?.contributors) && task.contributors.length > 0
+      ? task.contributors.map((m) => resolveMemberDisplayName(m) || m).filter(Boolean)
+      : [];
     const existing = Array.isArray(task?.assigned_members)
       ? task.assigned_members.map((m) => resolveMemberDisplayName(m) || m).filter(Boolean)
       : [];
-    const merged = Array.from(new Set([meFull, ...existing]));
+    const baseList = source === 'validate'
+      ? (declaredContribs.length > 0 ? declaredContribs : (existing.length > 0 ? existing : [meFull]))
+      : [meFull, ...existing];
+    const merged = Array.from(new Set(baseList));
     setCoValActionSource(source);
     setCoValMode(merged.length > 1 ? 'shared' : 'solo');
     setCoValContributors(merged);
-    setCoValNotes('');
+    setCoValNotes(source === 'validate' ? (task?.completion_notes || '') : '');
     setCoValOpen(true);
   };
 
   const handleConfirmCoValidation = async () => {
     if (!task?.id || coValSubmitting) return;
     const meFull = resolveMemberDisplayName(currentUserName) || currentUserName || 'Henri Jamet';
+    const soloFallback = coValActionSource === 'validate' && coValContributors.length > 0
+      ? coValContributors[0]
+      : meFull;
     const finalContributors = coValMode === 'solo'
-      ? [meFull]
-      : (coValContributors.length > 0 ? Array.from(new Set(coValContributors)) : [meFull]);
+      ? [soloFallback]
+      : (coValContributors.length > 0 ? Array.from(new Set(coValContributors)) : [soloFallback]);
     const noteClean = coValNotes.trim();
     const defaultNote = finalContributors.length > 1
       ? `Co-validée par ${finalContributors.map((n) => n.split(' ')[0]).join(', ')} (partage uniforme des points).`
-      : `Mission validée par ${meFull.split(' ')[0]}.`;
+      : `Mission validée par ${soloFallback.split(' ')[0]}.`;
 
     setCoValSubmitting(true);
     try {
       let updatedTask = null;
-      if (coValActionSource === 'claim_complete') {
+      if (coValActionSource === 'validate') {
+        updatedTask = await validateTask(task.id, {
+          contributors: finalContributors,
+          ...(noteClean ? { completion_notes: noteClean } : {}),
+        });
+        const refreshed = (updatedTask && updatedTask.id) ? updatedTask : { ...task, status: 'TERMINEE', contributors: finalContributors, assigned_members: finalContributors };
+        setTask(refreshed);
+        if (onTaskUpdated) onTaskUpdated(refreshed);
+        setCoValOpen(false);
+        onClose();
+        return;
+      } else if (coValActionSource === 'claim_complete') {
         updatedTask = await claimTask(task.id, {
           mode: 'complete',
           contributors: finalContributors,
@@ -1449,6 +1469,10 @@ export default function TaskDetailModal({
 
   // Validation / Invalidation directes depuis la modale (Annotation 8 & 6)
   const handleValidateModalTask = async () => {
+    if (!task?.is_collective && !isExpenseValidationTask) {
+      openCoValidationModal('validate');
+      return;
+    }
     try {
       let validated = null;
       if (task?.id) {
@@ -2719,7 +2743,7 @@ export default function TaskDetailModal({
                       )}
 
                       {/* Cas 2 : Tâche en cours (bleu) - Callout & Bouton 'Valider la mission' STRICTEMENT réservé à l'associé en charge (Annotation 12) */}
-                      {isOpenTask && !isPendingValidation && !isProposed && isAssignedToCurrentUser && (
+                      {isOpenTask && !isPendingValidation && !isProposed && isAssignedToCurrentUser && !task.is_collective && (
                         <button
                           type="button"
                           onClick={handleRequestValidation}
@@ -2733,6 +2757,16 @@ export default function TaskDetailModal({
                       {/* Cas 3 : Tâche à valider (vert) - Validation finale coordinateur */}
                       {isPendingValidation && isCoordinator && (
                         <>
+                          {!task.is_collective && getTaskPointsShare(task).participantCount > 0 && (
+                            <div className="w-full text-xs text-emerald-950 bg-emerald-50/80 border border-emerald-200 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                              <span>
+                                Répartition déclarée : <strong>{getTaskPointsShare(task).participants.map((p) => p.split(' ')[0]).join(', ')}</strong>
+                              </span>
+                              <span className="font-mono font-bold text-emerald-800">
+                                {formatPointsFr(getTaskPointsShare(task).perMemberShare)} pt{getTaskPointsShare(task).perMemberShare > 1 ? 's' : ''}/pers.
+                              </span>
+                            </div>
+                          )}
                           <button
                             type="button"
                             onClick={handleValidateModalTask}

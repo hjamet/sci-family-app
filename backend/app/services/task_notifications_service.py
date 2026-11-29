@@ -29,8 +29,10 @@ from .email_service import (
 from .workload_balancer import (
     ACTIVE_STATUSES,
     CANCELLED_STAY_STATUSES,
+    _member_matches_key,
     canonicalize_member_display,
     canonicalize_member_token,
+    compute_collective_progress,
     compute_task_market_value,
     compute_task_similarity_suggestions,
     is_exempt_member,
@@ -43,8 +45,11 @@ logger = logging.getLogger("sci_api.task_notifications")
 
 LAST_PLACE_MONTHLY_INTERVAL_DAYS = 30
 LAST_PLACE_MIN_GAP_POINTS = 1.5
-STAY_REMINDER_MIN_HOURS_AHEAD = 12.0
-STAY_REMINDER_MAX_HOURS_AHEAD = 30.0
+# Fenêtre [1 h, 25 h] avant l'arrivée : couplée au cron horaire GitHub Actions (smart-task-notifications-cron.yml),
+# elle déclenche le rappel précisément ~24 h avant l'arrivée quelle que soit l'heure (15h, 18h, 20h...)
+# tout en couvrant les réservations de dernière minute (strictement 1 envoi via stay_reminder_24h_sent_at).
+STAY_REMINDER_MIN_HOURS_AHEAD = 1.0
+STAY_REMINDER_MAX_HOURS_AHEAD = 25.0
 
 
 def _create_bell_notification(
@@ -148,7 +153,24 @@ def dispatch_stay_24h_reminders(
             m_prenom, m_name = canonicalize_member_display(member)
             assigned_for_member: List[Dict[str, Any]] = []
             for t in active_onsite_tasks:
-                if is_member_assigned_to_task(member, t):
+                is_coll_t = bool(getattr(t, "is_collective", False))
+                if is_coll_t:
+                    coll = compute_collective_progress(t)
+                    is_pending_for_me = any(
+                        _member_matches_key(m_name, pm) or _member_matches_key(m_prenom, pm)
+                        for pm in coll["pending_members"]
+                    )
+                    if not is_pending_for_me:
+                        continue
+                    mv = compute_task_market_value(t)
+                    assigned_for_member.append({
+                        "id": t.id,
+                        "title": f"{t.title} (votre part collective)",
+                        "subject": t.subject or "Domaine",
+                        "base_points": mv["base_points"],
+                        "effective_points": mv["base_points"],
+                    })
+                elif is_member_assigned_to_task(member, t):
                     mv = compute_task_market_value(t)
                     assigned_for_member.append({
                         "id": t.id,

@@ -443,7 +443,7 @@ def ensure_tasks_shop_schema_once(target_engine=None) -> bool:
                     conn.commit()
         else:
             rows = conn.execute(text("""
-                SELECT table_name, column_name
+                SELECT table_name, column_name, data_type
                 FROM information_schema.columns
                 WHERE table_schema = current_schema()
                   AND (
@@ -455,11 +455,15 @@ def ensure_tasks_shop_schema_once(target_engine=None) -> bool:
             existing_t_cols = {r[1] for r in rows if r[0] == "tasks"}
             existing_m_cols = {r[1] for r in rows if r[0] == "members"}
             existing_r_cols = {r[1] for r in rows if r[0] == "reservations"}
+            locked_pts_dtype = next((str(r[2]).lower() for r in rows if r[0] == "tasks" and r[1] == "locked_points"), None)
+            needs_locked_pts_float_upgrade = locked_pts_dtype in ("integer", "smallint", "bigint")
             missing_t = required_task_cols - existing_t_cols
             missing_m = required_member_cols - existing_m_cols
             missing_r = required_res_cols - existing_r_cols
-            if missing_t or missing_m or missing_r:
+            if missing_t or missing_m or missing_r or needs_locked_pts_float_upgrade:
                 conn.execute(text("SET LOCAL lock_timeout = '5s';"))
+                if needs_locked_pts_float_upgrade:
+                    conn.execute(text("ALTER TABLE tasks ALTER COLUMN locked_points TYPE DOUBLE PRECISION USING locked_points::DOUBLE PRECISION;"))
                 if missing_t:
                     conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS published_at TIMESTAMP;"))
                     conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS locked_points DOUBLE PRECISION;"))
