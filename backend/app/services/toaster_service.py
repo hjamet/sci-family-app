@@ -38,6 +38,8 @@ from .call_for_funds_service import reconcile_open_calls_for_member
 from .treasury_service import add_ledger_entry, get_member_treasury_summary
 from .workload_balancer import (
     calculate_workload_distribution,
+    compute_collective_progress,
+    compute_task_market_value,
     extract_upcoming_member_stays,
     get_task_charge_points,
     is_exempt_member,
@@ -783,12 +785,32 @@ def compute_family_leaderboard(db: Session, period: str = "all") -> Dict[str, An
 
     entries: List[Dict[str, Any]] = []
     for m in members:
+        m_prenom_norm = _norm_text(format_member_prenom(m))
+        m_name_norm = _norm_text(format_member_display_name(m))
         member_tasks = [t for t in all_tasks if is_member_assigned_to_task(m, t)]
-        completed_tasks = [t for t in member_tasks if normalize_status(t.status) in COMPLETED_TASK_STATUSES]
+        completed_tasks = [
+            t for t in member_tasks
+            if not bool(getattr(t, "is_collective", False))
+            and normalize_status(t.status) in COMPLETED_TASK_STATUSES
+        ]
+        # Parts individuelles réalisées sur les tâches collectives (créditées dès validation de sa part)
+        collective_done_tasks = []
+        for t in all_tasks:
+            if not bool(getattr(t, "is_collective", False)):
+                continue
+            coll = compute_collective_progress(t)
+            if any(
+                (m_prenom_norm and m_prenom_norm in _norm_text(cm))
+                or (m_name_norm and m_name_norm in _norm_text(cm))
+                for cm in coll["completed_members"]
+            ):
+                collective_done_tasks.append(t)
+
         active_tasks = [
             t for t in member_tasks
             if normalize_status(t.status) not in COMPLETED_TASK_STATUSES
             and normalize_status(t.status) not in UNAPPROVED_TASK_STATUSES
+            and t not in collective_done_tasks
         ]
         created_approved = [
             t for t in all_tasks
@@ -798,10 +820,13 @@ def compute_family_leaderboard(db: Session, period: str = "all") -> Dict[str, An
         ]
 
         score_usage = days_by_member_id.get(m.id, 0)
-        completed_count = len(completed_tasks)
+        completed_count = len(completed_tasks) + len(collective_done_tasks)
         created_bonus = len(created_approved)
         score_taches = completed_count + created_bonus
-        charge_pts_done = sum(int(t.charge_points or 3) for t in completed_tasks)
+        charge_pts_done = (
+            sum(compute_task_market_value(t)["effective_points"] for t in completed_tasks)
+            + sum(compute_task_market_value(t)["base_points"] for t in collective_done_tasks)
+        )
         ratio = round((score_taches + 0.5) / (score_usage + 0.5), 2)
 
         entries.append(
@@ -2982,13 +3007,9 @@ def execute_toaster_read_tool(
             t_onsite = True if getattr(t, "onsite_presence", None) is None else bool(t.onsite_presence)
             t_urgency = normalize_urgency(t.priority)
             t_difficulty = normalize_difficulty(t.complexity)
-            parsed_am = parse_str_list(t.assigned_members)
-            t_in_pool = bool(
-                t_onsite
-                and (t.status or "").upper() in ("EN_COURS", "A_FAIRE", "TODO")
-                and len(parsed_am) == 0
-                and t.assignee_id is None
-            )
+            t_market = compute_task_market_value(t)
+            t_collective = compute_collective_progress(t)
+            t_in_pool = bool(t_onsite and t_market["is_in_market"])
             out_tasks.append(
                 {
                     "id": t.id,
@@ -3003,8 +3024,14 @@ def execute_toaster_read_tool(
                     "difficulty": t_difficulty,
                     "onsite_presence": t_onsite,
                     "is_in_onsite_pool": t_in_pool,
+                    "is_in_market": t_market["is_in_market"],
+                    "base_points": t_market["base_points"],
+                    "bonus_points": t_market["bonus_points"],
+                    "effective_points": t_market["effective_points"],
+                    "is_collective": t_collective["is_collective"],
+                    "collective_progress": t_collective,
                     "status": t.status,
-                    "charge_points": t.charge_points or get_task_charge_points(t_difficulty),
+                    "charge_points": t_market["base_points"],
                     "assigned_members": t.assigned_members,
                     "created_by": sanitize_display_user_name(t.created_by),
                     "is_recurring": bool(t.is_recurring),
@@ -3612,6 +3639,8 @@ def execute_toaster_read_tool(
                     checklist_parsed = json.loads(t.checklist) if isinstance(t.checklist, str) and t.checklist.strip() else []
                 except ValueError:
                     checklist_parsed = []
+                t_market_card = compute_task_market_value(t)
+                t_coll_card = compute_collective_progress(t)
                 cards.append(
                     {
                         "id": t.id,
@@ -3626,7 +3655,15 @@ def execute_toaster_read_tool(
                         "difficulty": normalize_difficulty(t.complexity),
                         "onsite_presence": True if getattr(t, "onsite_presence", None) is None else bool(t.onsite_presence),
                         "status": t.status,
-                        "charge_points": t.charge_points or get_task_charge_points(normalize_difficulty(t.complexity)),
+                        "charge_points": t_market_card["base_points"],
+                        "base_points": t_market_card["base_points"],
+                        "bonus_points": t_market_card["bonus_points"],
+                        "effective_points": t_market_card["effective_points"],
+                        "days_waiting": t_market_card["days_waiting"],
+                        "next_increase_in_days": t_market_card["next_increase_in_days"],
+                        "is_in_market": t_market_card["is_in_market"],
+                        "is_collective": t_coll_card["is_collective"],
+                        "collective_progress": t_coll_card,
                         "budget": float(t.budget or 0.0),
                         "deadline": t.deadline,
                         "is_recurring": bool(t.is_recurring),

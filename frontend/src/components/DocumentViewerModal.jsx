@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Download,
   X,
@@ -398,14 +399,14 @@ export default function DocumentViewerModal({
     return <span className="material-symbols-outlined text-[22px] text-slate-600 dark:text-slate-300">draft</span>;
   };
 
-  return (
+  const viewerContent = (
     <div
-      className="fixed inset-0 z-[70] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 md:p-6 animate-in fade-in duration-200"
+      className="fixed inset-0 z-[100] bg-slate-950/80 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 md:p-6 overflow-hidden animate-in fade-in duration-200"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="max-w-5xl w-full h-[88vh] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-slate-200 dark:border-slate-800 animate-in zoom-in-95 duration-150">
+      <div className="max-w-full sm:max-w-5xl w-full h-[92dvh] sm:h-[88dvh] min-w-0 bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-slate-200 dark:border-slate-800 animate-in fade-in duration-150">
         
         {/* ==================== EN-TÊTE DE LA VISIONNEUSE ==================== */}
         <header className="px-4 py-3 sm:px-6 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700/60 flex items-center justify-between gap-3 shrink-0">
@@ -680,4 +681,6 @@ export default function DocumentViewerModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(viewerContent, document.body) : viewerContent;
 }

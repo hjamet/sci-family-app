@@ -1,60 +1,28 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
-  isTaskPendingValidation,
-  isTaskProposed,
-  getTaskColorCategory,
   getTaskStatusMeta,
   isTaskAssignedToUser,
 } from '../../utils/taskAssignment';
 import {
   getUrgencyMeta,
-  getDifficultyMeta,
   isTaskOnsite,
-  isTaskInOnsitePool,
+  isTaskInMarket,
+  getTaskPointsMeta,
+  getCollectiveProgress,
+  hasUserDoneCollectivePart,
 } from '../../utils/taskTaxonomy';
-
-
-function getCategoryIcon(cat) {
-  if (!cat) return 'category';
-  const c = String(cat).toLowerCase();
-  if (c.includes('entretien')) return 'handyman';
-  if (c.includes('travaux') || c.includes('bâti') || c.includes('bati')) return 'construction';
-  if (c.includes('vert') || c.includes('jardin')) return 'yard';
-  if (c.includes('admin') || c.includes('gestion')) return 'description';
-  if (c.includes('piscine') || c.includes('bassin')) return 'pool';
-  if (c.includes('chauffage') || c.includes('énergie') || c.includes('energie')) return 'thermostat';
-  return 'category';
-}
-
-function getSubjectIcon(sub) {
-  if (!sub) return 'home_work';
-  const s = String(sub).toLowerCase();
-  if (s.includes('rosing')) return 'home_work';
-  if (s.includes('presbytère') || s.includes('presbytere')) return 'cottage';
-  if (s.includes('cabane')) return 'holiday_village';
-  if (s.includes('piscine')) return 'pool';
-  if (s.includes('hangar')) return 'warehouse';
-  if (s.includes('jardin')) return 'yard';
-  if (s.includes('sci')) return 'account_balance';
-  return 'home_work';
-}
 
 export default function TaskCard({
   task,
   currentUser,
   onOpen,
-  onAccept,
-  onReject,
+  onClaim = null,
+  claiming = false,
   extraFooterContent = null,
   className = '',
 }) {
   if (!task) return null;
 
-  // Labels canoniques stricts du cycle de vie (Annotation 4 & 18) :
-  // - PROPOSED ➔ « En attente de création » (Orange ambre)
-  // - TODO / EN_COURS ➔ « En cours » (Bleu)
-  // - PENDING_VALIDATION ➔ « En attente de validation » (Vert émeraude)
-  // - DONE ➔ « Archivée » (Gris sobre)
   const statusMeta = getTaskStatusMeta(task);
   const isProposed = statusMeta.status === 'PROPOSED';
   const isValidationTask = statusMeta.status === 'PENDING_VALIDATION';
@@ -65,77 +33,42 @@ export default function TaskCard({
     currentUser?.is_coordinator === true ||
     currentUser?.is_coordinator === 'true' ||
     currentUser?.is_coordinator === 1 ||
-    (typeof currentUser === 'object' && (currentUser?.prenom?.toLowerCase() === 'henri' || currentUser?.prenom?.toLowerCase() === 'josephine' || currentUser?.prenom?.toLowerCase() === 'joséphine')) ||
+    (typeof currentUser === 'object' && ['henri', 'josephine', 'joséphine'].includes((currentUser?.prenom || '').toLowerCase())) ||
     (typeof currentUser === 'string' && (currentUser.toLowerCase().includes('henri') || currentUser.toLowerCase().includes('josephine') || currentUser.toLowerCase().includes('joséphine')))
   );
 
   const isAssigned = isTaskAssignedToUser(task, currentUser);
-
-  // Détermination du bouton d'action contextuel unique (Annotation 16)
-  let actionButtonLabel = 'Consulter la tâche';
-  let actionButtonIcon = 'visibility';
-  let actionButtonClass = 'bg-surface-container-lowest border-sky-300 text-sky-900 hover:bg-sky-50 text-xs sm:text-sm';
-
-  if (isCoordinator && isProposed) {
-    actionButtonLabel = 'Arbitrer la création';
-    actionButtonIcon = 'gavel';
-    actionButtonClass = 'bg-amber-100 hover:bg-amber-200 text-amber-900 border-amber-300 text-xs sm:text-sm font-bold';
-  } else if (isAssigned && isInProgress) {
-    actionButtonLabel = 'Marquer comme complétée';
-    actionButtonIcon = 'check_circle';
-    actionButtonClass = 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 text-xs sm:text-sm font-bold shadow-xs';
-  } else if (isCoordinator && isValidationTask) {
-    actionButtonLabel = 'Arbitrer la complétion';
-    actionButtonIcon = 'verified';
-    actionButtonClass = 'bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border-emerald-300 text-xs sm:text-sm font-bold';
-  } else if (isProposed) {
-    actionButtonClass = 'bg-amber-100/80 text-amber-900 border-amber-300 hover:bg-amber-200 text-xs sm:text-sm font-semibold';
-  } else if (isValidationTask) {
-    actionButtonClass = 'bg-emerald-100/80 text-emerald-900 border-emerald-300 hover:bg-emerald-200 text-xs sm:text-sm font-semibold';
-  }
-
-  // Deux axes orthogonaux : Urgence (rapidité d'action) vs Difficulté (charge / points)
   const urgencyMeta = getUrgencyMeta(task.urgency || task.priority);
-  const difficultyMeta = getDifficultyMeta(task.difficulty || task.complexity, task.charge_points);
   const onsite = isTaskOnsite(task);
-  const inOnsitePool = isTaskInOnsitePool(task);
+  const inMarket = isTaskInMarket(task);
+  const pointsMeta = getTaskPointsMeta(task);
+  const collective = getCollectiveProgress(task);
+  const userDoneCollective = hasUserDoneCollectivePart(task, currentUser);
 
-  const isCritical = urgencyMeta.value === 'Immédiate';
-  const isHigh = urgencyMeta.value === 'Rapide';
+  const isImmediate = urgencyMeta.value === 'Immédiate';
+  const isRapid = urgencyMeta.value === 'Rapide';
+  const subject = task.subject || task.location || task.domaine || task.property_name || 'SCI';
 
-  const subject = task.subject || task.location || task.domaine || task.property_name || '';
-
-  // Resolve assignee name & initials (Annotation 3 : Pas d'auto-attribution au créateur)
   let assigneeName = '';
   if (Array.isArray(task.assigned_members) && task.assigned_members.length > 0) {
     const first = task.assigned_members[0];
     assigneeName = typeof first === 'object' ? (first.name || first.prenom) : String(first);
+    if (task.assigned_members.length > 1) {
+      assigneeName = `${assigneeName.split(' ')[0]} +${task.assigned_members.length - 1}`;
+    }
   } else if (task.assignee) {
     assigneeName = String(task.assignee);
   } else if (task.assigned_to) {
     assigneeName = String(task.assigned_to);
   } else if (task.responsible) {
     assigneeName = String(task.responsible);
-  } else {
-    assigneeName = 'Non assignée';
   }
 
-  const isUnassigned = !assigneeName || assigneeName === 'Non assignée';
-  const displayAssigneeName = isProposed
-    ? (task.created_by ? `Proposée par ${task.created_by}` : (isUnassigned ? 'En attente de désignation' : assigneeName))
-    : assigneeName;
+  const initials = assigneeName
+    ? assigneeName.split(' ').filter(Boolean).map((n) => n[0]).join('').slice(0, 2).toUpperCase()
+    : '·';
 
-  const initials = isUnassigned
-    ? '--'
-    : (displayAssigneeName
-        .split(' ')
-        .filter(Boolean)
-        .map((n) => n[0])
-        .join('')
-        .slice(0, 2)
-        .toUpperCase() || 'SCI');
-
-  // Calcul d'avancement opérationnel strictement basé sur la checklist / subtasks
+  // Checklist progress
   const parseItems = (raw) => {
     if (Array.isArray(raw) && raw.length > 0) return raw;
     if (typeof raw === 'string' && raw.trim()) {
@@ -146,273 +79,245 @@ export default function TaskCard({
     }
     return [];
   };
-  const checklistItems = parseItems(task.checklist).length > 0
-    ? parseItems(task.checklist)
-    : parseItems(task.subtasks);
-
+  const checklistItems = parseItems(task.checklist).length > 0 ? parseItems(task.checklist) : parseItems(task.subtasks);
   const hasChecklist = checklistItems.length > 0;
-  const totalSteps = checklistItems.length;
   const completedSteps = hasChecklist
-    ? checklistItems.filter((item) =>
-        Boolean(item && (item.done || item.completed || item.status === 'done' || item.status === 'completed'))
-      ).length
+    ? checklistItems.filter((item) => Boolean(item && (item.done || item.completed || item.status === 'done' || item.status === 'completed'))).length
     : 0;
-  const progressPct = hasChecklist ? Math.round((completedSteps / totalSteps) * 100) : 0;
+  const checklistPct = hasChecklist ? Math.round((completedSteps / checklistItems.length) * 100) : 0;
 
+  // Contextual single primary CTA
+  const canDirectClaim = Boolean(onClaim && inMarket && isInProgress);
+  const canDirectCollectiveCheck = Boolean(onClaim && collective.isCollective && isInProgress && !userDoneCollective);
+
+  let actionLabel = 'Ouvrir';
+  let actionIcon = 'arrow_forward';
+  let actionClass = 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200';
+  let onActionClick = () => onOpen && onOpen(task);
+
+  if (canDirectClaim) {
+    actionLabel = 'Je prends !';
+    actionIcon = 'add_shopping_cart';
+    actionClass = 'bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-700 font-bold shadow-xs';
+    onActionClick = () => onClaim(task, 'claim');
+  } else if (canDirectCollectiveCheck) {
+    actionLabel = 'Ma part est faite';
+    actionIcon = 'check_circle';
+    actionClass = 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600 font-bold shadow-xs';
+    onActionClick = () => onClaim(task, 'complete_part');
+  } else if (isCoordinator && isProposed) {
+    actionLabel = 'Arbitrer';
+    actionIcon = 'gavel';
+    actionClass = 'bg-amber-100 hover:bg-amber-200 text-amber-950 border-amber-300 font-bold';
+  } else if (isCoordinator && isValidationTask) {
+    actionLabel = 'Clôturer';
+    actionIcon = 'verified';
+    actionClass = 'bg-emerald-100 hover:bg-emerald-200 text-emerald-950 border-emerald-300 font-bold';
+  } else if (isAssigned && isInProgress && !collective.isCollective) {
+    actionLabel = 'Terminer';
+    actionIcon = 'check_circle';
+    actionClass = 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 font-bold';
+  }
 
   return (
     <article
       onClick={() => onOpen && onOpen(task)}
-      className={`rounded-xl p-space-md lg:p-space-lg shadow-sm hover:shadow-md transition-all flex flex-col justify-between group cursor-pointer ${
+      className={`rounded-2xl p-4 sm:p-5 transition-all flex flex-col justify-between gap-3 group cursor-pointer min-w-0 ${
         isProposed
-          ? 'bg-amber-50/70 dark:bg-amber-950/30 border-2 border-amber-300 dark:border-amber-700/60 hover:border-amber-400'
+          ? 'bg-amber-50/50 dark:bg-amber-950/20 border border-amber-300/80 hover:border-amber-400'
           : isValidationTask
-          ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-2 border-emerald-300 dark:border-emerald-700/60 hover:border-emerald-400'
-          : 'bg-surface-container-lowest border-2 border-slate-200/90 dark:border-slate-800 hover:border-sky-300 dark:hover:border-sky-700'
+          ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-300/80 hover:border-emerald-400'
+          : inMarket
+          ? 'bg-white dark:bg-slate-900 border border-emerald-200/90 hover:border-emerald-400 shadow-2xs hover:shadow-md'
+          : 'bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 hover:border-slate-300 shadow-2xs hover:shadow-md'
       } ${className}`}
     >
-      <div>
-        {/* Badges row */}
-        <div className="flex flex-wrap items-center gap-space-xs mb-3">
-          {/* Badge Trichromatique Principal avec Labels Canoniques Stricts (Annotation 4 & 18) */}
-          {statusMeta.status === 'PROPOSED' ? (
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 border border-amber-300 flex items-center gap-1">
-              <span className="material-symbols-outlined text-[15px]">pending</span>
-              En attente de création
+      <div className="space-y-2.5 min-w-0">
+        {/* 3 high-signal pills max */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* 1. Dynamic Points Badge */}
+          <span
+            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+              pointsMeta.bonusPoints > 0
+                ? 'bg-amber-50 text-amber-900 border-amber-300'
+                : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+            }`}
+            title={
+              pointsMeta.bonusPoints > 0
+                ? `Base ${pointsMeta.basePoints} pts + ${pointsMeta.bonusPoints} bonus d'attente au Magasin`
+                : `Valeur : ${pointsMeta.effectivePoints} pt${pointsMeta.effectivePoints > 1 ? 's' : ''}`
+            }
+          >
+            <span className="material-symbols-outlined text-[13px]">
+              {pointsMeta.bonusPoints > 0 ? 'trending_up' : 'stars'}
             </span>
-          ) : statusMeta.status === 'PENDING_VALIDATION' ? (
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200 border border-emerald-300 flex items-center gap-1">
-              <span className="material-symbols-outlined text-[15px]">verified</span>
-              En attente de validation
+            <span>
+              +{pointsMeta.effectivePoints} pt{pointsMeta.effectivePoints > 1 ? 's' : ''}
+              {pointsMeta.bonusPoints > 0 ? ` (+${pointsMeta.bonusPoints})` : ''}
             </span>
-          ) : statusMeta.status === 'DONE' ? (
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-300 flex items-center gap-1">
-              <span className="material-symbols-outlined text-[15px]">archive</span>
+          </span>
+
+          {/* 2. Mode + Lieu */}
+          <span
+            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+              onsite
+                ? 'bg-teal-50/80 text-teal-900 border-teal-200/80'
+                : 'bg-indigo-50/80 text-indigo-800 border-indigo-200/80'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[13px]">{onsite ? 'location_on' : 'laptop_mac'}</span>
+            <span className="truncate max-w-[160px]">{onsite ? 'Sur place' : 'À distance'} · {subject}</span>
+          </span>
+
+          {/* 3. Contextual signal ONLY when notable */}
+          {isProposed ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+              À arbitrer
+            </span>
+          ) : isValidationTask ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300">
+              À clôturer
+            </span>
+          ) : isDone ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
               Archivée
             </span>
-          ) : (
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-50 text-sky-800 dark:bg-sky-950/60 dark:text-sky-200 border border-sky-200 flex items-center gap-1">
-              <span className="material-symbols-outlined text-[15px]">play_circle</span>
-              En cours
+          ) : collective.isCollective ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-200">
+              Collectif {collective.doneCount}/{collective.totalCount}
             </span>
-          )}
-
-          {/* Badge Urgence (rapidité d'action — indépendant des points) */}
-          <span
-            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-label-sm text-xs font-semibold ${urgencyMeta.badgeClass}`}
-            title={`Urgence : ${urgencyMeta.hint}`}
-          >
-            <span className="material-symbols-outlined text-[14px]">{urgencyMeta.icon}</span>
-            <span>{urgencyMeta.badgeLabel}</span>
-          </span>
-
-          {/* Badge Difficulté & Points d'équité (pénibilité — indépendant de l'urgence) */}
-          <span
-            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-label-sm text-xs font-semibold ${difficultyMeta.badgeClass}`}
-            title={`Difficulté : ${difficultyMeta.hint}`}
-          >
-            <span className="material-symbols-outlined text-[14px]">fitness_center</span>
-            <span>{difficultyMeta.badgeLabel}</span>
-          </span>
-
-          {/* Badge Présence sur place vs À distance */}
-          <span
-            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-label-sm text-xs font-semibold border ${
-              onsite
-                ? 'bg-teal-50 text-teal-900 border-teal-200 dark:bg-teal-950/50 dark:text-teal-200 dark:border-teal-800'
-                : 'bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-200 dark:border-indigo-800'
-            }`}
-            title={onsite ? 'Tâche à réaliser sur place au domaine' : 'Tâche réalisable à distance'}
-          >
-            <span className="material-symbols-outlined text-[14px]">{onsite ? 'location_on' : 'laptop_mac'}</span>
-            <span>{onsite ? 'Sur place' : 'À distance'}</span>
-          </span>
-
-          {/* Badge Vivier sur place (en attente d'une venue) */}
-          {inOnsitePool && (
-            <span
-              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-label-sm text-xs font-bold bg-emerald-100 text-emerald-900 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-200"
-              title="Disponible au vivier sur place (/sejour) en attente d'une venue ou d'un volontaire"
-            >
-              <span className="material-symbols-outlined text-[14px]">event_upcoming</span>
-              <span>En attente d'une venue</span>
+          ) : isImmediate ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-900 border border-rose-200">
+              <span className="material-symbols-outlined text-[12px]">local_fire_department</span>
+              Immédiate
             </span>
-          )}
-
-          {/* Emplacement / Sujet */}
-          {subject && (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-canvas-slate text-on-surface font-label-sm text-xs border border-slate-200/80">
-              <span className="material-symbols-outlined text-[15px] text-on-surface-variant">
-                {task.subject_icon || getSubjectIcon(subject)}
-              </span>
-              {subject}
+          ) : isRapid ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-900 border border-amber-200">
+              Rapide
             </span>
-          )}
+          ) : null}
 
-          {/* Domaine / Catégorie (uniquement si différent du sujet) */}
-          {task.category && task.category.trim().toLowerCase() !== subject.trim().toLowerCase() && (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-sage-soft text-forest-deep font-label-sm text-xs font-semibold">
-              <span className="material-symbols-outlined text-[15px] text-primary">
-                {getCategoryIcon(task.category)}
-              </span>
-              {task.category}
-            </span>
-          )}
-
-          {/* Extra Tag si existant */}
-          {task.extra_tag && (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-canvas-slate text-on-surface font-label-sm text-label-sm">
-              <span className="material-symbols-outlined text-[16px] text-on-surface-variant">
-                {task.extra_tag === 'SCI' ? 'account_balance' : task.extra_tag === 'Piscine' ? 'pool' : 'home'}
-              </span>
-              {task.extra_tag}
-            </span>
-          )}
-
-          {/* Budget alloué ou devis */}
           {Number(task.budget) > 0 && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-canvas-slate text-on-surface-variant font-label-sm text-label-sm border border-slate-200">
-              <span className="material-symbols-outlined text-[15px] text-primary">payments</span>
-              <span>Devis : ~{Number(task.budget).toLocaleString('fr-FR')} €</span>
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-50 text-slate-600 border border-slate-200">
+              ~{Number(task.budget).toLocaleString('fr-FR')} €
             </span>
           )}
         </div>
 
-        {/* Title */}
-        <div className="mb-2">
-          <h3
-            className={`font-headline-sm text-headline-sm font-bold transition-colors ${
-              isProposed
-                ? 'text-amber-950 dark:text-amber-100 group-hover:text-amber-700'
-                : isValidationTask
-                ? 'text-emerald-950 dark:text-emerald-100 group-hover:text-emerald-700'
-                : 'text-forest-deep group-hover:text-sky-700 dark:text-slate-100'
-            }`}
-          >
-            {task.title}
-          </h3>
-        </div>
+        {/* Title & 2-line preview */}
+        <h3
+          className={`text-sm sm:text-[15px] font-bold leading-snug break-words transition-colors ${
+            isDone
+              ? 'line-through text-slate-400'
+              : 'text-slate-900 dark:text-slate-100 group-hover:text-emerald-800'
+          }`}
+        >
+          {task.title}
+        </h3>
 
-        {/* Description */}
         {task.description && (
-          <p className="font-body-md text-body-md text-on-surface-variant mb-space-md text-xs sm:text-sm leading-relaxed line-clamp-3">
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2 break-words">
             {task.description}
           </p>
         )}
 
-        {/* Progress Box (Uniquement si la tâche a des sous-tâches/checklist) */}
-        {hasChecklist && (
-          <div className="p-space-xs px-3 bg-surface-container-low rounded-DEFAULT mb-space-md border border-slate-100 dark:border-slate-800">
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <div className="flex items-center gap-1.5 text-label-sm font-semibold text-forest-deep text-xs">
-                <span className="material-symbols-outlined text-[18px] text-primary">
-                  {task.step_icon || 'checklist'}
-                </span>
-                <span>{task.step_label || 'Avancement opérationnel'}</span>
-              </div>
-              <span
-                className={`font-label-sm font-bold px-2 py-0.5 rounded-full text-xs ${
-                  isProposed
-                    ? 'text-amber-900 bg-amber-100 dark:bg-amber-900/50 dark:text-amber-200'
-                    : isValidationTask
-                    ? 'text-emerald-800 bg-emerald-100 dark:bg-emerald-900/50 dark:text-emerald-200'
-                    : isCritical
-                    ? 'text-error bg-error-container/40'
-                    : isHigh
-                    ? 'text-amber-rich bg-amber-soft'
-                    : 'text-sky-800 bg-sky-100 dark:bg-sky-900/50 dark:text-sky-200'
-                }`}
-              >
-                {progressPct}%
-              </span>
+        {/* Compact progress bar (Collective OR Checklist) */}
+        {collective.isCollective ? (
+          <div className="space-y-1 pt-0.5">
+            <div className="flex items-center justify-between text-[11px] text-indigo-900 font-semibold">
+              <span>{collective.doneCount}/{collective.totalCount} parts terminées</span>
+              <span>{collective.percent}%</span>
             </div>
-
-            <div className="w-full h-2 bg-surface-container-high rounded-full overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all duration-300 progress-shimmer ${
-                  isProposed
-                    ? 'bg-gradient-to-r from-amber-500 to-orange-500'
-                    : isValidationTask
-                    ? 'bg-gradient-to-r from-emerald-500 to-teal-600'
-                    : isCritical
-                    ? 'bg-gradient-to-r from-red-500 to-rose-600'
-                    : isHigh
-                    ? 'bg-gradient-to-r from-amber-500 to-emerald-600'
-                    : 'bg-gradient-to-r from-sky-500 to-blue-600'
-                }`}
-                style={{ width: `${progressPct}%` }}
-              ></div>
+            <div className="w-full h-1.5 bg-indigo-100 rounded-full overflow-hidden">
+              <div className="h-full bg-indigo-600 rounded-full transition-all duration-300" style={{ width: `${collective.percent}%` }} />
             </div>
           </div>
-        )}
+        ) : hasChecklist ? (
+          <div className="space-y-1 pt-0.5">
+            <div className="flex items-center justify-between text-[11px] text-slate-500 font-medium">
+              <span>{completedSteps}/{checklistItems.length} étapes</span>
+              <span>{checklistPct}%</span>
+            </div>
+            <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+              <div className="h-full bg-emerald-600 rounded-full transition-all duration-300" style={{ width: `${checklistPct}%` }} />
+            </div>
+          </div>
+        ) : null}
       </div>
 
-      {/* Card Footer: Assignee & Action Buttons */}
-      <div
-        className={`pt-space-sm flex flex-wrap items-center justify-between gap-2.5 border-t ${
-          isProposed
-            ? 'border-amber-200 dark:border-amber-800/60'
-            : isValidationTask
-            ? 'border-emerald-200 dark:border-emerald-800/60'
-            : 'border-slate-100 dark:border-slate-800'
-        }`}
-      >
+      {/* Crisp Footer */}
+      <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="flex -space-x-2 overflow-hidden">
-            <div
-              className={`w-8 h-8 rounded-full ${
-                isProposed
-                  ? 'bg-amber-600 text-white'
-                  : isValidationTask
-                  ? 'bg-emerald-700 text-white'
-                  : 'bg-sky-700 text-white'
-              } font-bold text-xs flex items-center justify-center ring-2 ring-surface-container-lowest`}
-              title={displayAssigneeName}
-            >
-              {initials}
+          {inMarket ? (
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="w-7 h-7 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[15px]">storefront</span>
+              </span>
+              <div className="min-w-0">
+                <span className="text-xs font-semibold text-emerald-900 block truncate">Libre au Magasin</span>
+                {pointsMeta.nextIncreaseInDays != null && (
+                  <span className="text-[10.5px] text-slate-500 block truncate">
+                    +1 pt dans {pointsMeta.nextIncreaseInDays} j
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
-          <div className="flex flex-col">
-            <span className="font-label-sm text-label-sm text-on-surface font-semibold leading-tight">
-              {isProposed
-                ? (task.created_by ? `Proposée par : ${task.created_by}` : (isUnassigned ? 'Non assignée' : assigneeName))
-                : isValidationTask
-                ? (task.created_by ? `Réalisée par : ${assigneeName || task.created_by}` : (isUnassigned ? 'Non assignée' : assigneeName))
-                : (inOnsitePool ? 'Vivier sur place (libre)' : (isUnassigned ? 'Non assignée' : assigneeName))}
-            </span>
-            <span className="text-[12px] text-on-surface-variant leading-tight">
-              {isProposed
-                ? 'En attente de création'
-                : isValidationTask
-                ? 'En attente de validation'
-                : isDone
-                ? 'Archivée'
-                : inOnsitePool
-                ? 'En attente d’une venue / reprise volontaire'
-                : task.role_label || (isUnassigned ? 'En attente de désignation' : 'Responsable de mission')}
-            </span>
-          </div>
+          ) : collective.isCollective ? (
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="w-7 h-7 rounded-full bg-indigo-100 text-indigo-800 flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[15px]">groups</span>
+              </span>
+              <span className="text-xs font-medium text-slate-700 truncate">
+                {userDoneCollective ? 'Votre part est faite ✓' : 'Chacun fait sa part'}
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 min-w-0">
+              <div
+                className={`w-7 h-7 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${
+                  isProposed
+                    ? 'bg-amber-100 text-amber-900'
+                    : isValidationTask
+                    ? 'bg-emerald-100 text-emerald-900'
+                    : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {initials}
+              </div>
+              <div className="min-w-0">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 block truncate">
+                  {isProposed
+                    ? (task.created_by ? `Par ${task.created_by}` : 'Proposition')
+                    : (assigneeName || 'Non assignée')}
+                </span>
+                {task.deadline && (
+                  <span className="text-[10.5px] text-slate-400 block truncate">
+                    Éch. {String(task.deadline).slice(0, 10)}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Bouton unique d'ouverture de modal avec libellé dynamique (Annotation 16) */}
         <button
           type="button"
+          disabled={claiming}
           onClick={(e) => {
             e.stopPropagation();
-            if (onOpen) onOpen(task);
+            onActionClick();
           }}
-          className={`min-h-[38px] max-w-full px-3.5 py-1.5 rounded-DEFAULT transition-all flex items-center justify-center gap-1.5 cursor-pointer border-2 shadow-xs text-xs ${actionButtonClass}`}
+          className={`h-8 px-3 rounded-xl border text-xs transition-all inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50 ${actionClass}`}
         >
-          <span className="material-symbols-outlined text-[17px] shrink-0">{actionButtonIcon}</span>
-          <span className="truncate">{actionButtonLabel}</span>
+          <span className="material-symbols-outlined text-[15px]">{actionIcon}</span>
+          <span>{claiming ? '...' : actionLabel}</span>
         </button>
       </div>
 
-      {/* Actions contextuelles supplémentaires (ex. reprise / réalisation sur place dans /sejour) */}
       {extraFooterContent && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800"
+          className="pt-2.5 border-t border-slate-100 dark:border-slate-800"
         >
           {extraFooterContent}
         </div>

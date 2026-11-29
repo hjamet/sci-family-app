@@ -286,7 +286,7 @@ export default function TaskEquityAssignmentSelector({
     }
     if (nextPool) {
       if (typeof onChangeMembers === 'function') onChangeMembers([]);
-      if (typeof onChangeAutoAssign === 'function') onChangeAutoAssign(true);
+      if (typeof onChangeAutoAssign === 'function') onChangeAutoAssign(false);
     }
   };
 
@@ -345,43 +345,41 @@ export default function TaskEquityAssignmentSelector({
           : "Cochez un ou plusieurs associés en charge de cette mission. Classement par équité de points et expertise sur le domaine."}
       </p>
 
-      {/* Bandeau décision du système d'avance (présence sur place) + bouton Vivier sur place */}
-      {onsitePresence && (
+      {/* Bandeau Magasin libre-service unifié (fonctionne À DISTANCE ET SUR PLACE) */}
+      {typeof onSelectOnsitePool === 'function' && !readOnly && (
         <div className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
-          isOnsitePoolSelected || presenceDecision?.keep_in_pool
-            ? 'bg-teal-50/90 dark:bg-teal-950/40 border-teal-300 dark:border-teal-700'
-            : 'bg-sky-50/70 dark:bg-sky-950/30 border-sky-200 dark:border-sky-800'
+          isOnsitePoolSelected
+            ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700'
+            : 'bg-slate-50/80 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800'
         }`}>
-          <div className="flex items-start gap-2 text-[11px] text-slate-800 dark:text-slate-200 leading-snug">
-            <span className="material-symbols-outlined text-[18px] text-teal-700 dark:text-teal-400 shrink-0 mt-0.5">
-              {presenceDecision?.keep_in_pool ? 'event_upcoming' : 'location_on'}
+          <div className="flex items-start gap-2 text-[11px] text-slate-700 dark:text-slate-200 leading-snug">
+            <span className="material-symbols-outlined text-[18px] text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5">
+              storefront
             </span>
             <div>
               <strong className="block text-forest-deep dark:text-emerald-200">
-                {presenceDecision?.keep_in_pool
-                  ? 'Système d’avance : mise au vivier sur place recommandée'
-                  : 'Système d’avance : attribution sur place possible dès maintenant'}
+                Magasin de tâches libre-service (recommandé)
               </strong>
-              <span>{presenceDecision?.reason || "Peut être attribuée à un visiteur ou laissée au vivier sur place (/sejour)."}</span>
+              <span>
+                N'importe quel associé peut prendre la tâche {onsitePresence ? 'sur place' : 'à distance'} ; ses points grimpent automatiquement tant qu'elle reste disponible (zéro e-mail de masse).
+              </span>
             </div>
           </div>
 
-          {typeof onSelectOnsitePool === 'function' && !readOnly && (
-            <button
-              type="button"
-              onClick={handleToggleOnsitePool}
-              className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
-                isOnsitePoolSelected
-                  ? 'bg-teal-700 text-white border-teal-700 shadow-xs'
-                  : 'bg-white text-teal-900 border-teal-300 hover:bg-teal-100/70'
-              }`}
-            >
-              <span className="material-symbols-outlined text-[15px]">
-                {isOnsitePoolSelected ? 'check_circle' : 'event_upcoming'}
-              </span>
-              <span>{isOnsitePoolSelected ? 'Vivier sur place activé' : 'Laisser au vivier sur place'}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleToggleOnsitePool}
+            className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+              isOnsitePoolSelected
+                ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                : 'bg-white text-emerald-900 border-emerald-300 hover:bg-emerald-50'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[15px]">
+              {isOnsitePoolSelected ? 'check_circle' : 'storefront'}
+            </span>
+            <span>{isOnsitePoolSelected ? 'Au Magasin libre' : 'Mettre au Magasin'}</span>
+          </button>
         </div>
       )}
 

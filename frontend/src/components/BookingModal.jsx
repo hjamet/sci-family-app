@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { createReservation, updateReservation, deleteReservation, invalidateApiCache } from '../api';
 import DiscardChangesModal from './common/DiscardChangesModal';
 
@@ -880,9 +881,9 @@ function BookingModalContent({
     <div
       aria-modal="true"
       role="dialog"
-      className="fixed inset-0 top-0 left-0 right-0 bottom-0 m-0 z-50 bg-inverse-surface/45 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 top-0 left-0 right-0 bottom-0 m-0 z-[90] bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-6 overflow-hidden"
     >
-      <div className="w-full max-w-[780px] my-auto bg-surface-container-lowest rounded-lg shadow-[0_20px_48px_-12px_rgba(15,23,42,0.20)] p-space-md md:p-space-lg relative overflow-hidden flex flex-col max-h-[92vh] border border-border-subtle animate-in fade-in zoom-in-95 duration-200">
+      <div className="w-full max-w-full sm:max-w-[780px] h-[92dvh] sm:h-auto sm:max-h-[90dvh] min-w-0 bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-[0_20px_48px_-12px_rgba(15,23,42,0.20)] p-4 sm:p-space-lg relative overflow-hidden flex flex-col border border-border-subtle animate-in fade-in duration-200">
         
         {/* Header */}
         <header className="flex items-start justify-between pb-space-sm border-b border-border-subtle/80 shrink-0">
@@ -1750,9 +1751,10 @@ function BookingModalContent({
 
 export default function BookingModal(props) {
   if (!props.isOpen) return null;
-  return (
+  const content = (
     <BookingErrorBoundary onClose={props.onClose}>
       <BookingModalContent {...props} />
     </BookingErrorBoundary>
   );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 }

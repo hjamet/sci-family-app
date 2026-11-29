@@ -360,6 +360,76 @@ def ensure_tasks_presence_schema_once(target_engine=None) -> bool:
     return True
 
 
+_TASKS_SHOP_SCHEMA_READY = False
+
+
+def ensure_tasks_shop_schema_once(target_engine=None) -> bool:
+    """
+    Vérification lecture seule (zéro verrou DDL dès que les colonnes existent) des 4 colonnes
+    du Magasin de tâches unifié sur `tasks` :
+    - published_at (horodatage d'entrée au magasin pour enchères temporelles)
+    - locked_points (points verrouillés à la prise pour éviter tout farming)
+    - is_collective (tâche multi-participants où chacun coche sa part)
+    - collective_completions (JSON dict membre -> horodatage ISO)
+    """
+    global _TASKS_SHOP_SCHEMA_READY
+    if _TASKS_SHOP_SCHEMA_READY:
+        return True
+
+    eng = target_engine or engine
+    from sqlalchemy import text
+    required = {"published_at", "locked_points", "is_collective", "collective_completions"}
+    with eng.connect() as conn:
+        if eng.dialect.name == "sqlite":
+            check_table = conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'")).fetchone()
+            if not check_table:
+                return False
+            existing_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(tasks)")).fetchall()}
+            missing = required - existing_cols
+            if missing:
+                if "published_at" in missing:
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN published_at DATETIME;"))
+                if "locked_points" in missing:
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN locked_points INTEGER;"))
+                if "is_collective" in missing:
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN is_collective BOOLEAN DEFAULT 0 NOT NULL;"))
+                if "collective_completions" in missing:
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN collective_completions TEXT;"))
+                conn.execute(text("""
+                    UPDATE tasks
+                    SET published_at = created_at
+                    WHERE published_at IS NULL
+                      AND UPPER(COALESCE(status, '')) IN ('EN_COURS', 'A_FAIRE', 'TODO');
+                """))
+                conn.commit()
+        else:
+            rows = conn.execute(text("""
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'tasks'
+                  AND column_name IN ('published_at', 'locked_points', 'is_collective', 'collective_completions')
+            """)).fetchall()
+            existing_cols = {r[0] for r in rows}
+            missing = required - existing_cols
+            if missing:
+                conn.execute(text("SET LOCAL lock_timeout = '5s';"))
+                conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS published_at TIMESTAMP;"))
+                conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS locked_points INTEGER;"))
+                conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS is_collective BOOLEAN DEFAULT FALSE NOT NULL;"))
+                conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS collective_completions TEXT;"))
+                conn.execute(text("""
+                    UPDATE tasks
+                    SET published_at = created_at
+                    WHERE published_at IS NULL
+                      AND UPPER(COALESCE(status, '')) IN ('EN_COURS', 'A_FAIRE', 'TODO');
+                """))
+                conn.commit()
+
+    _TASKS_SHOP_SCHEMA_READY = True
+    return True
+
+
 _ERROR_LOGS_SCHEMA_READY = False
 
 

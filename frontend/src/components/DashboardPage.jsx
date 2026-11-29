@@ -12,8 +12,10 @@ import {
   invalidateTask,
   acceptTask,
   rejectTask,
+  claimTask,
   getCachedData,
 } from '../api';
+import { isTaskInMarket } from '../utils/taskTaxonomy';
 import TaskDetailModal from './TaskDetailModal';
 import VoteRoofModal from './VoteRoofModal';
 import BookingModal from './BookingModal';
@@ -478,9 +480,21 @@ export default function DashboardPage({
     return isTaskAssignedToUser(t, currentUser);
   });
 
-  const displayedTasks = myTasks && myTasks.length > 0
+  const marketTasks = tasks.filter((t) => isTaskInMarket(t));
+  const displayedTasks = myTasks.length > 0
     ? myTasks.slice(0, 6)
-    : [];
+    : marketTasks.slice(0, 4);
+
+  const handleDashboardQuickClaim = async (taskObj, mode = 'claim') => {
+    if (!taskObj?.id) return;
+    try {
+      await claimTask(taskObj.id, { mode });
+      await loadDashboardData({ forceRefresh: true });
+    } catch (err) {
+      console.error('Erreur prise en charge:', err);
+      alert(err.message || 'Erreur lors de la prise en charge');
+    }
+  };
 
   return (
     <div className="flex flex-col w-full space-y-space-lg sm:space-y-space-xl pb-16">
@@ -849,36 +863,42 @@ export default function DashboardPage({
                 if (onOpenBooking) onOpenBooking();
                 else navigateTo('/calendrier');
               }}
-              className="flex items-center justify-center gap-2 w-full px-5 py-3 rounded-DEFAULT bg-white border-2 border-primary text-primary hover:bg-sage-soft font-label-lg text-label-lg font-semibold transition-all shadow-sm cursor-pointer"
+              className="flex items-center justify-center gap-2 w-full px-5 py-2.5 rounded-xl bg-white border border-emerald-300 text-emerald-900 hover:bg-emerald-50 text-xs sm:text-sm font-semibold transition-all shadow-2xs cursor-pointer"
             >
-              <span className="material-symbols-outlined text-[22px]">add_circle_outline</span>
+              <span className="material-symbols-outlined text-[20px]">add_circle_outline</span>
               Réserver un nouveau séjour
             </button>
           </div>
         </div>
 
-        {/* Colonne Droite : Missions & Tâches sous votre responsabilité */}
-        <div className="flex flex-col space-y-space-md bg-surface-container-lowest rounded-2xl p-6 sm:p-space-lg shadow-sm border border-outline-variant/30">
-          <div className="space-y-space-xs border-b border-outline-variant/20 pb-space-sm">
+        {/* Colonne Droite : Missions & Magasin de tâches */}
+        <div className="flex flex-col space-y-space-md bg-surface-container-lowest rounded-2xl p-5 sm:p-6 shadow-2xs border border-slate-200/80">
+          <div className="space-y-1.5 border-b border-slate-100 pb-3.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-on-surface-variant font-medium">{currentUserName}</span>
-              </div>
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sage-soft text-primary font-label-sm text-xs font-semibold">
-                <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse"></span>
-                {loadingTasks ? (
-                  <span className="w-16 h-3 bg-primary/20 rounded animate-pulse inline-block"></span>
-                ) : (
-                  `${myTasks.length} Tâche${myTasks.length > 1 ? 's' : ''} active${myTasks.length > 1 ? 's' : ''}`
+              <span className="text-xs text-slate-500 font-medium">{currentUserName}</span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {marketTasks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/taches?tab=magasin')}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-200 text-xs font-bold hover:bg-emerald-200/70 transition-colors cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[13px]">storefront</span>
+                    <span>{marketTasks.length} au Magasin</span>
+                  </button>
                 )}
-              </span>
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sage-soft text-primary text-xs font-semibold">
+                  {loadingTasks ? (
+                    <span className="w-16 h-3 bg-primary/20 rounded animate-pulse inline-block"></span>
+                  ) : (
+                    `${myTasks.length} à moi`
+                  )}
+                </span>
+              </div>
             </div>
-            <h2 className="font-headline-md text-headline-md text-forest-deep font-bold tracking-tight">
-              Missions & Tâches sous votre responsabilité
+            <h2 className="font-headline-md text-lg sm:text-xl text-forest-deep font-bold tracking-tight">
+              {myTasks.length > 0 ? 'Vos missions & arbitrages' : 'Disponibles au Magasin'}
             </h2>
-            <p className="font-body-md text-body-md text-on-surface-variant leading-relaxed">
-              Suivi des chantiers, arbitrages opérationnels et missions d'intendance confiées aux associés.
-            </p>
           </div>
 
           {loadingTasks ? (
@@ -887,7 +907,7 @@ export default function DashboardPage({
               <CardSkeleton className="p-4" />
             </div>
           ) : displayedTasks.length > 0 ? (
-            <div className="flex flex-col space-y-3 max-h-[390px] overflow-y-auto pr-1">
+            <div className="flex flex-col space-y-3 max-h-[420px] overflow-y-auto pr-1">
               {displayedTasks.map((t, idx) => (
                 <TaskCard
                   key={t.id || idx}
@@ -898,21 +918,20 @@ export default function DashboardPage({
                     setIsTaskEditingDirect(false);
                     setIsTaskModalOpen(true);
                   }}
-                  onAccept={handleAcceptTask}
-                  onReject={handleRejectTask}
+                  onClaim={handleDashboardQuickClaim}
                 />
               ))}
             </div>
           ) : (
-            <div className="rounded-xl bg-white p-space-lg border border-outline-variant/30 flex flex-col items-center justify-center text-center py-10 space-y-2">
-              <div className="w-12 h-12 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant mb-1">
-                <span className="material-symbols-outlined text-[26px]">task_alt</span>
+            <div className="rounded-xl bg-slate-50/70 p-6 border border-slate-200/70 flex flex-col items-center justify-center text-center py-10 space-y-2">
+              <div className="w-11 h-11 rounded-full bg-white flex items-center justify-center text-slate-400 border border-slate-200">
+                <span className="material-symbols-outlined text-[24px]">task_alt</span>
               </div>
-              <h3 className="font-headline-sm text-forest-deep font-bold text-sm">
-                Aucune mission en cours
+              <h3 className="text-forest-deep font-bold text-sm">
+                Tout est à jour
               </h3>
-              <p className="font-body-md text-on-surface-variant text-xs max-w-xs leading-relaxed">
-                Toutes les tâches d'intendance et chantiers du Domaine sont à jour ou archivés.
+              <p className="text-slate-500 text-xs max-w-xs leading-relaxed">
+                Aucune tâche en attente pour le moment.
               </p>
             </div>
           )}
@@ -921,10 +940,10 @@ export default function DashboardPage({
             <button
               type="button"
               onClick={() => navigateTo('/taches')}
-              className="flex items-center justify-center gap-2 w-full px-5 py-3 rounded-DEFAULT bg-white border-2 border-primary text-primary hover:bg-sage-soft font-label-lg text-label-lg font-semibold transition-all shadow-sm cursor-pointer"
+              className="flex items-center justify-center gap-2 w-full px-5 py-2.5 rounded-xl bg-white border border-emerald-300 text-emerald-900 hover:bg-emerald-50 text-xs sm:text-sm font-semibold transition-all shadow-2xs cursor-pointer"
             >
-              <span className="material-symbols-outlined text-[22px]">checklist</span>
-              Voir toutes les tâches
+              <span className="material-symbols-outlined text-[20px]">storefront</span>
+              Ouvrir le Magasin de tâches
             </button>
           </div>
         </div>

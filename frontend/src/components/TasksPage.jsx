@@ -9,6 +9,8 @@ import {
   invalidateTask,
   acceptTask,
   rejectTask,
+  claimTask,
+  fetchTaskEquitySummary,
   deleteProject,
   getCachedData,
   invalidateApiCache,
@@ -49,7 +51,10 @@ import {
   getUrgencyRank,
   getDifficultyPoints,
   isTaskOnsite,
+  isTaskInMarket,
   isTaskInOnsitePool,
+  getTaskPointsMeta,
+  hasUserDoneCollectivePart,
 } from '../utils/taskTaxonomy';
 
 export {
@@ -71,15 +76,24 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
 
   // Search & Filter state
   const [searchTerm, setSearchTerm] = useState('');
-  const [sortBy, setSortBy] = useState('urgency');
+  const [sortBy, setSortBy] = useState('points_desc');
   const [selectedAssignee, setSelectedAssignee] = useState('all');
   const [selectedSubject, setSelectedSubject] = useState('all');
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [selectedPriority, setSelectedPriority] = useState('Toutes');
   const [selectedDifficulty, setSelectedDifficulty] = useState('Toutes');
   const [selectedPresence, setSelectedPresence] = useState('all'); // 'all' | 'onsite' | 'remote' | 'onsite_pool'
-  const [workflowFilter, setWorkflowFilter] = useState('ALL'); // 'ALL' | 'PROPOSED' | 'OPEN' | 'PENDING_VALIDATION' | 'ARCHIVED'
-  const [voteFilter, setVoteFilter] = useState('ALL'); // 'ALL' | 'PROPOSED' | 'OPEN' | 'PENDING_VALIDATION' | 'ARCHIVED'
+  const [workflowFilter, setWorkflowFilter] = useState(() => {
+    const tabParam = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : null;
+    if (tabParam === 'magasin' || tabParam === 'market') return 'MARKET';
+    if (tabParam === 'mine' || tabParam === 'mes-taches') return 'MINE';
+    return 'ALL';
+  }); // 'ALL' | 'MARKET' | 'MINE' | 'REVIEW' | 'ARCHIVED'
+  const [voteFilter, setVoteFilter] = useState('OPEN'); // 'ALL' | 'PROPOSED' | 'OPEN' | 'PENDING_VALIDATION' | 'ARCHIVED'
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+  const [votesExpanded, setVotesExpanded] = useState(false);
+  const [equityMembers, setEquityMembers] = useState([]);
+  const [claimingTaskId, setClaimingTaskId] = useState(null);
 
   // Voting Spotlight Carrousel State
   const [activeVoteIndex, setActiveVoteIndex] = useState(0);
@@ -305,9 +319,10 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
   const loadTasks = async (options = {}) => {
     try {
       if ((!tasks || tasks.length === 0) && (!projects || projects.length === 0)) setLoading(true);
-      const [taskResult, projResult] = await Promise.allSettled([
+      const [taskResult, projResult, equityResult] = await Promise.allSettled([
         fetchTasks({}, options),
         fetchProjects({}, options),
+        fetchTaskEquitySummary('all'),
       ]);
       if (taskResult.status === 'fulfilled' && Array.isArray(taskResult.value)) {
         setTasks(taskResult.value);
@@ -315,10 +330,30 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
       if (projResult.status === 'fulfilled' && Array.isArray(projResult.value)) {
         setProjects(projResult.value);
       }
+      if (equityResult.status === 'fulfilled' && Array.isArray(equityResult.value?.members)) {
+        setEquityMembers(equityResult.value.members.filter((m) => !m.is_exempt));
+      }
     } catch (err) {
       console.warn('API loadTasks notice:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleQuickClaim = async (taskObj, claimMode = 'claim') => {
+    if (!taskObj?.id || claimingTaskId) return;
+    setClaimingTaskId(taskObj.id);
+    try {
+      const updated = await claimTask(taskObj.id, { mode: claimMode });
+      if (updated && updated.id) {
+        setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      }
+      await loadTasks({ forceRefresh: true });
+    } catch (err) {
+      console.error('Erreur action rapide Magasin:', err);
+      alert(err.message || 'Erreur lors de la prise en charge de la tâche.');
+    } finally {
+      setClaimingTaskId(null);
     }
   };
 
@@ -743,16 +778,35 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
   const nbArchived = archivedTasks.length;
   const nbActive = activeTasks.length;
 
-  // Compteurs dynamiques des onglets de cycle de vie (Annotation 17)
-  const countProposed = useMemo(() => activeTasks.filter(t => isTaskProposed(t)).length, [activeTasks]);
-  const countInProgress = useMemo(() => activeTasks.filter(t => !isTaskProposed(t) && !isTaskPendingValidation(t)).length, [activeTasks]);
-  const countPendingValidation = useMemo(() => activeTasks.filter(t => isTaskPendingValidation(t)).length, [activeTasks]);
+  // Compteurs dynamiques des onglets unifiés du Magasin de tâches
+  const countMarket = useMemo(() => activeTasks.filter((t) => isTaskInMarket(t)).length, [activeTasks]);
+  const countMine = useMemo(
+    () =>
+      activeTasks.filter((t) => {
+        if (t.is_collective && !hasUserDoneCollectivePart(t, currentUser)) return true;
+        return isTaskAssignedToUser(t, userMeta) && !isTaskProposed(t) && !isTaskPendingValidation(t);
+      }).length,
+    [activeTasks, userMeta, currentUser]
+  );
+  const countProposed = useMemo(() => activeTasks.filter((t) => isTaskProposed(t)).length, [activeTasks]);
+  const countInProgress = useMemo(() => activeTasks.filter((t) => !isTaskProposed(t) && !isTaskPendingValidation(t)).length, [activeTasks]);
+  const countPendingValidation = useMemo(() => activeTasks.filter((t) => isTaskPendingValidation(t)).length, [activeTasks]);
+  const countReview = countProposed + countPendingValidation;
 
-  // Filtrage des tâches selon les 5 onglets unifiés (Annotations 1, 2, 9)
+  // Filtrage des tâches selon les onglets unifiés (Magasin / Mes tâches / Toutes / À arbitrer / Archivées)
   const filteredTasks = tasks.filter((t) => {
     const archived = isArchivedTask(t);
     if (workflowFilter === 'ARCHIVED') {
       if (!archived) return false;
+    } else if (workflowFilter === 'MARKET') {
+      if (archived || !isTaskInMarket(t)) return false;
+    } else if (workflowFilter === 'MINE') {
+      if (archived) return false;
+      const isCollectivePendingForMe = Boolean(t.is_collective && !hasUserDoneCollectivePart(t, currentUser));
+      const isMyAssigned = isTaskAssignedToUser(t, userMeta) && !isTaskProposed(t) && !isTaskPendingValidation(t);
+      if (!isCollectivePendingForMe && !isMyAssigned) return false;
+    } else if (workflowFilter === 'REVIEW') {
+      if (archived || (!isTaskProposed(t) && !isTaskPendingValidation(t))) return false;
     } else if (workflowFilter === 'PROPOSED') {
       if (archived || !isTaskProposed(t)) return false;
     } else if (workflowFilter === 'OPEN') {
@@ -760,7 +814,6 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
     } else if (workflowFilter === 'PENDING_VALIDATION') {
       if (archived || !isTaskPendingValidation(t)) return false;
     } else if (workflowFilter === 'ALL') {
-      // Annotation 3 : Exclure formellement les tâches archivées (les archivées ne s'affichent que sous l'onglet "Archivées")
       if (archived) return false;
     }
 
@@ -832,18 +885,22 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
     return true;
   });
 
-  // Tri des tâches
+  // Tri des tâches (Points Magasin dynamiques, Urgence, Échéance, Budget, Récents)
   const sortedTasks = [...filteredTasks].sort((a, b) => {
+    if (sortBy === 'points_desc') {
+      const diffPts = getTaskPointsMeta(b).effectivePoints - getTaskPointsMeta(a).effectivePoints;
+      if (diffPts !== 0) return diffPts;
+      return getUrgencyRank(b.urgency || b.priority) - getUrgencyRank(a.urgency || a.priority);
+    }
     if (sortBy === 'urgency') {
       const diff = getUrgencyRank(b.urgency || b.priority) - getUrgencyRank(a.urgency || a.priority);
       if (diff !== 0) return diff;
-      // Départage par échéance la plus proche si même urgence
       const da = a.deadline ? String(a.deadline).slice(0, 10) : '9999-12-31';
       const db = b.deadline ? String(b.deadline).slice(0, 10) : '9999-12-31';
       return da.localeCompare(db);
     }
     if (sortBy === 'difficulty_desc') {
-      return getDifficultyPoints(b.difficulty || b.complexity, b.charge_points) - getDifficultyPoints(a.difficulty || a.complexity, a.charge_points);
+      return getTaskPointsMeta(b).effectivePoints - getTaskPointsMeta(a).effectivePoints;
     }
     if (sortBy === 'budget_desc') {
       return (b.budget || 0) - (a.budget || 0);
@@ -861,6 +918,23 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
     }
     return 0;
   });
+
+  const activeAdvancedFiltersCount = [
+    selectedPriority !== 'Toutes',
+    selectedDifficulty !== 'Toutes',
+    selectedSubject !== 'all',
+    selectedAssignee !== 'all',
+  ].filter(Boolean).length;
+
+  const handleResetFilters = () => {
+    setSearchTerm('');
+    setSelectedPriority('Toutes');
+    setSelectedDifficulty('Toutes');
+    setSelectedPresence('all');
+    setSelectedSubject('all');
+    setSelectedAssignee('all');
+    setSelectedCategory('all');
+  };
 
   // Comptages dynamiques pour les pilules d'Urgence (alignés sur l'onglet actif)
   const currentViewTasks = workflowFilter === 'ARCHIVED'
@@ -933,401 +1007,280 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
     }).length;
   }, [openVotes, userMeta]);
 
+  const isVotesOpen = votesExpanded || myPendingVotesCount > 0;
+
   return (
-    <div className="flex flex-col w-full pb-16">
-      
+    <div className="flex flex-col w-full pb-16 space-y-5 min-w-0">
+
       {/* ========================================================================= */}
-      {/* 1. EN-TÊTE HARMONISÉ HERO                                                 */}
+      {/* 1. EN-TÊTE ÉPURÉ & MODERNE                                                */}
       {/* ========================================================================= */}
-      <section className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-slate-100/90 via-blue-50/60 to-slate-100/80 border border-slate-200/80 dark:bg-slate-900/30 dark:border-slate-800/40 p-6 sm:p-8 shadow-sm mb-6">
-        {/* Subtle decorative glow */}
-        <div className="absolute -right-24 -top-24 w-96 h-96 rounded-full bg-slate-200/50 dark:bg-slate-800/20 blur-3xl pointer-events-none"></div>
-        <div className="absolute -left-12 -bottom-12 w-64 h-64 rounded-full bg-blue-100/40 dark:bg-blue-900/10 blur-2xl pointer-events-none"></div>
-
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1.5 max-w-3xl">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-200/80 text-slate-800 dark:bg-slate-800/60 dark:text-slate-200 font-label-sm text-xs font-semibold uppercase tracking-wider">
-              <span className="w-2 h-2 rounded-full bg-slate-600 dark:bg-slate-400 animate-pulse"></span>
-              DOMAINE D'HELLENVILLIERS • TRAVAUX &amp; INTENDANCE
-            </span>
-            <h1 className="font-display-lg text-2xl sm:text-3xl lg:text-display-lg text-forest-deep dark:text-slate-100 tracking-tight font-bold mt-2">
-              Tâches, Chantiers &amp; Missions
-            </h1>
-            <p className="font-body-md text-sm sm:text-base text-on-surface-variant dark:text-slate-300 leading-relaxed">
-              Missions réparties entre associés, avancement des travaux et votes décisionnels.
-            </p>
-          </div>
-
-          {/* Actions : Style Signature */}
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 shrink-0 pt-2 md:pt-0">
-            <button
-              onClick={() => window.print()}
-              className="group flex items-center justify-center gap-2 px-5 py-3.5 rounded-DEFAULT bg-white dark:bg-slate-900 border-2 border-outline-variant text-on-surface hover:bg-canvas-slate hover:border-outline font-label-lg text-sm sm:text-base font-semibold transition-all duration-200 shadow-sm cursor-pointer whitespace-nowrap"
-              type="button"
-            >
-              <span className="material-symbols-outlined text-[20px] text-on-surface-variant group-hover:scale-110 transition-transform">download</span>
-              <span>Exporter PDF</span>
-            </button>
-
-            <button
-              onClick={handleOpenCreateVote}
-              className="group flex items-center justify-center gap-2 px-5 py-3.5 rounded-DEFAULT bg-white dark:bg-slate-900 border-2 border-primary-container text-primary-container hover:bg-sage-soft font-label-lg text-sm sm:text-base font-bold shadow-sm hover:shadow-md transition-all duration-200 cursor-pointer whitespace-nowrap"
-              type="button"
-            >
-              <span className="material-symbols-outlined text-[22px] group-hover:scale-110 transition-transform">how_to_vote</span>
-              <span>Proposer un vote</span>
-            </button>
-
-            <button
-              onClick={handleOpenCreateTask}
-              className="group flex items-center justify-center gap-2 px-5 py-3.5 rounded-DEFAULT bg-white dark:bg-slate-900 border-2 border-primary text-primary hover:bg-sage-soft font-label-lg text-sm sm:text-base font-bold shadow-sm hover:shadow-md transition-all duration-200 cursor-pointer whitespace-nowrap"
-              type="button"
-            >
-              <span className="material-symbols-outlined text-[22px] group-hover:scale-110 transition-transform">add_task</span>
-              <span>+ Proposer une tâche</span>
-            </button>
-          </div>
+      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-2 border-b border-slate-200/70 dark:border-slate-800">
+        <div className="space-y-1 min-w-0">
+          <h1 className="font-display-lg text-2xl sm:text-3xl text-forest-deep dark:text-slate-100 tracking-tight font-bold">
+            Magasin de tâches &amp; Votes
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+            Prenez librement une tâche (à distance ou sur place) : sa valeur en points grimpe tant qu'elle attend.
+          </p>
         </div>
-      </section>
+
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <button
+            onClick={handleOpenCreateTask}
+            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+            type="button"
+          >
+            <span className="material-symbols-outlined text-[18px]">add</span>
+            <span>Nouvelle tâche</span>
+          </button>
+
+          <button
+            onClick={handleOpenCreateVote}
+            className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            type="button"
+          >
+            <span className="material-symbols-outlined text-[18px] text-emerald-700">how_to_vote</span>
+            <span>Proposer un vote</span>
+          </button>
+
+          <button
+            onClick={() => window.print()}
+            className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-800 hover:bg-slate-50 transition-colors cursor-pointer"
+            type="button"
+            title="Imprimer / Exporter en PDF"
+            aria-label="Exporter PDF"
+          >
+            <span className="material-symbols-outlined text-[19px]">print</span>
+          </button>
+        </div>
+      </header>
 
       {/* ========================================================================= */}
-      {/* 2. KPI OVERVIEW STRIP: 3 METRIC CARDS UNIFIÉES (Annotation 1)              */}
+      {/* 2. BANDEAU COMPACT ÉQUILIBRE DES POINTS (LIVE, ZERO DUMMY DATA)           */}
       {/* ========================================================================= */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 mb-8 max-w-[1100px] mx-auto w-full">
-        
-        {/* Élément 1 : Avancement global */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-slate-200/80 dark:border-slate-800 flex flex-col justify-between relative overflow-hidden group hover:shadow-md transition-all">
-          <div className="flex items-start justify-between">
-            <div>
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
-                Avancement global
+      {equityMembers.length > 0 && (
+        <section className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+          <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-slate-400 shrink-0 pr-1">
+            <span className="material-symbols-outlined text-[15px] text-emerald-700">leaderboard</span>
+            Points :
+          </span>
+          {equityMembers.map((m) => (
+            <button
+              key={m.member_id || m.prenom}
+              type="button"
+              onClick={() => {
+                const slug = String(m.prenom || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                setSelectedAssignee((prev) => (prev === slug ? 'all' : slug));
+                setWorkflowFilter('ALL');
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border transition-colors shrink-0 cursor-pointer ${
+                selectedAssignee === String(m.prenom || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+                  ? 'bg-emerald-700 text-white border-emerald-700 font-bold'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-300'
+              }`}
+              title={`${m.name} : ${m.charge_points_completed || 0} pts réalisés · ${m.active_tasks_count || 0} en cours`}
+            >
+              <span className="font-semibold">{m.prenom}</span>
+              <span className={`font-bold ${
+                selectedAssignee === String(m.prenom || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+                  ? 'text-emerald-100'
+                  : 'text-emerald-700'
+              }`}>
+                {m.charge_points_completed || 0} pt{(m.charge_points_completed || 0) > 1 ? 's' : ''}
               </span>
-              <div className="flex items-baseline gap-1 mt-2">
-                {(loading && (!tasks || tasks.length === 0) && (!projects || projects.length === 0)) ? (
-                  <span className="w-16 h-8 bg-slate-200 dark:bg-slate-700 rounded animate-pulse inline-block"></span>
-                ) : (
-                  <>
-                    <span className="text-3xl font-extrabold text-forest-deep dark:text-slate-100 leading-none">
-                      {avgProgress}
-                    </span>
-                    <span className="text-lg font-bold text-forest-deep dark:text-slate-200">%</span>
-                  </>
-                )}
-              </div>
-            </div>
-            <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 flex items-center justify-center shrink-0 border border-emerald-100 dark:border-emerald-900/40">
-              <span className="material-symbols-outlined text-[24px]">task_alt</span>
-            </div>
-          </div>
-          <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span>{completedTasksCount} / {totalTasks} chantiers achevés</span>
-            <span className={`font-semibold ${totalOpenTasksCount > 0 ? 'text-primary' : 'text-emerald-700 dark:text-emerald-400'}`}>
-              {totalOpenTasksCount > 0 ? `${totalOpenTasksCount} en cours` : '100% à jour'}
-            </span>
-          </div>
-        </div>
-
-        {/* Élément 2 : Mes votes à exprimer */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-slate-200/80 dark:border-slate-800 flex flex-col justify-between relative overflow-hidden group hover:shadow-md transition-all">
-          <div className="flex items-start justify-between">
-            <div>
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
-                Votes à exprimer
-              </span>
-              <div className="flex items-baseline gap-2 mt-2">
-                {(loading && (!projects || projects.length === 0)) ? (
-                  <span className="w-16 h-8 bg-slate-200 dark:bg-slate-700 rounded animate-pulse inline-block"></span>
-                ) : (
-                  <span className="text-3xl font-extrabold text-forest-deep dark:text-slate-100 leading-none">
-                    {myPendingVotesCount} / {totalOpenVotesCount}
-                  </span>
-                )}
-                <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">scrutins ouverts</span>
-              </div>
-            </div>
-            <div className="w-12 h-12 rounded-xl bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 flex items-center justify-center shrink-0 border border-blue-100 dark:border-blue-900/40">
-              <span className="material-symbols-outlined text-[24px]">how_to_vote</span>
-            </div>
-          </div>
-          <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2 text-xs">
-            <span className={`w-2 h-2 rounded-full ${myPendingVotesCount > 0 ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'}`}></span>
-            <span className={myPendingVotesCount > 0 ? 'text-amber-800 dark:text-amber-300 font-semibold' : 'text-slate-500 dark:text-slate-400'}>
-              {myPendingVotesCount > 0
-                ? `${myPendingVotesCount} vote${myPendingVotesCount > 1 ? 's' : ''} en attente de votre voix`
-                : 'Tous vos votes sont exprimés'}
-            </span>
-          </div>
-        </div>
-
-        {/* Élément 3 : Mes tâches confiées */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-slate-200/80 dark:border-slate-800 flex flex-col justify-between relative overflow-hidden group hover:shadow-md transition-all">
-          <div className="flex items-start justify-between">
-            <div>
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
-                Mes tâches
-              </span>
-              <div className="flex items-baseline gap-2 mt-2">
-                {(loading && (!tasks || tasks.length === 0)) ? (
-                  <span className="w-16 h-8 bg-slate-200 dark:bg-slate-700 rounded animate-pulse inline-block"></span>
-                ) : (
-                  <span className="text-3xl font-extrabold text-forest-deep dark:text-slate-100 leading-none">
-                    {myOpenTasksCount} / {totalOpenTasksCount}
-                  </span>
-                )}
-                <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">tâches ouvertes</span>
-              </div>
-            </div>
-            <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 flex items-center justify-center shrink-0 border border-amber-100 dark:border-amber-900/40">
-              <span className="material-symbols-outlined text-[24px]">assignment_ind</span>
-            </div>
-          </div>
-          <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2 text-xs">
-            <span className={`w-2 h-2 rounded-full ${myOpenTasksCount > 0 ? 'bg-primary' : 'bg-slate-300 dark:bg-slate-600'}`}></span>
-            <span className="text-slate-600 dark:text-slate-400">
-              {myOpenTasksCount > 0
-                ? `${myOpenTasksCount} mission${myOpenTasksCount > 1 ? 's' : ''} sous votre responsabilité`
-                : 'Aucune tâche assignée'}
-            </span>
-          </div>
-        </div>
-
-      </div>
-
-      {/* ========================================================================= */}
-      {/* 3. DÉMOCRATIE FAMILIALE & SCRUTINS (Spotlight Unifié Stitch)              */}
-      {/* ========================================================================= */}
-      <section className="mb-space-lg bg-surface-container-lowest rounded-xl p-space-md lg:p-space-lg shadow-sm flex flex-col gap-space-md border border-border-subtle">
-        
-        {/* Section Header with Navigation and New Vote Trigger */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-space-md border-b border-subtle pb-space-md">
-          <div className="flex items-center gap-space-sm">
-            <div className="w-12 h-12 rounded-full bg-sage-soft flex items-center justify-center text-primary-container shrink-0">
-              <span className="material-symbols-outlined text-[26px]">how_to_vote</span>
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="font-headline-sm text-headline-sm text-forest-deep font-bold">
-                  Scrutins &amp; Délibérations
-                </h2>
-                {currentVote && (
-                  <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sage-soft text-primary">
-                    Vote {currentVote.number}
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0">
-            {/* 2 Vues principales : En cours de vote vs Historique */}
-            <div className="inline-flex items-center rounded-xl bg-surface-container p-1 border border-border-subtle">
-              <button
-                type="button"
-                onClick={() => {
-                  setVoteFilter('OPEN');
-                  setActiveVoteIndex(0);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  voteFilter !== 'ARCHIVED'
-                    ? 'bg-white text-forest-deep shadow-xs'
-                    : 'text-on-surface-variant hover:text-forest-deep'
-                }`}
-              >
-                En cours de vote ({voteCounts.OPEN + voteCounts.PROPOSED + voteCounts.PENDING_VALIDATION})
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setVoteFilter('ARCHIVED');
-                  setActiveVoteIndex(0);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  voteFilter === 'ARCHIVED'
-                    ? 'bg-white text-forest-deep shadow-xs'
-                    : 'text-on-surface-variant hover:text-forest-deep'
-                }`}
-              >
-                Historique ({voteCounts.ARCHIVED})
-              </button>
-            </div>
-
-            {/* Accès dépliable aux filtres avancés */}
-            <details className="relative group">
-              <summary className="list-none inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-surface-container-low hover:bg-surface-container text-on-surface-variant text-xs font-semibold border border-border-subtle cursor-pointer select-none">
-                <span className="material-symbols-outlined text-[16px]">tune</span>
-                <span>Filtres avancés</span>
-              </summary>
-              <div className="absolute right-0 mt-1.5 w-56 bg-white dark:bg-slate-900 rounded-xl shadow-lg border border-border-subtle p-1.5 z-20 flex flex-col gap-1">
-                {[
-                  { id: 'OPEN', label: `Scrutins ouverts (${voteCounts.OPEN})` },
-                  { id: 'PROPOSED', label: `Propositions soumises (${voteCounts.PROPOSED})` },
-                  { id: 'PENDING_VALIDATION', label: `En attente d'arbitrage (${voteCounts.PENDING_VALIDATION})` },
-                  { id: 'ARCHIVED', label: `Scrutins archivés (${voteCounts.ARCHIVED})` },
-                  { id: 'ALL', label: `Tous les scrutins (${voteCounts.ALL})` },
-                ].map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      setVoteFilter(opt.id);
-                      setActiveVoteIndex(0);
-                    }}
-                    className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                      voteFilter === opt.id
-                        ? 'bg-sage-soft text-primary font-bold'
-                        : 'text-on-surface hover:bg-canvas-slate'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </details>
-
-            <button
-              onClick={handleOpenCreateVote}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary-container/10 hover:bg-primary-container/20 text-primary-container border border-primary-container/30 font-label-md text-xs sm:text-sm font-bold transition-all cursor-pointer shadow-sm whitespace-nowrap"
-              type="button"
-              title="Proposer une nouvelle délibération ou un vote"
-            >
-              <span className="material-symbols-outlined text-[18px]">how_to_vote</span>
-              <span>Proposer un vote</span>
             </button>
+          ))}
+        </section>
+      )}
 
-            {votesList.length > 1 && (
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => setActiveVoteIndex(prev => (prev > 0 ? prev - 1 : votesList.length - 1))}
-                  className="w-9 h-9 rounded-DEFAULT border-2 border-outline-variant text-on-surface-variant flex items-center justify-center hover:bg-canvas-slate transition-colors cursor-pointer"
-                  title="Précédent"
-                  type="button"
-                >
-                  <span className="material-symbols-outlined text-[18px]">chevron_left</span>
-                </button>
-                <button
-                  onClick={() => setActiveVoteIndex(prev => (prev < votesList.length - 1 ? prev + 1 : 0))}
-                  className="w-9 h-9 rounded-DEFAULT border-2 border-outline-variant text-on-surface-variant flex items-center justify-center hover:bg-canvas-slate transition-colors cursor-pointer"
-                  title="Suivant"
-                  type="button"
-                >
-                  <span className="material-symbols-outlined text-[18px]">chevron_right</span>
-                </button>
-              </div>
+      {/* ========================================================================= */}
+      {/* 3. SCRUTINS & DÉLIBÉRATIONS (Compact & dépliable — 100% fonctionnalités)   */}
+      {/* ========================================================================= */}
+      <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs overflow-hidden">
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => setVotesExpanded((prev) => !prev)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setVotesExpanded((prev) => !prev);
+            }
+          }}
+          className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+            <span className="w-8 h-8 rounded-xl bg-sage-soft text-primary flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[19px]">how_to_vote</span>
+            </span>
+            <h2 className="text-sm sm:text-base font-bold text-forest-deep dark:text-slate-100">
+              Scrutins &amp; Délibérations
+            </h2>
+            {myPendingVotesCount > 0 ? (
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                {myPendingVotesCount} vote{myPendingVotesCount > 1 ? 's' : ''} attendu{myPendingVotesCount > 1 ? 's' : ''}
+              </span>
+            ) : (
+              <span className="text-xs text-slate-500">
+                {totalOpenVotesCount > 0 ? `${totalOpenVotesCount} en cours` : `${voteCounts.ARCHIVED} archivé${voteCounts.ARCHIVED > 1 ? 's' : ''}`}
+              </span>
             )}
           </div>
+
+          <span className="material-symbols-outlined text-slate-400 text-[20px] shrink-0">
+            {isVotesOpen ? 'expand_less' : 'expand_more'}
+          </span>
         </div>
 
-        {/* Voting Card (Dynamic, Skeleton or Empty State) */}
-        {(loading && (!projects || projects.length === 0)) ? (
-          <VoteCardSkeleton />
-        ) : currentVote ? (
-          <div
-            onClick={() => {
-              setSelectedVoteForModal(currentVote);
-              setIsRoofVoteModalOpen(true);
-            }}
-            className="bg-surface-container-low rounded-xl p-space-md border border-subtle hover:shadow-md transition-all cursor-pointer group flex flex-col gap-4"
-          >
-            <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-space-md">
-              <div className="space-y-1.5 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-label-sm text-xs font-semibold border border-slate-200 dark:border-slate-700">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                    {currentVote.status === 'EN_VOTE' ? 'Scrutin ouvert' : (currentVote.status === 'SOUMIS' ? 'En délibération' : (currentVote.badgeStatus || 'Consultation'))}
-                  </span>
-                  {/* Annotation 7 : Mention budget purgée */}
-                </div>
-                <h3 className="font-headline-sm text-headline-sm text-forest-deep pt-1 font-bold group-hover:text-primary transition-colors">
-                  {currentVote.title}
-                </h3>
-                <p className="font-body-md text-body-md text-on-surface-variant text-xs sm:text-sm">
-                  {currentVote.description}
-                </p>
-              </div>
-
-              <div className="flex flex-col items-start lg:items-end gap-1 shrink-0">
-                <span className="font-label-sm text-label-sm text-forest-deep font-semibold">
-                  {currentVote.participationText}
-                </span>
-              </div>
-            </div>
-
-            {/* Rendu dynamique du sondage WhatsApp (indicateurs visuels purs non cliquables - Annotations 5 & 9) */}
-            <WhatsAppPollView
-              project={currentVote}
-              currentUser={currentUser}
-              compact={true}
-              readOnly={true}
-              onCastVote={null}
-              showPendingVoters={true}
-              showQuorumNotice={false}
-            />
-
-            {/* Card Footer: Reporter and Action Buttons */}
-            <div className="border-t border-subtle pt-space-sm flex flex-col sm:flex-row sm:items-center justify-between gap-space-sm">
-              <div className="flex items-center gap-2">
-                <div
-                  className="w-8 h-8 rounded-full bg-primary text-on-primary font-bold text-xs flex items-center justify-center ring-2 ring-surface-container-lowest"
-                  title={currentVote.reporter.name}
+        {isVotesOpen && (
+          <div className="px-4 sm:px-5 pb-4 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVoteFilter('OPEN');
+                    setActiveVoteIndex(0);
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    voteFilter !== 'ARCHIVED'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs font-bold'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
                 >
-                  {currentVote.reporter.initials}
-                </div>
-                <div className="flex flex-col">
-                  <span className="font-label-sm text-label-sm text-on-surface font-semibold leading-tight">
-                    {currentVote.reporter.name}
-                  </span>
-                  <span className="text-[12px] text-on-surface-variant leading-tight">
-                    {currentVote.reporter.role}
-                  </span>
-                </div>
+                  Actifs ({voteCounts.OPEN + voteCounts.PROPOSED + voteCounts.PENDING_VALIDATION})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVoteFilter('ARCHIVED');
+                    setActiveVoteIndex(0);
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    voteFilter === 'ARCHIVED'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs font-bold'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  Historique ({voteCounts.ARCHIVED})
+                </button>
               </div>
 
               <div className="flex items-center gap-2">
-                {renderVoteActionButton(currentVote)}
+                {votesList.length > 1 && (
+                  <div className="flex items-center gap-1">
+                    <span className="text-xs text-slate-500 mr-1">{currentVote?.number}</span>
+                    <button
+                      onClick={() => setActiveVoteIndex((prev) => (prev > 0 ? prev - 1 : votesList.length - 1))}
+                      className="w-8 h-8 rounded-lg border border-slate-200 text-slate-600 flex items-center justify-center hover:bg-slate-50 cursor-pointer"
+                      title="Précédent"
+                      type="button"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">chevron_left</span>
+                    </button>
+                    <button
+                      onClick={() => setActiveVoteIndex((prev) => (prev < votesList.length - 1 ? prev + 1 : 0))}
+                      className="w-8 h-8 rounded-lg border border-slate-200 text-slate-600 flex items-center justify-center hover:bg-slate-50 cursor-pointer"
+                      title="Suivant"
+                      type="button"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">chevron_right</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
-          </div>
-        ) : (
-          <div className="bg-surface-container-low rounded-lg p-space-lg border border-subtle flex flex-col items-center justify-center text-center py-12">
-            <div className="w-14 h-14 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant mb-3">
-              <span className="material-symbols-outlined text-[28px]">how_to_vote</span>
-            </div>
-            <h3 className="font-headline-sm text-headline-sm text-forest-deep font-bold mb-1">
-              {voteFilter === 'ALL'
-                ? 'Aucune délibération enregistrée'
-                : voteFilter === 'PROPOSED'
-                ? 'Aucune proposition en attente'
-                : voteFilter === 'PENDING_VALIDATION'
-                ? "Aucun scrutin en attente d'arbitrage"
-                : voteFilter === 'ARCHIVED'
-                ? 'Aucun scrutin archivé'
-                : 'Aucun scrutin statutaire en cours'}
-            </h3>
-            <p className="font-body-md text-body-md text-on-surface-variant max-w-md text-sm mb-4">
-              Les projets et initiatives de travaux soumis à la délibération et au vote des associés de la SCI apparaîtront ici.
-            </p>
-            <button
-              onClick={handleOpenCreateVote}
-              className="h-[44px] px-5 rounded-DEFAULT bg-surface-container-lowest border-2 border-primary-container text-primary-container font-label-md text-label-md hover:bg-sage-soft transition-all flex items-center gap-2 font-bold cursor-pointer"
-              type="button"
-            >
-              <span className="material-symbols-outlined text-[18px]">add_circle</span>
-              <span>Soumettre un nouveau projet au vote</span>
-            </button>
+
+            {loading && (!projects || projects.length === 0) ? (
+              <VoteCardSkeleton />
+            ) : currentVote ? (
+              <div
+                onClick={() => {
+                  setSelectedVoteForModal(currentVote);
+                  setIsRoofVoteModalOpen(true);
+                }}
+                className="bg-slate-50/70 dark:bg-slate-800/40 rounded-xl p-4 border border-slate-200/80 hover:border-emerald-300 transition-all cursor-pointer group flex flex-col gap-3"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                  <div className="space-y-1 min-w-0">
+                    <h3 className="text-sm sm:text-base text-forest-deep font-bold group-hover:text-primary transition-colors">
+                      {currentVote.title}
+                    </h3>
+                    {currentVote.description && (
+                      <p className="text-xs text-slate-600 line-clamp-2">{currentVote.description}</p>
+                    )}
+                  </div>
+                  <span className="text-xs font-semibold text-slate-600 shrink-0">{currentVote.participationText}</span>
+                </div>
+
+                <WhatsAppPollView
+                  project={currentVote}
+                  currentUser={currentUser}
+                  compact={true}
+                  readOnly={true}
+                  onCastVote={null}
+                  showPendingVoters={true}
+                  showQuorumNotice={false}
+                />
+
+                <div className="pt-2 border-t border-slate-200/60 flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs text-slate-500">Par {currentVote.reporter.name}</span>
+                  {renderVoteActionButton(currentVote)}
+                </div>
+              </div>
+            ) : (
+              <div className="text-center py-6 text-xs text-slate-500">
+                Aucun scrutin dans cette vue.
+              </div>
+            )}
           </div>
         )}
       </section>
 
       {/* ========================================================================= */}
-      {/* 4. FILTRATION & SEARCH CONTROL CONSOLE (Stitch)                           */}
+      {/* 4. ONGLETS UNIFIÉS + BARRE DE RECHERCHE & FILTRES COMPACTE                */}
       {/* ========================================================================= */}
-      <section className="bg-surface-container-lowest rounded-xl p-space-md lg:p-space-lg shadow-sm mb-space-lg flex flex-col gap-space-md border border-border-subtle">
-        
-        {/* Top Row: Search Input + Sorting Selector */}
-        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-space-md">
-          {/* Search Input with icon */}
-          <div className="relative flex-1">
-            <span className="material-symbols-outlined absolute left-4 top-1/2 -translate-y-1/2 text-on-surface-variant text-[22px]">
+      <section className="space-y-3 min-w-0">
+        {/* Onglets horizontaux fluides sur mobile */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+          {[
+            { id: 'ALL', label: 'Toutes', count: nbActive, icon: 'apps', activeCls: 'bg-slate-900 text-white' },
+            { id: 'MARKET', label: 'Magasin libre', count: countMarket, icon: 'storefront', activeCls: 'bg-emerald-700 text-white' },
+            { id: 'MINE', label: 'Mes tâches', count: countMine, icon: 'person', activeCls: 'bg-sky-700 text-white' },
+            { id: 'REVIEW', label: 'À arbitrer', count: countReview, icon: 'gavel', activeCls: 'bg-amber-600 text-white' },
+            { id: 'ARCHIVED', label: 'Archivées', count: nbArchived, icon: 'inventory_2', activeCls: 'bg-slate-600 text-white' },
+          ].map((tab) => {
+            const active = workflowFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setWorkflowFilter(tab.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer shrink-0 whitespace-nowrap border ${
+                  active
+                    ? `${tab.activeCls} border-transparent shadow-xs font-bold`
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[16px]">{tab.icon}</span>
+                <span>{tab.label}</span>
+                <span
+                  className={`text-[11px] px-1.5 py-0.5 rounded-full font-bold ${
+                    active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Barre compacte : Recherche + Sur place/Distance + Tri + Bouton Filtres dépliable */}
+        <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2.5 min-w-0">
+          <div className="relative flex-1 min-w-0">
+            <span className="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-[19px]">
               search
             </span>
             <input
@@ -1335,380 +1288,211 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Rechercher par mot-clé, artisan, pièce ou lot..."
-              className="w-full h-[52px] pl-12 pr-4 bg-canvas-slate rounded-DEFAULT text-on-surface font-body-md text-body-md focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary-container transition-all"
+              placeholder="Rechercher une tâche..."
+              className="w-full h-10 pl-10 pr-3.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs sm:text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500"
             />
           </div>
 
-          {/* Sorting Controller & Quick Create Task Button */}
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-space-sm shrink-0">
-            <div className="flex items-center gap-space-xs shrink-0">
-              <span className="font-label-sm text-label-sm text-on-surface-variant whitespace-nowrap flex items-center gap-1 font-semibold">
-                <span className="material-symbols-outlined text-[18px]">sort</span>
-                Trier par :
-              </span>
-              <CustomSelect
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value)}
-                options={[
-                  { value: 'urgency', label: "Urgence (à agir au plus vite)", icon: 'schedule' },
-                  { value: 'deadline', label: "Date d'échéance la plus proche", icon: 'event' },
-                  { value: 'difficulty_desc', label: "Difficulté / Points (décroissant)", icon: 'fitness_center' },
-                  { value: 'budget_desc', label: "Budget prévisionnel (décroissant)", icon: 'euro' },
-                  { value: 'updated', label: "Dernière mise à jour", icon: 'update' },
-                ]}
-                className="h-[52px] min-w-[240px]"
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={handleOpenCreateTask}
-              className="h-[52px] px-5 rounded-DEFAULT bg-primary text-white hover:bg-forest-deep font-label-md text-label-md font-bold transition-all flex items-center justify-center gap-2 cursor-pointer shadow-sm shrink-0 whitespace-nowrap"
-              title="Proposer une nouvelle tâche"
-            >
-              <span className="material-symbols-outlined text-[20px]">add</span>
-              <span>Proposer une tâche</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Filter Multi-Level Row: Urgence Chips */}
-        <div className="flex flex-col gap-space-xs">
-          <span className="font-label-sm text-label-sm text-on-surface-variant font-semibold uppercase tracking-wider">
-            Urgence (rapidité d'action) :
-          </span>
-          <div className="flex items-center gap-2 overflow-x-auto pb-1.5 scrollbar-none" id="priorityFilters">
-            {[
-              { id: 'Toutes', label: 'Toutes', dotClass: '' },
-              ...URGENCY_OPTIONS.map((u) => ({ id: u.value, label: u.shortLabel, dotClass: u.dotClass })),
-            ].map((p) => {
-              const isActive = selectedPriority === p.id;
-              const count = countsByPriority[p.id] || 0;
-
-              return (
+          <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
+            {/* Segmented Sur place / À distance */}
+            <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 p-1 shrink-0">
+              {[
+                { val: 'all', label: 'Tout' },
+                { val: 'onsite', label: 'Sur place' },
+                { val: 'remote', label: 'Distance' },
+              ].map((opt) => (
                 <button
-                  key={p.id}
+                  key={opt.val}
                   type="button"
-                  onClick={() => setSelectedPriority(p.id)}
-                  className={`filter-pill px-4 py-2 rounded-full font-label-sm text-label-sm flex items-center gap-2 cursor-pointer transition-colors ${
-                    isActive
-                      ? 'bg-sage-soft text-primary font-bold shadow-sm'
-                      : 'bg-canvas-slate text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
+                  onClick={() => setSelectedPresence(opt.val)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    selectedPresence === opt.val
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs font-bold'
+                      : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
-                  {p.dotClass && <span className={`w-2 h-2 rounded-full ${p.dotClass}`}></span>}
-                  <span>{p.label}</span>
-                  <span
-                    className={`text-[11px] px-1.5 py-0.5 rounded-full font-bold ${
-                      isActive ? 'bg-primary/10 text-primary' : 'bg-outline/10 text-on-surface-variant'
-                    }`}
-                  >
-                    {count}
-                  </span>
+                  {opt.label}
                 </button>
-              );
-            })}
+              ))}
+            </div>
+
+            {/* Tri compact + Bouton Filtres côte à côte sur mobile */}
+            <div className="flex items-center gap-2 w-full sm:w-auto min-w-0">
+              <div className="flex-1 sm:flex-initial sm:w-44 min-w-0">
+                <CustomSelect
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value)}
+                  options={[
+                    { value: 'points_desc', label: 'Points (valeur ↓)', icon: 'stars' },
+                    { value: 'urgency', label: 'Urgence ↓', icon: 'schedule' },
+                    { value: 'deadline', label: 'Échéance ↑', icon: 'event' },
+                    { value: 'updated', label: 'Récents', icon: 'update' },
+                    { value: 'budget_desc', label: 'Budget ↓', icon: 'euro' },
+                  ]}
+                  className="h-10 text-xs"
+                />
+              </div>
+
+              {/* Bouton Filtres avancés */}
+              <button
+                type="button"
+                onClick={() => setShowAdvancedFilters((prev) => !prev)}
+                className={`h-10 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
+                  showAdvancedFilters || activeAdvancedFiltersCount > 0
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-bold'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[17px]">tune</span>
+                <span>Filtres</span>
+                {activeAdvancedFiltersCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-700 text-white text-[10px] font-bold">
+                    {activeAdvancedFiltersCount}
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
         </div>
 
-        {/* Filter Multi-Level Row: Dropdown Selectors for Associés, Difficulté, Lieu d'exécution, Bâtiments */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-space-sm pt-2">
-          {/* Associé Responsable */}
-          <div className="flex flex-col gap-1.5">
-            <label className="font-label-sm text-label-sm text-on-surface font-semibold flex items-center gap-1.5" htmlFor="assigneeFilter">
-              <span className="material-symbols-outlined text-[18px] text-primary">groups</span>
-              Responsable / Associé
-            </label>
-            <CustomSelect
-              id="assigneeFilter"
-              value={selectedAssignee}
-              onChange={(e) => setSelectedAssignee(e.target.value)}
-              options={memberFilterOptions.map((m) => ({
-                value: m.id,
-                label: m.label,
-                icon: 'person'
-              }))}
-              className="h-[46px]"
-            />
-          </div>
+        {/* Panneau Filtres avancés (masqué par défaut pour alléger l'écran, 100% filtres préservés) */}
+        {showAdvancedFilters && (
+          <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 space-y-3 animate-in fade-in duration-150">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500" htmlFor="urgencyFilter">
+                  Urgence
+                </label>
+                <CustomSelect
+                  id="urgencyFilter"
+                  value={selectedPriority}
+                  onChange={(e) => setSelectedPriority(e.target.value)}
+                  options={[
+                    { value: 'Toutes', label: `Toutes (${countsByPriority.Toutes || 0})` },
+                    ...URGENCY_OPTIONS.map((u) => ({ value: u.value, label: `${u.shortLabel} (${countsByPriority[u.value] || 0})` })),
+                  ]}
+                  className="h-10 text-xs"
+                />
+              </div>
 
-          {/* Lieu d'exécution : Sur place vs À distance */}
-          <div className="flex flex-col gap-1.5">
-            <label className="font-label-sm text-label-sm text-on-surface font-semibold flex items-center gap-1.5" htmlFor="presenceFilter">
-              <span className="material-symbols-outlined text-[18px] text-primary">location_on</span>
-              Exécution (Sur place / Distance)
-            </label>
-            <CustomSelect
-              id="presenceFilter"
-              value={selectedPresence}
-              onChange={(e) => setSelectedPresence(e.target.value)}
-              options={[
-                { value: 'all', label: 'Toutes les tâches', icon: 'apps' },
-                { value: 'onsite', label: 'Sur place au domaine', icon: 'location_on' },
-                { value: 'onsite_pool', label: "Vivier sur place (libre)", icon: 'event_upcoming' },
-                { value: 'remote', label: 'À distance', icon: 'laptop_mac' },
-              ]}
-              className="h-[46px]"
-            />
-          </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500" htmlFor="difficultyFilter">
+                  Difficulté
+                </label>
+                <CustomSelect
+                  id="difficultyFilter"
+                  value={selectedDifficulty}
+                  onChange={(e) => setSelectedDifficulty(e.target.value)}
+                  options={[
+                    { value: 'Toutes', label: 'Toutes les difficultés' },
+                    ...DIFFICULTY_OPTIONS.map((d) => ({ value: d.value, label: d.label })),
+                  ]}
+                  className="h-10 text-xs"
+                />
+              </div>
 
-          {/* Difficulté / Points d'équité (axe indépendant de l'urgence) */}
-          <div className="flex flex-col gap-1.5">
-            <label className="font-label-sm text-label-sm text-on-surface font-semibold flex items-center gap-1.5" htmlFor="difficultyFilter">
-              <span className="material-symbols-outlined text-[18px] text-primary">fitness_center</span>
-              Difficulté (points d'équité)
-            </label>
-            <CustomSelect
-              id="difficultyFilter"
-              value={selectedDifficulty}
-              onChange={(e) => setSelectedDifficulty(e.target.value)}
-              options={[
-                { value: 'Toutes', label: 'Toutes les difficultés', icon: 'fitness_center' },
-                ...DIFFICULTY_OPTIONS.map((d) => ({ value: d.value, label: d.label, icon: 'fitness_center' })),
-              ]}
-              className="h-[46px]"
-            />
-          </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500" htmlFor="subjectFilter">
+                  Lieu / Sujet
+                </label>
+                <CustomSelect
+                  id="subjectFilter"
+                  value={selectedSubject}
+                  onChange={(e) => setSelectedSubject(e.target.value)}
+                  options={[
+                    { value: 'all', label: 'Tous les sujets' },
+                    { value: 'Presbytère', label: 'Presbytère' },
+                    { value: 'Rosings', label: 'Rosings' },
+                    { value: 'Piscine', label: 'Piscine' },
+                    { value: 'Jardin & Espaces Verts', label: 'Jardin & Espaces Verts' },
+                    { value: 'Petites cabanes', label: 'Petites cabanes' },
+                    { value: 'Hangar à meuble', label: 'Hangar à meuble' },
+                    { value: 'SCI & Administratif', label: 'SCI & Administratif' },
+                  ]}
+                  className="h-10 text-xs"
+                />
+              </div>
 
-          {/* Lieu / Bâtiment */}
-          <div className="flex flex-col gap-1.5">
-            <label className="font-label-sm text-label-sm text-on-surface font-semibold flex items-center gap-1.5" htmlFor="subjectFilter">
-              <span className="material-symbols-outlined text-[18px] text-primary">label</span>
-              Sujet / Bâtiment
-            </label>
-            <CustomSelect
-              id="subjectFilter"
-              value={selectedSubject}
-              onChange={(e) => setSelectedSubject(e.target.value)}
-              options={[
-                { value: 'all', label: 'Tous les sujets', icon: 'domain' },
-                { value: 'Presbytère', label: 'Presbytère', icon: 'cottage' },
-                { value: 'Rosings', label: 'Rosings', icon: 'home' },
-                { value: 'Piscine', label: 'Piscine', icon: 'pool' },
-                { value: 'Jardin & Espaces Verts', label: 'Jardin & Espaces Verts', icon: 'yard' },
-                { value: 'Petites cabanes', label: 'Petites cabanes', icon: 'holiday_village' },
-                { value: 'Hangar à meuble', label: 'Hangar à meuble', icon: 'warehouse' },
-                { value: 'SCI & Administratif', label: 'SCI & Administratif', icon: 'account_balance' },
-              ]}
-              className="h-[46px]"
-            />
-          </div>
-        </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500" htmlFor="assigneeFilter">
+                  Associé
+                </label>
+                <CustomSelect
+                  id="assigneeFilter"
+                  value={selectedAssignee}
+                  onChange={(e) => setSelectedAssignee(e.target.value)}
+                  options={memberFilterOptions.map((m) => ({ value: m.id, label: m.label }))}
+                  className="h-10 text-xs"
+                />
+              </div>
+            </div>
 
+            {(activeAdvancedFiltersCount > 0 || searchTerm || selectedPresence !== 'all') && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+                >
+                  Réinitialiser les filtres
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* ========================================================================= */}
-      {/* 5. ONGLETS DE CYCLE DE VIE & FILTRAGE WORKFLOW (Annotation 17)            */}
+      {/* 5. GRILLE DES TÂCHES                                                      */}
       {/* ========================================================================= */}
-      {/* ========================================================================= */}
-      {/* 5. ONGLETS DE CYCLE DE VIE & FILTRAGE WORKFLOW (Annotations 1, 2, 9)       */}
-      {/* ========================================================================= */}
-      <div className="flex flex-wrap items-center gap-2 mb-4 p-1.5 bg-surface-container-low dark:bg-slate-800/60 rounded-2xl border border-slate-200/80 dark:border-slate-800">
-        
-        {/* 1. Toutes les Missions (ALL) */}
-        <button
-          type="button"
-          onClick={() => setWorkflowFilter('ALL')}
-          className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-label-md text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
-            workflowFilter === 'ALL'
-              ? 'bg-slate-700 text-white shadow-sm font-bold'
-              : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 hover:text-on-surface'
-          }`}
-        >
-          <span className="material-symbols-outlined text-[18px]">checklist</span>
-          <span className="whitespace-nowrap">Toutes</span>
-          <span
-            className={`text-xs px-2 py-0.5 rounded-full font-bold ${
-              workflowFilter === 'ALL'
-                ? 'bg-white/20 text-white'
-                : 'bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-200'
-            }`}
-          >
-            {tasks.length}
-          </span>
-        </button>
-
-        {/* 2. En cours d'arbitrage pour création (PROPOSED, ambre) */}
-        <button
-          type="button"
-          onClick={() => setWorkflowFilter('PROPOSED')}
-          className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-label-md text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
-            workflowFilter === 'PROPOSED'
-              ? 'bg-amber-500 text-white shadow-sm font-bold'
-              : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 hover:text-on-surface'
-          }`}
-        >
-          <span className="material-symbols-outlined text-[18px]">gavel</span>
-          <span className="whitespace-nowrap">En attente de création</span>
-          <span
-            className={`text-xs px-2 py-0.5 rounded-full font-bold ${
-              workflowFilter === 'PROPOSED'
-                ? 'bg-white/20 text-white'
-                : 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200'
-            }`}
-          >
-            {countProposed}
-          </span>
-        </button>
-
-        {/* 3. En cours (par défaut) (OPEN, bleu) */}
-        <button
-          type="button"
-          onClick={() => setWorkflowFilter('OPEN')}
-          className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-label-md text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
-            workflowFilter === 'OPEN'
-              ? 'bg-primary text-white shadow-sm font-bold'
-              : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 hover:text-on-surface'
-          }`}
-        >
-          <span className="material-symbols-outlined text-[18px]">play_circle</span>
-          <span className="whitespace-nowrap">En cours</span>
-          <span
-            className={`text-xs px-2 py-0.5 rounded-full font-bold ${
-              workflowFilter === 'OPEN'
-                ? 'bg-white/20 text-white'
-                : 'bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-200'
-            }`}
-          >
-            {countInProgress}
-          </span>
-        </button>
-
-        {/* 4. En cours d'arbitrage pour complétion (PENDING_VALIDATION, émeraude) */}
-        <button
-          type="button"
-          onClick={() => setWorkflowFilter('PENDING_VALIDATION')}
-          className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-label-md text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
-            workflowFilter === 'PENDING_VALIDATION'
-              ? 'bg-emerald-600 text-white shadow-sm font-bold'
-              : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 hover:text-on-surface'
-          }`}
-        >
-          <span className="material-symbols-outlined text-[18px]">verified</span>
-          <span className="whitespace-nowrap">En attente de validation</span>
-          <span
-            className={`text-xs px-2 py-0.5 rounded-full font-bold ${
-              workflowFilter === 'PENDING_VALIDATION'
-                ? 'bg-white/20 text-white'
-                : 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200'
-            }`}
-          >
-            {countPendingValidation}
-          </span>
-        </button>
-
-        {/* 5. Terminées et archivées (ARCHIVED, gris) */}
-        <button
-          type="button"
-          onClick={() => setWorkflowFilter('ARCHIVED')}
-          className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-label-md text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
-            workflowFilter === 'ARCHIVED'
-              ? 'bg-slate-600 text-white shadow-sm font-bold'
-              : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 hover:text-on-surface'
-          }`}
-        >
-          <span className="material-symbols-outlined text-[18px]">inventory_2</span>
-          <span className="whitespace-nowrap">Archivées</span>
-          <span
-            className={`text-xs px-2 py-0.5 rounded-full font-bold ${
-              workflowFilter === 'ARCHIVED'
-                ? 'bg-white/20 text-white'
-                : 'bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-200'
-            }`}
-          >
-            {nbArchived}
-          </span>
-        </button>
-
-      </div>
-
-      {/* ========================================================================= */}
-      {/* 5a. SECTION CONDITIONNELLE : MES MISSIONS (Annotation 7)                  */}
-      {/* ========================================================================= */}
-      {myAssignedTasks.length > 0 && selectedAssignee === 'all' && (
-        <section className="mb-space-lg" id="myAssignedTasksSection">
-          <div className="flex items-center justify-between gap-3 mb-space-md">
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-[24px] text-primary">assignment_ind</span>
-              <h2 className="font-headline-md text-headline-md text-forest-deep tracking-tight font-bold">
-                Mes Missions
-              </h2>
-              <span className="bg-primary/10 text-primary font-label-sm text-label-sm font-bold px-2.5 py-0.5 rounded-full">
-                {myAssignedTasks.length}
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-space-md mb-8">
-            {myAssignedTasks.map((t) => (
-              <TaskCard
-                key={`my-${t.id || t.ref}`}
-                task={t}
-                currentUser={currentUser}
-                onOpen={(taskToOpen) => handleOpenInspectTask(taskToOpen)}
-                onAccept={handleAcceptTask}
-                onReject={handleRejectTask}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* ========================================================================= */}
-      {/* 5b. SECTION TITLE & COUNTER SUMMARY (Stitch)                              */}
-      {/* ========================================================================= */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-space-md">
-        <div className="flex items-center gap-2">
-          {/* Titre dynamique synchronisé avec l'onglet actif */}
-          <h2 className="font-headline-md text-headline-md text-forest-deep tracking-tight font-bold">
-            {workflowFilter === 'ALL'
-              ? 'Toutes les Missions'
-              : workflowFilter === 'PROPOSED'
-              ? "En cours d'arbitrage pour création"
-              : workflowFilter === 'PENDING_VALIDATION'
-              ? "En cours d'arbitrage pour complétion"
-              : workflowFilter === 'ARCHIVED'
-              ? 'Missions Terminées & Archivées'
-              : 'Missions En Cours'}
-          </h2>
-          <span className="bg-sage-soft text-forest-deep font-label-sm text-label-sm font-bold px-2.5 py-0.5 rounded-full">
-            {sortedTasks.length} affichés
-          </span>
-        </div>
-      </div>
-
-      {/* ========================================================================= */}
-      {/* 6. GRID OF TASK CARDS (Stitch)                                           */}
-      {/* ========================================================================= */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-space-md" id="tasksContainer">
-        {(loading && (!tasks || tasks.length === 0)) ? (
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-4" id="tasksContainer">
+        {loading && (!tasks || tasks.length === 0) ? (
           <TasksContainerSkeleton count={4} />
         ) : sortedTasks.length === 0 ? (
-          <div className="col-span-full bg-surface-container-low border border-subtle rounded-2xl p-8 flex flex-col items-center justify-center text-center py-12">
-            <div className="w-14 h-14 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant mb-3">
-              <span className="material-symbols-outlined text-[28px]">{workflowFilter === 'ARCHIVED' ? 'inventory_2' : 'checklist'}</span>
+          <div className="col-span-full bg-white dark:bg-slate-900 border border-slate-200/80 rounded-2xl p-8 flex flex-col items-center justify-center text-center py-12 space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center text-slate-500">
+              <span className="material-symbols-outlined text-[24px]">
+                {workflowFilter === 'MARKET' ? 'storefront' : workflowFilter === 'ARCHIVED' ? 'inventory_2' : 'task_alt'}
+              </span>
             </div>
-            <h3 className="font-headline-sm text-headline-sm text-forest-deep font-bold mb-4">
-              {workflowFilter === 'ARCHIVED'
-                ? 'Aucune tâche archivée'
-                : workflowFilter === 'PROPOSED'
-                ? "Aucune tâche en cours d'arbitrage pour création"
-                : workflowFilter === 'PENDING_VALIDATION'
-                ? "Aucune tâche en cours d'arbitrage pour complétion"
-                : workflowFilter === 'ALL'
-                ? 'Aucune mission trouvée'
-                : 'Aucune tâche en cours'}
-            </h3>
+            <div className="space-y-1">
+              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
+                {workflowFilter === 'MARKET'
+                  ? 'Le Magasin libre est vide pour le moment'
+                  : workflowFilter === 'MINE'
+                  ? 'Aucune tâche active à votre nom'
+                  : workflowFilter === 'REVIEW'
+                  ? 'Aucune tâche en attente d’arbitrage'
+                  : workflowFilter === 'ARCHIVED'
+                  ? 'Aucune tâche archivée'
+                  : 'Aucune tâche ne correspond à ces filtres'}
+              </h3>
+              <p className="text-xs text-slate-500 max-w-sm">
+                {workflowFilter === 'MARKET'
+                  ? 'Toutes les tâches actives ont déjà trouvé preneur, ou attendent d’être publiées au Magasin.'
+                  : 'Proposez une nouvelle tâche ou ajustez vos filtres pour explorer le reste.'}
+              </p>
+            </div>
             {workflowFilter !== 'ARCHIVED' && (
-              <button
-                type="button"
-                onClick={handleOpenCreateTask}
-                className="h-[48px] px-6 rounded-DEFAULT bg-surface-container-lowest border-2 border-primary text-primary hover:bg-sage-soft font-label-md text-label-md transition-all flex items-center gap-2.5 font-bold cursor-pointer shadow-sm hover:shadow"
-              >
-                <span className="material-symbols-outlined text-[22px]">add_task</span>
-                <span>Soumettre une nouvelle proposition de tâche</span>
-              </button>
+              <div className="flex items-center gap-2 flex-wrap justify-center pt-1">
+                {activeAdvancedFiltersCount > 0 || searchTerm || selectedPresence !== 'all' ? (
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className="h-9 px-4 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+                  >
+                    Effacer les filtres
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={handleOpenCreateTask}
+                  className="h-9 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[16px]">add</span>
+                  <span>Nouvelle tâche</span>
+                </button>
+              </div>
             )}
           </div>
         ) : (
@@ -1718,8 +1502,8 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
               task={t}
               currentUser={currentUser}
               onOpen={(taskToOpen) => handleOpenInspectTask(taskToOpen)}
-              onAccept={handleAcceptTask}
-              onReject={handleRejectTask}
+              onClaim={handleQuickClaim}
+              claiming={claimingTaskId === t.id}
             />
           ))
         )}

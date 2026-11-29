@@ -167,6 +167,237 @@ ACTIVE_STATUSES = {"EN_COURS", "A_FAIRE", "TODO"}
 COMPLETED_STATUSES = {"TERMINEE", "TERMINE", "VALIDE", "VALIDEE", "CLOS", "CLOTUREE", "COMPLETED", "ARCHIVEE"}
 UNAPPROVED_STATUSES = {"PROPOSED", "PROPOSEE", "REJECTED", "REJETEE", "BROUILLON", "DRAFT"}
 
+# Cadence d'escalade temporelle du Magasin de tâches (+1 pt tous les N jours sans preneur)
+MARKET_ESCALATION_STEP_DAYS: Dict[str, int] = {
+    "Immédiate": 2,
+    "Rapide": 4,
+    "Normale": 7,
+    "Sans urgence": 14,
+}
+
+# Associés éligibles par défaut pour une tâche collective (les 6 non-exemptés, hors Frédéric)
+DEFAULT_COLLECTIVE_MEMBERS: Tuple[str, ...] = (
+    "Henri Jamet",
+    "Élisabeth Jamet",
+    "Joséphine Jamet",
+    "Hortense Jamet",
+    "Marguerite Jamet",
+    "Eugénie Jamet",
+)
+
+
+def parse_assigned_members_list(raw: Any) -> List[str]:
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return [str(x).strip() for x in raw if x and str(x).strip()]
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s or s == "[]":
+            return []
+        try:
+            parsed = json.loads(s)
+            if isinstance(parsed, list):
+                return [str(x).strip() for x in parsed if x and str(x).strip()]
+            if isinstance(parsed, str) and parsed.strip():
+                return [parsed.strip()]
+        except ValueError:
+            return [s]
+    return []
+
+
+def parse_collective_completions(raw: Any) -> Dict[str, str]:
+    if not raw:
+        return {}
+    if isinstance(raw, dict):
+        return {str(k).strip(): str(v) for k, v in raw.items() if k and str(k).strip()}
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s or s == "{}":
+            return {}
+        try:
+            parsed = json.loads(s)
+            if isinstance(parsed, dict):
+                return {str(k).strip(): str(v) for k, v in parsed.items() if k and str(k).strip()}
+        except ValueError:
+            return {}
+    return {}
+
+
+def _to_naive_utc_dt(value: Any) -> Optional[datetime]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None) if value.tzinfo else value
+    s = str(value).strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt.replace(tzinfo=None) if dt.tzinfo else dt
+    except ValueError:
+        try:
+            return datetime.strptime(s[:10], "%Y-%m-%d")
+        except ValueError:
+            return None
+
+
+def _member_matches_key(member_label: str, key_label: str) -> bool:
+    m_clean = _strip_accents_lower(member_label)
+    k_clean = _strip_accents_lower(key_label)
+    if not m_clean or not k_clean:
+        return False
+    if m_clean == k_clean:
+        return True
+    m_first = m_clean.split()[0]
+    k_first = k_clean.split()[0]
+    return len(m_first) >= 3 and m_first == k_first
+
+
+def compute_collective_progress(task: Any) -> Dict[str, Any]:
+    """
+    Calcule l'avancement individuel d'une tâche collective (ex. cartons Emmaüs).
+    Chaque participant coche sa propre part sans clôturer la tâche tant que tous n'ont pas fini.
+    """
+    is_dict = isinstance(task, dict)
+    is_collective = bool(task.get("is_collective") if is_dict else getattr(task, "is_collective", False))
+    raw_members = task.get("assigned_members") if is_dict else getattr(task, "assigned_members", None)
+    raw_completions = task.get("collective_completions") if is_dict else getattr(task, "collective_completions", None)
+
+    completions_map = parse_collective_completions(raw_completions)
+    if not is_collective:
+        return {
+            "is_collective": False,
+            "done_count": 0,
+            "total_count": 0,
+            "percent": 0,
+            "completed_members": [],
+            "pending_members": [],
+            "participants": [],
+        }
+
+    participants_list = parse_assigned_members_list(raw_members)
+    if not participants_list:
+        participants_list = list(DEFAULT_COLLECTIVE_MEMBERS)
+
+    participants: List[Dict[str, Any]] = []
+    completed_members: List[str] = []
+    pending_members: List[str] = []
+
+    for p_name in participants_list:
+        matched_ts = None
+        for k, ts in completions_map.items():
+            if _member_matches_key(p_name, k):
+                matched_ts = ts
+                break
+        is_done = matched_ts is not None
+        participants.append({
+            "name": p_name,
+            "prenom": p_name.split()[0] if p_name else p_name,
+            "done": is_done,
+            "completed_at": matched_ts,
+        })
+        if is_done:
+            completed_members.append(p_name)
+        else:
+            pending_members.append(p_name)
+
+    total_count = len(participants)
+    done_count = len(completed_members)
+    percent = int(round((done_count / total_count) * 100)) if total_count > 0 else 0
+
+    return {
+        "is_collective": True,
+        "done_count": done_count,
+        "total_count": total_count,
+        "percent": percent,
+        "completed_members": completed_members,
+        "pending_members": pending_members,
+        "participants": participants,
+    }
+
+
+def compute_task_market_value(task: Any, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """
+    Calcule la valeur dynamique d'une tâche dans le Magasin unifié (à distance ET sur place) :
+    - base_points : barème de difficulté (1, 2, 3, 5, 8 pts).
+    - Tant que la tâche est active, non collective et sans preneur (`is_in_market=True`),
+      sa valeur grimpe automatiquement avec le temps d'attente (+1 pt tous les 2/4/7/14 jours
+      selon l'urgence), plafonnée à +2x base_points (max 3x la base).
+    - Dès qu'un associé clique « Je prends ! », la valeur est figée dans `locked_points`
+      pour empêcher toute inflation artificielle en conservant une tâche sans la faire.
+    """
+    ref_now = (now.replace(tzinfo=None) if (now and now.tzinfo) else now) or datetime.utcnow()
+    is_dict = isinstance(task, dict)
+
+    raw_complexity = (task.get("complexity") or task.get("difficulty")) if is_dict else getattr(task, "complexity", "Moyenne")
+    raw_charge = task.get("charge_points") if is_dict else getattr(task, "charge_points", None)
+    try:
+        base_points = int(raw_charge) if raw_charge is not None and int(raw_charge) > 0 else get_task_charge_points(raw_complexity)
+    except (ValueError, TypeError):
+        base_points = get_task_charge_points(raw_complexity)
+
+    raw_status = task.get("status") if is_dict else getattr(task, "status", "")
+    st_norm = normalize_status(raw_status)
+    raw_urgency = (task.get("urgency") or task.get("priority")) if is_dict else getattr(task, "priority", "Normale")
+    canonical_urgency = normalize_urgency(raw_urgency)
+    step_days = MARKET_ESCALATION_STEP_DAYS.get(canonical_urgency, 7)
+    max_bonus = max(2, base_points * 2)
+
+    is_collective = bool(task.get("is_collective") if is_dict else getattr(task, "is_collective", False))
+    assignee_id = task.get("assignee_id") if is_dict else getattr(task, "assignee_id", None)
+    assigned_list = parse_assigned_members_list(
+        task.get("assigned_members") if is_dict else getattr(task, "assigned_members", None)
+    )
+    has_assignee = bool(assignee_id is not None or len(assigned_list) > 0)
+
+    is_in_market = bool(st_norm in ACTIVE_STATUSES and not is_collective and not has_assignee)
+
+    raw_locked = task.get("locked_points") if is_dict else getattr(task, "locked_points", None)
+    locked_val = None
+    if raw_locked is not None:
+        try:
+            lv = int(raw_locked)
+            if lv > 0:
+                locked_val = lv
+        except (ValueError, TypeError):
+            locked_val = None
+
+    raw_pub = task.get("published_at") if is_dict else getattr(task, "published_at", None)
+    raw_created = task.get("created_at") if is_dict else getattr(task, "created_at", None)
+    pub_dt = _to_naive_utc_dt(raw_pub) or _to_naive_utc_dt(raw_created)
+
+    if is_in_market:
+        if pub_dt is not None:
+            days_waiting = max(0, (ref_now - pub_dt).days)
+        else:
+            days_waiting = 0
+        bonus_points = min(max_bonus, days_waiting // step_days)
+        effective_points = base_points + bonus_points
+        next_increase_in_days = (step_days - (days_waiting % step_days)) if bonus_points < max_bonus else None
+    elif locked_val is not None:
+        effective_points = max(base_points, locked_val)
+        bonus_points = max(0, effective_points - base_points)
+        days_waiting = 0
+        next_increase_in_days = None
+    else:
+        effective_points = base_points
+        bonus_points = 0
+        days_waiting = 0
+        next_increase_in_days = None
+
+    return {
+        "base_points": base_points,
+        "bonus_points": bonus_points,
+        "effective_points": effective_points,
+        "locked_points": locked_val,
+        "days_waiting": days_waiting,
+        "step_days": step_days,
+        "max_bonus": max_bonus,
+        "next_increase_in_days": next_increase_in_days,
+        "is_in_market": is_in_market,
+    }
+
 
 def normalize_status(st: Optional[str]) -> str:
     if not st:
@@ -297,25 +528,30 @@ def calculate_workload_distribution(
     user_performed_charge: Dict[str, float] = {}
     if tasks:
         for t in tasks:
-            t_comp = getattr(t, "complexity", None) if not isinstance(t, dict) else t.get("complexity")
-            pts = float(get_task_charge_points(t_comp))
+            market = compute_task_market_value(t)
+            pts = float(market["effective_points"])
             st_raw = getattr(t, "status", None) if not isinstance(t, dict) else t.get("status")
             st_norm = normalize_status(st_raw)
+            is_coll = bool(t.get("is_collective") if isinstance(t, dict) else getattr(t, "is_collective", False))
 
-            assigned = getattr(t, "assigned_members", None) if not isinstance(t, dict) else t.get("assigned_members")
-            if isinstance(assigned, str):
-                try:
-                    assigned = json.loads(assigned)
-                except Exception:
-                    assigned = [assigned]
-            elif not isinstance(assigned, list):
-                assigned = [getattr(t, "assignee", None)] if getattr(t, "assignee", None) else []
+            if is_coll:
+                coll = compute_collective_progress(t)
+                for member_done in coll["completed_members"]:
+                    user_performed_charge[member_done] = user_performed_charge.get(member_done, 0.0) + float(market["base_points"])
+            else:
+                assigned = parse_assigned_members_list(
+                    getattr(t, "assigned_members", None) if not isinstance(t, dict) else t.get("assigned_members")
+                )
+                if not assigned:
+                    single_assignee = getattr(t, "assignee", None) if not isinstance(t, dict) else t.get("assignee")
+                    if single_assignee:
+                        assigned = [getattr(single_assignee, "name", str(single_assignee))]
 
-            # Tâches terminées ou validées
-            if st_norm in COMPLETED_STATUSES or not st_norm:
-                for a in (assigned or []):
-                    if a:
-                        user_performed_charge[str(a)] = user_performed_charge.get(str(a), 0.0) + pts
+                # Tâches terminées ou validées
+                if st_norm in COMPLETED_STATUSES or not st_norm:
+                    for a in assigned:
+                        if a:
+                            user_performed_charge[str(a)] = user_performed_charge.get(str(a), 0.0) + pts
 
             # Bonus de création (+1 pt) pour toute tâche créée et approuvée
             if st_norm not in UNAPPROVED_STATUSES:

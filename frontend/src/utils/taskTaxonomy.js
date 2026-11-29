@@ -181,11 +181,173 @@ export function isTaskOnsite(task) {
   return true;
 }
 
-export function isTaskInOnsitePool(task) {
-  if (!task || !isTaskOnsite(task)) return false;
-  if (task.is_in_onsite_pool === true) return true;
+export const DEFAULT_COLLECTIVE_MEMBERS = [
+  'Henri Jamet',
+  'Élisabeth Jamet',
+  'Joséphine Jamet',
+  'Hortense Jamet',
+  'Marguerite Jamet',
+  'Eugénie Jamet',
+];
+
+const MARKET_STEP_DAYS = {
+  'Immédiate': 2,
+  'Rapide': 4,
+  'Normale': 7,
+  'Sans urgence': 14,
+};
+
+/**
+ * Retourne true si la tâche est disponible en libre-service dans le Magasin unifié
+ * (fonctionne uniformément pour les tâches À DISTANCE et SUR PLACE).
+ */
+export function isTaskInMarket(task) {
+  if (!task) return false;
+  if (task.is_in_market === true) return true;
+  if (task.is_in_market === false) return false;
+  if (task.is_collective) return false;
   const st = String(task.status || '').toUpperCase().trim();
   if (!['EN_COURS', 'A_FAIRE', 'TODO'].includes(st)) return false;
   const hasMembers = Array.isArray(task.assigned_members) && task.assigned_members.filter(Boolean).length > 0;
   return !hasMembers && !task.assignee_id && !task.assignee;
+}
+
+export function isTaskInOnsitePool(task) {
+  return Boolean(task && isTaskOnsite(task) && isTaskInMarket(task));
+}
+
+/**
+ * Calcule (ou lit depuis le backend) les points dynamiques d'une tâche du Magasin :
+ * - basePoints : points de base selon difficulté (1, 2, 3, 5, 8)
+ * - bonusPoints : majoration accumulée pendant l'attente sans preneur (ou figée dans locked_points)
+ * - effectivePoints : valeur totale attribuée à l'associé qui réalise la tâche
+ */
+export function getTaskPointsMeta(task) {
+  if (!task) {
+    return {
+      basePoints: 3,
+      bonusPoints: 0,
+      effectivePoints: 3,
+      daysWaiting: 0,
+      nextIncreaseInDays: null,
+      stepDays: 7,
+      isInMarket: false,
+    };
+  }
+  const basePoints = Number(task.base_points || getDifficultyPoints(task.difficulty || task.complexity, task.charge_points));
+  const inMarket = isTaskInMarket(task);
+  if (typeof task.effective_points === 'number' && task.effective_points > 0) {
+    return {
+      basePoints,
+      bonusPoints: Math.max(0, Number(task.bonus_points ?? (task.effective_points - basePoints))),
+      effectivePoints: Number(task.effective_points),
+      daysWaiting: Number(task.days_waiting || 0),
+      nextIncreaseInDays: task.next_increase_in_days ?? null,
+      stepDays: Number(task.step_days || MARKET_STEP_DAYS[normalizeUrgency(task.urgency || task.priority)] || 7),
+      isInMarket: inMarket,
+    };
+  }
+  if (typeof task.locked_points === 'number' && task.locked_points > 0 && !inMarket) {
+    const eff = Math.max(basePoints, Number(task.locked_points));
+    return {
+      basePoints,
+      bonusPoints: Math.max(0, eff - basePoints),
+      effectivePoints: eff,
+      daysWaiting: 0,
+      nextIncreaseInDays: null,
+      stepDays: MARKET_STEP_DAYS[normalizeUrgency(task.urgency || task.priority)] || 7,
+      isInMarket: false,
+    };
+  }
+  if (inMarket) {
+    const refStr = task.published_at || task.created_at;
+    const refTime = refStr ? new Date(refStr).getTime() : NaN;
+    const daysWaiting = Number.isFinite(refTime) ? Math.max(0, Math.floor((Date.now() - refTime) / 86400000)) : 0;
+    const stepDays = MARKET_STEP_DAYS[normalizeUrgency(task.urgency || task.priority)] || 7;
+    const maxBonus = Math.max(2, basePoints * 2);
+    const bonusPoints = Math.min(maxBonus, Math.floor(daysWaiting / stepDays));
+    return {
+      basePoints,
+      bonusPoints,
+      effectivePoints: basePoints + bonusPoints,
+      daysWaiting,
+      nextIncreaseInDays: bonusPoints < maxBonus ? stepDays - (daysWaiting % stepDays) : null,
+      stepDays,
+      isInMarket: true,
+    };
+  }
+  return {
+    basePoints,
+    bonusPoints: 0,
+    effectivePoints: basePoints,
+    daysWaiting: 0,
+    nextIncreaseInDays: null,
+    stepDays: MARKET_STEP_DAYS[normalizeUrgency(task.urgency || task.priority)] || 7,
+    isInMarket: false,
+  };
+}
+
+export function getCollectiveProgress(task) {
+  if (!task || !task.is_collective) {
+    return { isCollective: false, doneCount: 0, totalCount: 0, percent: 0, participants: [], completedMembers: [], pendingMembers: [] };
+  }
+  if (task.collective_progress && typeof task.collective_progress === 'object') {
+    const cp = task.collective_progress;
+    return {
+      isCollective: true,
+      doneCount: Number(cp.done_count || 0),
+      totalCount: Number(cp.total_count || 0),
+      percent: Number(cp.percent || 0),
+      participants: Array.isArray(cp.participants) ? cp.participants : [],
+      completedMembers: Array.isArray(cp.completed_members) ? cp.completed_members : [],
+      pendingMembers: Array.isArray(cp.pending_members) ? cp.pending_members : [],
+    };
+  }
+  const members = Array.isArray(task.assigned_members) && task.assigned_members.length > 0
+    ? task.assigned_members
+    : DEFAULT_COLLECTIVE_MEMBERS;
+  const completions = (task.collective_completions && typeof task.collective_completions === 'object')
+    ? task.collective_completions
+    : {};
+  const keys = Object.keys(completions);
+  const participants = members.map((name) => {
+    const first = stripAccentsLower(name).split(' ')[0];
+    const matchKey = keys.find((k) => {
+      const kf = stripAccentsLower(k).split(' ')[0];
+      return stripAccentsLower(k) === stripAccentsLower(name) || (first.length >= 3 && kf === first);
+    });
+    return {
+      name,
+      prenom: String(name).split(' ')[0],
+      done: Boolean(matchKey),
+      completed_at: matchKey ? completions[matchKey] : null,
+    };
+  });
+  const completedMembers = participants.filter((p) => p.done).map((p) => p.name);
+  const pendingMembers = participants.filter((p) => !p.done).map((p) => p.name);
+  const totalCount = participants.length;
+  const doneCount = completedMembers.length;
+  return {
+    isCollective: true,
+    doneCount,
+    totalCount,
+    percent: totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0,
+    participants,
+    completedMembers,
+    pendingMembers,
+  };
+}
+
+export function hasUserDoneCollectivePart(task, currentUser) {
+  if (!task || !task.is_collective || !currentUser) return false;
+  const prog = getCollectiveProgress(task);
+  const uName = typeof currentUser === 'string'
+    ? currentUser
+    : (currentUser.prenom || currentUser.name || '');
+  const uFirst = stripAccentsLower(uName).split(' ')[0];
+  if (!uFirst) return false;
+  return prog.participants.some((p) => {
+    const pFirst = stripAccentsLower(p.name).split(' ')[0];
+    return p.done && (pFirst === uFirst || stripAccentsLower(p.name).includes(uFirst));
+  });
 }

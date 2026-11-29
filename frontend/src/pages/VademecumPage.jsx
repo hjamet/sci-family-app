@@ -20,6 +20,7 @@ import {
   savePoolSettings,
   validateTask,
   invalidateTask,
+  claimTask,
   claimTaskOnsite,
   getCachedData,
   parseApiError,
@@ -28,7 +29,9 @@ import {
   getUrgencyRank,
   getDifficultyPoints,
   isTaskOnsite,
+  isTaskInMarket,
   isTaskInOnsitePool,
+  getTaskPointsMeta,
 } from '../utils/taskTaxonomy';
 import ThermalMasterSwitch from '../components/common/ThermalMasterSwitch';
 import CategoryManageModal, { COLOR_OPTIONS, EMOJI_PRESETS } from '../components/common/CategoryManageModal';
@@ -1984,17 +1987,18 @@ export default function VademecumPage({ properties, currentUser, reservations = 
         return isTaskOnsite(t);
       })
       .sort((a, b) => {
+        const ptsDiff = getTaskPointsMeta(b).effectivePoints - getTaskPointsMeta(a).effectivePoints;
+        if (ptsDiff !== 0) return ptsDiff;
         const uDiff = getUrgencyRank(b.urgency || b.priority) - getUrgencyRank(a.urgency || a.priority);
         if (uDiff !== 0) return uDiff;
         const da = a.deadline ? String(a.deadline).slice(0, 10) : '9999-12-31';
         const db = b.deadline ? String(b.deadline).slice(0, 10) : '9999-12-31';
-        if (da !== db) return da.localeCompare(db);
-        return getDifficultyPoints(b.difficulty || b.complexity, b.charge_points) - getDifficultyPoints(a.difficulty || a.complexity, a.charge_points);
+        return da.localeCompare(db);
       });
   }, [tasks]);
 
   const onsitePoolCount = React.useMemo(
-    () => allOnsiteOpenTasks.filter((t) => isTaskInOnsitePool(t)).length,
+    () => allOnsiteOpenTasks.filter((t) => isTaskInMarket(t)).length,
     [allOnsiteOpenTasks]
   );
 
@@ -2008,18 +2012,18 @@ export default function VademecumPage({ properties, currentUser, reservations = 
     const { task, mode } = claimModalState;
     setClaimingTaskId(task.id);
     try {
-      const updated = await claimTaskOnsite(task.id, {
+      const updated = await claimTask(task.id, {
         mode,
         completion_notes: mode === 'complete' ? (claimNotes.trim() || undefined) : undefined,
       });
       const notified = Array.isArray(updated?.notified_previous_assignees) && updated.notified_previous_assignees.length > 0
         ? ` (${updated.notified_previous_assignees.join(', ')} a été notifié)`
         : '';
-      const pts = getDifficultyPoints(task.difficulty || task.complexity, task.charge_points);
+      const pts = updated?.locked_points || getTaskPointsMeta(task).effectivePoints;
       if (mode === 'complete') {
-        showToast(`Bravo ! Tâche déclarée gérée sur place (+${pts} pts à la validation)${notified} ✅`);
+        showToast(`Bravo ! Tâche déclarée réalisée (+${pts} pts à la validation)${notified} ✅`);
       } else {
-        showToast(`Tâche reprise sur place (+${pts} pts)${notified} 🤝`);
+        showToast(`Tâche prise en charge (+${pts} pts)${notified} 🤝`);
       }
       setClaimModalState(null);
       setClaimNotes('');
@@ -3604,12 +3608,12 @@ export default function VademecumPage({ properties, currentUser, reservations = 
             <div className="flex items-center gap-2 flex-wrap">
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-900 border border-teal-200 font-label-sm text-xs font-bold">
                 <span className="material-symbols-outlined text-[14px]">location_on</span>
-                {allOnsiteOpenTasks.length} tâche{allOnsiteOpenTasks.length > 1 ? 's' : ''} à faire sur place
+                {allOnsiteOpenTasks.length} sur place
               </span>
               {onsitePoolCount > 0 && (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-label-sm text-xs font-bold">
-                  <span className="material-symbols-outlined text-[14px]">event_upcoming</span>
-                  {onsitePoolCount} libre{onsitePoolCount > 1 ? 's' : ''} au vivier
+                  <span className="material-symbols-outlined text-[14px]">storefront</span>
+                  {onsitePoolCount} libre{onsitePoolCount > 1 ? 's' : ''} au Magasin
                 </span>
               )}
               {isCoordinator && displayedTasks.some(isTaskPendingValidation) && (
@@ -3620,10 +3624,10 @@ export default function VademecumPage({ properties, currentUser, reservations = 
               )}
             </div>
             <h2 className="font-headline-md text-headline-md text-forest-deep font-bold tracking-tight mt-1">
-              Tâches sur place &amp; Intendance du séjour
+              Magasin de tâches sur place (Séjour)
             </h2>
             <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
-              Vous êtes sur place (ou bientôt de passage) ? Consultez toutes les tâches faisables au domaine — même attribuées à un autre associé — pour les reprendre ou les régler sur place et récupérer leurs points ! L'ancien titulaire est prévenu automatiquement.
+              Le même Magasin de tâches, filtré sur ce qui se fait sur place au domaine. Prenez une tâche libre ou cochez « C'est fait ! » pendant votre séjour.
             </p>
           </div>
 
@@ -3668,11 +3672,9 @@ export default function VademecumPage({ properties, currentUser, reservations = 
             ) : (
               allOnsiteOpenTasks.map((task, idx) => {
                 const assignedToMe = isTaskAssignedToUser(task, currentUser);
-                const inPool = isTaskInOnsitePool(task);
-                const pts = getDifficultyPoints(task.difficulty || task.complexity, task.charge_points);
-                const currentHolder = Array.isArray(task.assigned_members) && task.assigned_members.length > 0
-                  ? task.assigned_members.join(', ')
-                  : (task.assignee || '');
+                const inMarket = isTaskInMarket(task);
+                const ptsMeta = getTaskPointsMeta(task);
+                const pts = ptsMeta.effectivePoints;
 
                 return (
                   <TaskCard
@@ -3680,47 +3682,50 @@ export default function VademecumPage({ properties, currentUser, reservations = 
                     task={task}
                     currentUser={currentUser}
                     onOpen={handleOpenTaskDetail}
+                    onClaim={async (tObj, mode) => {
+                      if (mode === 'complete_part') {
+                        setClaimingTaskId(tObj.id);
+                        try {
+                          const updated = await claimTask(tObj.id, { mode: 'complete_part' });
+                          if (updated && updated.id) {
+                            setTasks((prev) => prev.map((t) => (t.id === updated.id ? { ...t, ...updated } : t)));
+                          }
+                          showToast('Votre part est validée ✅');
+                          await loadInitialData();
+                        } catch (err) {
+                          showToast(parseApiError(err, 'Erreur lors de la validation'));
+                        } finally {
+                          setClaimingTaskId(null);
+                        }
+                      } else {
+                        handleOpenClaimModal(tObj, mode);
+                      }
+                    }}
+                    claiming={claimingTaskId === task.id}
                     extraFooterContent={
-                      assignedToMe ? (
-                        <div className="flex items-center justify-between gap-2 text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 font-semibold">
-                          <span className="inline-flex items-center gap-1.5">
-                            <span className="material-symbols-outlined text-[16px] text-emerald-700">check_circle</span>
-                            <span>Sous votre responsabilité (+{pts} pts)</span>
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="flex flex-col gap-2">
-                          <div className="flex items-center justify-between text-[11px] text-on-surface-variant">
-                            <span>
-                              {inPool ? (
-                                <strong className="text-teal-800">🟢 Libre — en attente d’une venue</strong>
-                              ) : (
-                                <>Actuellement confiée à <strong className="text-slate-800">{currentHolder}</strong></>
-                              )}
-                            </span>
-                            <span className="font-bold text-indigo-800 shrink-0">+{pts} pt{pts > 1 ? 's' : ''}</span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2">
+                      task.is_collective || assignedToMe ? null : (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {!inMarket && (
                             <button
                               type="button"
                               disabled={claimingTaskId === task.id}
                               onClick={() => handleOpenClaimModal(task, 'claim')}
-                              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-xs transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
                             >
                               <span className="material-symbols-outlined text-[15px]">pan_tool</span>
-                              <span>{inPool ? "Je m'en occupe" : 'Reprendre'}</span>
+                              <span>Reprendre (+{pts} pts)</span>
                             </button>
-                            <button
-                              type="button"
-                              disabled={claimingTaskId === task.id}
-                              onClick={() => handleOpenClaimModal(task, 'complete')}
-                              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 text-xs font-bold shadow-2xs transition-all cursor-pointer active:scale-95 disabled:opacity-50"
-                              title="Déclarer cette tâche déjà réalisée sur place et prévenir l'ancien titulaire"
-                            >
-                              <span className="material-symbols-outlined text-[15px]">task_alt</span>
-                              <span>C'est fait !</span>
-                            </button>
-                          </div>
+                          )}
+                          <button
+                            type="button"
+                            disabled={claimingTaskId === task.id}
+                            onClick={() => handleOpenClaimModal(task, 'complete')}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50"
+                            title="Déclarer cette tâche déjà réalisée sur place"
+                          >
+                            <span className="material-symbols-outlined text-[15px]">task_alt</span>
+                            <span>C'est déjà fait !</span>
+                          </button>
                         </div>
                       )
                     }

@@ -160,16 +160,16 @@ export default function Header({
 
   return (
     <header className="sticky top-0 inset-x-0 z-[60] bg-surface-container-lowest/90 backdrop-blur-xl border-b border-border-subtle shadow-[0_1px_8px_rgba(6,95,70,0.06)] transition-colors print:hidden">
-      <div className="h-20 max-w-[1360px] mx-auto px-6 lg:px-12 flex items-center justify-between gap-6">
+      <div className="h-16 sm:h-18 max-w-[1360px] mx-auto px-4 lg:px-6 xl:px-10 flex items-center justify-between gap-3 xl:gap-5">
         
         {/* Brand Logo & Title */}
         <div
           onClick={() => handleTabClick(NAV_ITEMS[0])}
-          className="flex items-center gap-3 shrink-0 cursor-pointer select-none group"
+          className="flex items-center gap-2.5 shrink-0 cursor-pointer select-none group"
         >
-          <HouseHLogo className="w-10 h-10" />
+          <HouseHLogo className="w-9 h-9" />
           <div className="hidden sm:flex flex-col">
-            <span className="hidden sm:block font-headline-sm text-headline-sm text-primary leading-tight tracking-tight">
+            <span className="hidden sm:block font-headline-sm text-sm xl:text-base font-bold text-primary leading-tight tracking-tight whitespace-nowrap">
               Domaine d'Hellenvilliers
             </span>
           </div>
@@ -177,7 +177,7 @@ export default function Header({
 
         {/* Center Nav Items (Stitch Canonical Pill Navigation) */}
         <nav
-          className="hidden lg:flex items-center gap-1 bg-surface-container-low/70 p-1.5 rounded-full shadow-[0_1px_4px_rgba(6,95,70,0.03)]"
+          className="hidden lg:flex items-center gap-0.5 xl:gap-1 bg-surface-container-low/70 p-1 rounded-full shadow-[0_1px_4px_rgba(6,95,70,0.03)]"
           data-active-classes="bg-sage-soft text-primary font-bold rounded-full"
         >
           {NAV_ITEMS.map((item) => {
@@ -188,10 +188,10 @@ export default function Header({
                 key={item.id}
                 type="button"
                 onClick={() => handleTabClick(item)}
-                className={`px-3.5 py-2 rounded-full font-label-md text-label-md whitespace-nowrap transition-all cursor-pointer ${
+                className={`px-2.5 xl:px-3.5 py-1.5 rounded-full text-xs xl:text-sm whitespace-nowrap transition-all cursor-pointer ${
                   isActive
-                    ? 'bg-sage-soft text-primary font-bold shadow-xs'
-                    : 'text-on-surface-variant hover:text-on-surface'
+                    ? 'bg-sage-soft text-primary font-bold shadow-2xs'
+                    : 'text-on-surface-variant hover:text-on-surface font-medium'
                 }`}
               >
                 {item.label}
@@ -201,9 +201,9 @@ export default function Header({
         </nav>
 
         {/* Action Toolbar : [🔔 Notifications] [⚙️ Paramètres] [📊 Statistiques] [👤 Profil] */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          <div className="hidden sm:flex flex-col text-right">
-            <span className="font-label-md text-label-md text-on-surface leading-tight font-semibold">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="hidden 2xl:flex flex-col text-right mr-1">
+            <span className="text-xs text-on-surface leading-tight font-semibold whitespace-nowrap">
               {displayName}
             </span>
           </div>

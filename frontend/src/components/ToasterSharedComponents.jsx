@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { FuelInteractiveGraph } from '../pages/VademecumPage';
 import WhatsAppPollView from './common/WhatsAppPollView';
 import DocumentViewerModal from './DocumentViewerModal';
@@ -9,7 +10,10 @@ import {
   getUrgencyMeta,
   getDifficultyMeta,
   isTaskOnsite,
+  isTaskInMarket,
   isTaskInOnsitePool,
+  getTaskPointsMeta,
+  getCollectiveProgress,
 } from '../utils/taskTaxonomy';
 
 // ============================================================================
@@ -1274,33 +1278,45 @@ function SharedTasksWidget({ data, isCoordinator = false, onInspectTask, onOpenS
                 <div className="flex items-start justify-between gap-2.5">
                   <div className="text-left flex-1 min-w-0">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[10px] font-mono font-bold text-slate-500">#{t.id}</span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${meta.cls}`}
-                      >
-                        {meta.label}
-                      </span>
                       {(() => {
                         const uMeta = getUrgencyMeta(t.urgency || t.priority);
-                        const dMeta = getDifficultyMeta(t.difficulty || t.complexity, t.charge_points);
+                        const ptsMeta = getTaskPointsMeta(t);
+                        const collProg = getCollectiveProgress(t);
                         const onsiteFlag = isTaskOnsite(t);
-                        const inPoolFlag = isTaskInOnsitePool(t);
+                        const inMarketFlag = isTaskInMarket(t);
                         return (
                           <>
-                            <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${uMeta.badgeClass}`}>
-                              {uMeta.badgeLabel}
+                            <span
+                              className={`px-2 py-0.5 rounded-full border text-[10px] font-bold inline-flex items-center gap-0.5 ${
+                                ptsMeta.bonusPoints > 0
+                                  ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              }`}
+                            >
+                              +{ptsMeta.effectivePoints} pt{ptsMeta.effectivePoints > 1 ? 's' : ''}
+                              {ptsMeta.bonusPoints > 0 ? ` (+${ptsMeta.bonusPoints})` : ''}
                             </span>
-                            <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${dMeta.badgeClass}`}>
-                              {dMeta.badgeLabel}
-                            </span>
-                            <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold border ${
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
                               onsiteFlag ? 'bg-teal-50 text-teal-900 border-teal-200' : 'bg-indigo-50 text-indigo-800 border-indigo-200'
                             }`}>
-                              {onsiteFlag ? 'Sur place' : 'À distance'}
+                              {onsiteFlag ? 'Sur place' : 'À distance'} · {t.subject || 'SCI'}
                             </span>
-                            {inPoolFlag && (
-                              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300">
-                                Vivier
+                            {inMarketFlag ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300">
+                                Magasin libre
+                              </span>
+                            ) : collProg.isCollective ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-200">
+                                Collectif {collProg.doneCount}/{collProg.totalCount}
+                              </span>
+                            ) : needsReview || meta.isDone ? (
+                              <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${meta.cls}`}>
+                                {meta.label}
+                              </span>
+                            ) : null}
+                            {uMeta.value === 'Immédiate' && (
+                              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${uMeta.badgeClass}`}>
+                                {uMeta.shortLabel}
                               </span>
                             )}
                           </>
@@ -1308,17 +1324,15 @@ function SharedTasksWidget({ data, isCoordinator = false, onInspectTask, onOpenS
                       })()}
                     </div>
                     <div
-                      className={`text-xs sm:text-[13px] font-bold mt-1 group-hover:text-primary transition-colors ${
+                      className={`text-xs sm:text-[13px] font-bold mt-1 group-hover:text-primary transition-colors break-words ${
                         meta.isDone ? 'line-through text-slate-400' : 'text-slate-900'
                       }`}
                     >
                       {t.title}
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
-                      <span>{t.subject || 'Presbytère'}</span>
-                      <span>•</span>
                       <span>
-                        {assignedList.length > 0 ? assignedList.join(', ') : (isTaskInOnsitePool(t) ? 'Vivier sur place (libre)' : 'Non assignée')}
+                        {assignedList.length > 0 ? assignedList.join(', ') : (isTaskInMarket(t) ? 'Libre au Magasin' : 'Non assignée')}
                       </span>
                       {t.deadline && (
                         <>
@@ -2185,9 +2199,9 @@ export function ToasterSandboxFormModal({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-      <div className="w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 border border-border-subtle shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+  const sandboxModal = (
+    <div className="fixed inset-0 z-[90] bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden animate-in fade-in duration-150">
+      <div className="w-full max-w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-border-subtle shadow-2xl overflow-hidden max-h-[92dvh] min-w-0 flex flex-col">
         <div className="px-5 py-4 bg-canvas-slate border-b border-border-subtle flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-primary text-[20px]">{header.icon}</span>
@@ -2701,6 +2715,8 @@ export function ToasterSandboxFormModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(sandboxModal, document.body) : sandboxModal;
 }
 
 export const ToasterActionFormModal = ToasterSandboxFormModal;

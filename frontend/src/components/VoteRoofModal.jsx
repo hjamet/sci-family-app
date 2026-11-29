@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { MarkdownContent } from './common/RichTextEditor';
 import DocumentViewerModal from './DocumentViewerModal';
 import UploadDocumentModal from './UploadDocumentModal';
@@ -1253,13 +1254,13 @@ function VoteRoofModalInner({
 
   return (
     <div 
-      className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-space-md animate-in fade-in duration-200 pt-16 sm:pt-20 pb-4"
+      className="fixed inset-0 z-[90] bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-6 overflow-hidden animate-in fade-in duration-200"
       onClick={(e) => {
         // Annotation 9 : Clic sur backdrop désactivé pour empêcher la fermeture accidentelle
       }}
     >
       <div 
-        className="relative w-full max-w-5xl my-auto bg-surface-container-lowest rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[calc(100vh-5rem)] border border-border-subtle mt-2 sm:mt-4"
+        className="relative w-full max-w-full sm:max-w-5xl h-[92dvh] sm:h-auto sm:max-h-[88dvh] min-w-0 bg-surface-container-lowest rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col border border-border-subtle"
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-roof-title"
@@ -2032,9 +2033,10 @@ function VoteRoofModalInner({
 
 export default function VoteRoofModal(props) {
   if (!props?.isOpen) return null;
-  return (
+  const content = (
     <VoteErrorBoundary onClose={props?.onClose}>
       <VoteRoofModalInner {...props} />
     </VoteErrorBoundary>
   );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 }

@@ -322,6 +322,10 @@ class Task(Base):
     last_completed_at = Column(DateTime, nullable=True)
     complexity = Column(String(50), default="Moyenne")  # Difficulté : Très facile, Facile, Moyenne, Difficile, Très difficile (ex: Négligeable..Très élevée)
     charge_points = Column(Integer, default=3, nullable=True)  # Barème: 1, 2, 3, 5, 8 points
+    published_at = Column(DateTime, nullable=True)  # Date d'entrée dans le Magasin de tâches (base des enchères temporelles)
+    locked_points = Column(Integer, nullable=True)  # Points figés au moment où un associé prend la tâche (anti-farming)
+    is_collective = Column(Boolean, default=False, nullable=False, server_default="0")  # Tâche collective où chacun coche sa part
+    collective_completions = Column(Text, nullable=True)  # JSON dict: {"Henri Jamet": "2026-11-29T18:00:00Z", ...}
     budget = Column(Float, default=0.0, nullable=True)
     budget_notes = Column(String(255), nullable=True)
     assignee_id = Column(Integer, ForeignKey("members.id", ondelete="SET NULL"), nullable=True)

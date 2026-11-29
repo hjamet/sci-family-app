@@ -1416,21 +1416,36 @@ export async function fetchTaskRecommendations(params = {}) {
   return res.json();
 }
 
-export async function claimTaskOnsite(taskId, data = { mode: 'claim' }) {
-  const res = await fetch(`${API_BASE}/tasks/${taskId}/claim-onsite`, {
+export async function claimTask(taskId, data = { mode: 'claim' }) {
+  const res = await fetch(`${API_BASE}/tasks/${taskId}/claim`, {
     method: 'POST',
     headers: getAuthJsonHeaders(),
     body: JSON.stringify(data || { mode: 'claim' }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Erreur lors de la prise en charge sur place');
+    throw new Error(err.detail || 'Erreur lors de la mise à jour depuis le Magasin de tâches');
   }
   invalidateApiCache('tasks');
   invalidateApiCache('/api/tasks');
   invalidateApiCache(`tasks/${taskId}`);
   invalidateApiCache('workload');
   invalidateApiCache('notifications');
+  return res.json();
+}
+
+export async function claimTaskOnsite(taskId, data = { mode: 'claim' }) {
+  return claimTask(taskId, data);
+}
+
+export async function fetchTaskEquitySummary(period = 'all') {
+  const res = await fetch(`${API_BASE}/tasks/equity-summary?period=${encodeURIComponent(period)}`, {
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Erreur lors du chargement de l'équilibre participatif");
+  }
   return res.json();
 }
 

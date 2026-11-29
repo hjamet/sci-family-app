@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session, selectinload, joinedload
 from sqlalchemy import func, or_, and_
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 
-from .database import engine, Base, get_db, ensure_tasks_presence_schema_once, ensure_error_logs_schema_once
+from .database import engine, Base, get_db, ensure_tasks_presence_schema_once, ensure_tasks_shop_schema_once, ensure_error_logs_schema_once
 from .models import (
     Property, User, Member, Issue, Comment, IssueComment, Reservation, Project,
     ProjectVote, ProjectComment, AdminDocument, DocumentCategory, MemberAvailability,
@@ -102,6 +102,10 @@ from .services.workload_balancer import (
     extract_upcoming_member_stays,
     evaluate_presence_task_assignment,
     compute_anticipation_horizon_days,
+    compute_task_market_value,
+    compute_collective_progress,
+    parse_collective_completions,
+    DEFAULT_COLLECTIVE_MEMBERS,
     TASK_CHARGE_WEIGHTS,
     TASK_URGENCY_LEVELS,
     TASK_DIFFICULTY_LEVELS,
@@ -212,11 +216,16 @@ logger = logging.getLogger("sci_api")
 is_vercel = bool(os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
 force_init = os.environ.get("FORCE_DB_RESET", "false").lower() == "true" or os.environ.get("RUN_DB_MIGRATION", "false").lower() == "true"
 
-# Vérification lecture seule unique au démarrage (ajoute les colonnes tasks présence uniquement si absentes)
+# Vérification lecture seule unique au démarrage (ajoute les colonnes tasks présence & magasin uniquement si absentes)
 try:
     ensure_tasks_presence_schema_once(engine)
 except Exception as schema_err:
     logger.error(f"[STARTUP SCHEMA] Impossible de vérifier/appliquer le schéma présence sur tasks : {schema_err}", exc_info=True)
+
+try:
+    ensure_tasks_shop_schema_once(engine)
+except Exception as shop_schema_err:
+    logger.error(f"[STARTUP SCHEMA] Impossible de vérifier/appliquer le schéma magasin sur tasks : {shop_schema_err}", exc_info=True)
 
 try:
     ensure_error_logs_schema_once(engine)
@@ -4905,12 +4914,10 @@ def format_task_response(task: Task, include_comments: bool = False) -> dict:
     raw_onsite = getattr(task, "onsite_presence", None)
     onsite_presence = True if raw_onsite is None else bool(raw_onsite)
     task_status_str = getattr(task, "status", "PROPOSED") or "PROPOSED"
-    is_in_onsite_pool = bool(
-        onsite_presence
-        and task_status_str.upper() in ("EN_COURS", "A_FAIRE", "TODO")
-        and len(assigned_members) == 0
-        and getattr(task, "assignee_id", None) is None
-    )
+    market_val = compute_task_market_value(task)
+    collective_prog = compute_collective_progress(task)
+    is_in_market = bool(market_val["is_in_market"])
+    is_in_onsite_pool = bool(onsite_presence and is_in_market)
     data = {
         "id": getattr(task, "id", None),
         "ref": getattr(task, "ref", None),
@@ -4925,6 +4932,18 @@ def format_task_response(task: Task, include_comments: bool = False) -> dict:
         "assigned_reservation_id": getattr(task, "assigned_reservation_id", None),
         "taken_over_from_id": getattr(task, "taken_over_from_id", None),
         "is_in_onsite_pool": is_in_onsite_pool,
+        "is_in_market": is_in_market,
+        "published_at": getattr(task, "published_at", None),
+        "locked_points": market_val["locked_points"],
+        "base_points": market_val["base_points"],
+        "bonus_points": market_val["bonus_points"],
+        "effective_points": market_val["effective_points"],
+        "days_waiting": market_val["days_waiting"],
+        "step_days": market_val["step_days"],
+        "next_increase_in_days": market_val["next_increase_in_days"],
+        "is_collective": collective_prog["is_collective"],
+        "collective_completions": parse_collective_completions(getattr(task, "collective_completions", None)),
+        "collective_progress": collective_prog,
         "expense_id": expense_id,
         "is_recurring": bool(getattr(task, "is_recurring", False)),
         "recurrence_interval": int(getattr(task, "recurrence_interval", 1) or 1),
@@ -4933,7 +4952,7 @@ def format_task_response(task: Task, include_comments: bool = False) -> dict:
         "last_completed_at": getattr(task, "last_completed_at", None),
         "complexity": canonical_difficulty,
         "difficulty": canonical_difficulty,
-        "charge_points": getattr(task, "charge_points", None) or get_task_charge_points(canonical_difficulty),
+        "charge_points": market_val["base_points"],
         "budget": float(getattr(task, "budget", 0.0) or 0.0),
         "budget_notes": getattr(task, "budget_notes", None),
         "assignee_id": getattr(task, "assignee_id", None),
@@ -4989,8 +5008,10 @@ def list_tasks(
     property_id: Optional[int] = Query(None),
     onsite_presence: Optional[bool] = Query(None),
     onsite_pool: Optional[bool] = Query(None),
+    in_market: Optional[bool] = Query(None),
     db: Session = Depends(get_db)
 ):
+    ensure_tasks_shop_schema_once(engine)
     response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     query = db.query(Task)
 
@@ -5006,9 +5027,17 @@ def list_tasks(
         query = query.filter(func.lower(Task.priority).in_(legacy_aliases.get(norm_u, [norm_u.lower()])))
     if onsite_presence is not None:
         query = query.filter(Task.onsite_presence == onsite_presence)
+    if in_market is True:
+        query = query.filter(
+            Task.is_collective == False,
+            Task.status.in_(["EN_COURS", "A_FAIRE", "TODO"]),
+            Task.assignee_id.is_(None),
+            or_(Task.assigned_members.is_(None), Task.assigned_members == "", Task.assigned_members == "[]")
+        )
     if onsite_pool is True:
         query = query.filter(
             Task.onsite_presence == True,
+            Task.is_collective == False,
             Task.status.in_(["EN_COURS", "A_FAIRE", "TODO"]),
             Task.assignee_id.is_(None),
             or_(Task.assigned_members.is_(None), Task.assigned_members == "", Task.assigned_members == "[]")
@@ -5137,10 +5166,17 @@ def create_task(
         elif cb_clean.lower() in ["henri", "henri jamet", "joséphine", "josephine", "joséphine jamet", "josephine jamet"]:
             is_coord = True
 
-    # Règle formelle Henri (Annotation 3 & 4) : À la création, le statut par défaut obligatoire est STRICTEMENT 'PROPOSED' (En attente de validation).
-    # Exception explicite (Annotation 5, 20/11/2026) : un signalement de bug (`is_bug_report=True`) est
-    # directement attribué à Henri en statut EN_COURS (avec capture + logs attachés, zéro étape manuelle).
+    # Règle Magasin de tâches :
+    # - Signalement de bug (`is_bug_report=True`) : directement attribué à Henri en EN_COURS.
+    # - Coordinateur publiant au Magasin (`publish_to_market=True` ou `assignment_mode='market'`) ou passant un statut explicite : actif immédiatement en EN_COURS.
+    # - Autre associé : proposition (`PROPOSED`) soumise à l'arbitrage coordinateur.
+    ensure_tasks_shop_schema_once(engine)
     is_bug_report = bool(payload.get("is_bug_report", False))
+    is_collective = bool(payload.get("is_collective", False))
+    publish_to_market = bool(
+        payload.get("publish_to_market", False)
+        or str(payload.get("assignment_mode") or "").strip().lower() == "market"
+    )
     explicit_status = payload.get("status")
     if is_bug_report:
         henri_member = db.query(Member).filter(func.lower(Member.prenom) == "henri").first()
@@ -5149,12 +5185,25 @@ def create_task(
         task_status = "EN_COURS"
         is_recurring = False
         auto_assign_by_workload = False
-    elif is_coord and explicit_status:
-        task_status = explicit_status
+        is_collective = False
+        publish_to_market = False
+    elif is_coord and (explicit_status or publish_to_market):
+        task_status = explicit_status or "EN_COURS"
     else:
         task_status = "PROPOSED"
 
-    if auto_assign_by_workload and task_status != "PROPOSED" and (not assigned_members or assigned_members == [] or assigned_members == "[]"):
+    if is_collective:
+        publish_to_market = False
+        auto_assign_by_workload = False
+        if not assigned_members or assigned_members == [] or assigned_members == "[]":
+            assigned_members = list(DEFAULT_COLLECTIVE_MEMBERS)
+        assignee_id = None
+    elif publish_to_market:
+        assigned_members = []
+        assignee_id = None
+        auto_assign_by_workload = False
+
+    if auto_assign_by_workload and not is_collective and not publish_to_market and task_status != "PROPOSED" and (not assigned_members or assigned_members == [] or assigned_members == "[]"):
         try:
             all_members = db.query(Member).all()
             all_reservations = db.query(Reservation).all()
@@ -5240,6 +5289,7 @@ def create_task(
             candidate = f"T-2026-{next_num:03d}"
         ref = candidate
 
+    published_at_val = datetime.utcnow() if str(task_status).upper() in ("EN_COURS", "A_FAIRE", "TODO") else None
     db_task = Task(
         ref=ref,
         title=title,
@@ -5256,6 +5306,10 @@ def create_task(
         auto_assign_by_workload=auto_assign_by_workload,
         complexity=complexity,
         charge_points=charge_points,
+        published_at=published_at_val,
+        locked_points=None,
+        is_collective=is_collective,
+        collective_completions="{}" if is_collective else None,
         budget=budget,
         budget_notes=budget_notes,
         assignee_id=assignee_id,
@@ -5272,19 +5326,23 @@ def create_task(
     db.commit()
     db.refresh(db_task)
 
-    # Synchroniser assignee_id depuis assigned_members si manquant (accent-insensitive)
+    # Synchroniser assignee_id depuis assigned_members si manquant (hors tâche collective)
     resolved_assignees = resolve_task_assignees(db_task, db)
-    if resolved_assignees and not db_task.assignee_id:
+    if resolved_assignees and not db_task.assignee_id and not is_collective:
         db_task.assignee_id = resolved_assignees[0].id
         db.commit()
         db.refresh(db_task)
 
-    # Email & In-App Notification Trigger 1: Notify assigned members ONLY when task is active (never prematurely while PROPOSED)
+    # Notifications sobres :
+    # - Publication au Magasin libre-service (sans titulaire) ou tâche collective -> ZERO e-mail massif à la famille.
+    # - Assignation directe ciblée à un tiers -> e-mail + cloche uniquement pour ce tiers (jamais pour soi-même).
     dispatched_email = None
     domain_lbl, location_lbl, charge_lbl = format_task_email_fields(db_task)
-    if db_task.status != "PROPOSED":
+    if db_task.status != "PROPOSED" and not is_collective:
         try:
             for assignee in resolved_assignees:
+                if current_user and assignee.id == current_user.id:
+                    continue
                 m_email = assignee.email or f"{assignee.prenom.lower()}@sci-familiale.fr"
                 should_send_mail = bool(getattr(assignee, 'notif_task_assigned', True) and assignee.email)
                 send_res = send_task_assigned_email(
@@ -5471,8 +5529,37 @@ def get_task_recommendations_endpoint(
     }
 
 
+@app.get("/api/tasks/equity-summary")
+def get_tasks_equity_summary(
+    period: str = Query("all"),
+    db: Session = Depends(get_db)
+):
+    """
+    Synthèse légère de l'équilibre participatif pour le bandeau du Magasin de tâches :
+    retourne pour chaque associé non-exempté ses points réalisés (incluant bonus enchères et tâches collectives),
+    son nombre de tâches actives, et le compteur global du Magasin libre-service.
+    """
+    ensure_tasks_shop_schema_once(engine)
+    from .services.toaster_service import compute_family_leaderboard
+    lb = compute_family_leaderboard(db, period=period)
+    all_tasks = db.query(Task).all()
+    market_count = sum(1 for t in all_tasks if compute_task_market_value(t)["is_in_market"])
+    collective_open_count = sum(
+        1 for t in all_tasks
+        if bool(getattr(t, "is_collective", False))
+        and str(t.status or "").strip().upper() in ("EN_COURS", "A_FAIRE", "TODO")
+    )
+    return {
+        "period": lb.get("period", period),
+        "market_count": market_count,
+        "collective_open_count": collective_open_count,
+        "members": lb.get("members", []),
+    }
+
+
 @app.get("/api/tasks/{task_id}")
 def get_task(task_id: str, db: Session = Depends(get_db)):
+    ensure_tasks_shop_schema_once(engine)
     task = resolve_task_by_id_or_ref(task_id, db)
     return format_task_response(task, include_comments=True)
 
@@ -5567,7 +5654,25 @@ def update_task(
     if "auto_assign_by_workload" in payload and payload["auto_assign_by_workload"] is not None:
         task.auto_assign_by_workload = bool(payload["auto_assign_by_workload"])
 
-    if "assigned_members" in payload or "auto_assign_by_workload" in payload:
+    if "is_collective" in payload and payload["is_collective"] is not None:
+        task.is_collective = bool(payload["is_collective"])
+        if task.is_collective and not task.collective_completions:
+            task.collective_completions = "{}"
+
+    publish_to_market_upd = bool(
+        payload.get("publish_to_market", False)
+        or str(payload.get("assignment_mode") or "").strip().lower() == "market"
+    )
+    if publish_to_market_upd and not bool(getattr(task, "is_collective", False)):
+        task.assigned_members = "[]"
+        task.assignee_id = None
+        task.assignee = None
+        task.assigned_reservation_id = None
+        task.locked_points = None
+        task.auto_assign_by_workload = False
+        if not task.published_at:
+            task.published_at = datetime.utcnow()
+    elif "assigned_members" in payload or "auto_assign_by_workload" in payload or "is_collective" in payload:
         has_assigned_in_payload = "assigned_members" in payload and payload["assigned_members"] is not None
         normalized_members = []
         if has_assigned_in_payload:
@@ -5585,8 +5690,18 @@ def update_task(
                     if val.strip() and val.strip() != "[]":
                         normalized_members = [val.strip()]
 
+        # Cas 0 : tâche collective
+        if bool(getattr(task, "is_collective", False)):
+            task.auto_assign_by_workload = False
+            task.assignee_id = None
+            task.assignee = None
+            task.locked_points = None
+            if normalized_members:
+                task.assigned_members = json.dumps(normalized_members, ensure_ascii=False)
+            elif not task.assigned_members or task.assigned_members == "[]":
+                task.assigned_members = json.dumps(list(DEFAULT_COLLECTIVE_MEMBERS), ensure_ascii=False)
         # Cas 1 : auto_assign_by_workload est actif et aucune assignation manuelle n'est fournie (ou liste vidée)
-        if bool(task.auto_assign_by_workload) and not normalized_members:
+        elif bool(task.auto_assign_by_workload) and not normalized_members:
             try:
                 all_members = db.query(Member).all()
                 all_reservations = db.query(Reservation).all()
@@ -5606,11 +5721,14 @@ def update_task(
                         task.assignee = m_rec
                     task.assigned_reservation_id = decision.get("reservation_id")
                 else:
-                    # Tâche sur place non encore urgente / aucune venue dans l'horizon : placée au vivier sur place !
+                    # Tâche placée au Magasin libre-service
                     task.assigned_members = "[]"
                     task.assignee_id = None
                     task.assignee = None
                     task.assigned_reservation_id = None
+                    task.locked_points = None
+                    if not task.published_at:
+                        task.published_at = datetime.utcnow()
             except Exception as auto_err:
                 logger.warning(f"Erreur calcul auto-attribution lors de update_task: {auto_err}")
 
@@ -5622,11 +5740,17 @@ def update_task(
             if m_found:
                 task.assignee = m_found
 
-        # Cas 3 : Liste explicitement vidée ([] ou "") et auto_assign_by_workload désactivé
+        # Cas 3 : Liste explicitement vidée ([] ou "") et auto_assign_by_workload désactivé -> retour Magasin
         elif has_assigned_in_payload and not normalized_members and not bool(task.auto_assign_by_workload):
             task.assigned_members = "[]"
             task.assignee_id = None
             task.assignee = None
+            task.locked_points = None
+            if not task.published_at:
+                task.published_at = datetime.utcnow()
+
+    if str(task.status or "").strip().upper() in ("EN_COURS", "A_FAIRE", "TODO") and not task.published_at:
+        task.published_at = datetime.utcnow()
 
     elif "assignee_id" in payload:
         task.assignee_id = payload["assignee_id"]
@@ -5726,9 +5850,11 @@ def update_task(
     db.commit()
     db.refresh(task)
 
-    # Email & In-App Notification Trigger 1 (Assignment / Reassignment / Activation): Notify newly assigned members
+    # Notifications sobres sur update_task :
+    # - Pas d'e-mail massif pour une tâche collective ni pour une remise au Magasin
+    # - Pas d'e-mail lorsqu'un associé s'assigne lui-même
     dispatched_email = None
-    if task.status != "PROPOSED":
+    if task.status != "PROPOSED" and not bool(getattr(task, "is_collective", False)):
         try:
             current_assignees = resolve_task_assignees(task, db)
             was_proposed_now_active = (old_status == "PROPOSED" and task.status != "PROPOSED")
@@ -5740,6 +5866,8 @@ def update_task(
             domain_lbl, location_lbl, charge_lbl = format_task_email_fields(task)
 
             for assignee in new_assignees:
+                if current_user and assignee.id == current_user.id:
+                    continue
                 m_email = assignee.email or f"{assignee.prenom.lower()}@sci-familiale.fr"
                 should_send_mail = bool(getattr(assignee, 'notif_task_assigned', True) and assignee.email)
                 send_res = send_task_assigned_email(
@@ -6040,7 +6168,13 @@ def accept_task_proposal(
             task.custom_fields = json.dumps(raw_cf) if isinstance(raw_cf, list) else str(raw_cf)
             task.key_values = task.custom_fields
 
-    # 2. Vérification de l'assignation ou exécution de l'attribution intelligente (présence + équité + expertise)
+    # 2. Gestion Magasin de tâches unifié (à distance ET sur place), tâche collective ou assignation ciblée
+    ensure_tasks_shop_schema_once(engine)
+    if payload and "is_collective" in payload and payload["is_collective"] is not None:
+        task.is_collective = bool(payload["is_collective"])
+        if task.is_collective and not task.collective_completions:
+            task.collective_completions = "{}"
+
     has_assignee = False
     if task.assignee_id:
         has_assignee = True
@@ -6055,30 +6189,38 @@ def accept_task_proposal(
             if str(task.assigned_members).strip() not in ("[]", ""):
                 has_assignee = True
 
-    explicit_onsite_pool = bool(
+    assignment_mode_req = str((payload or {}).get("assignment_mode") or "").strip().lower()
+    explicit_market = bool(
         payload and (
-            payload.get("assignment_mode") == "onsite_pool"
+            assignment_mode_req in ("market", "onsite_pool", "magasin")
+            or payload.get("publish_to_market") is True
             or payload.get("leave_in_onsite_pool") is True
         )
     )
     is_auto_assign = bool(
-        getattr(task, "auto_assign_by_workload", False) or
-        explicit_onsite_pool or
-        (payload and (
-            payload.get("auto_assign_by_workload") or
-            payload.get("is_auto_assign") or
-            payload.get("assignment_mode") == "auto"
-        ))
+        not explicit_market and (
+            getattr(task, "auto_assign_by_workload", False) or
+            (payload and (
+                payload.get("auto_assign_by_workload") or
+                payload.get("is_auto_assign") or
+                assignment_mode_req == "auto"
+            ))
+        )
     )
 
-    kept_in_onsite_pool = False
-    if explicit_onsite_pool and bool(getattr(task, "onsite_presence", True)):
-        task.auto_assign_by_workload = True
+    if bool(getattr(task, "is_collective", False)):
+        task.auto_assign_by_workload = False
+        task.assignee_id = None
+        task.locked_points = None
+        if not has_assignee:
+            task.assigned_members = json.dumps(list(DEFAULT_COLLECTIVE_MEMBERS), ensure_ascii=False)
+    elif explicit_market or (not has_assignee and not is_auto_assign):
+        # Publication directe au Magasin libre-service (uniforme : à distance ET sur place)
+        task.auto_assign_by_workload = False
         task.assigned_members = "[]"
         task.assignee_id = None
         task.assigned_reservation_id = None
-        has_assignee = False
-        kept_in_onsite_pool = True
+        task.locked_points = None
     elif not has_assignee and is_auto_assign:
         task.auto_assign_by_workload = True
         try:
@@ -6098,24 +6240,18 @@ def accept_task_proposal(
                 if m_auto:
                     task.assignee_id = m_auto.id
                 task.assigned_reservation_id = decision.get("reservation_id")
-                has_assignee = True
-            elif decision.get("keep_in_pool") and bool(getattr(task, "onsite_presence", True)):
+            else:
+                # Pas de séjour éligible : placé proprement au Magasin libre-service
                 task.assigned_members = "[]"
                 task.assignee_id = None
                 task.assigned_reservation_id = None
-                kept_in_onsite_pool = True
+                task.locked_points = None
         except Exception as auto_err:
             logger.warning(f"Erreur lors de l'auto-attribution à l'approbation: {auto_err}")
 
-    if not has_assignee and not kept_in_onsite_pool:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Assignation obligatoire : impossible d'accepter cette tâche à distance sans responsable. Veuillez désigner au moins un associé ou activer l'auto-attribution."
-        )
-
-    # Synchroniser systématiquement assignee_id (y compris pour assignation manuelle via assigned_members)
+    # Synchroniser systématiquement assignee_id (hors tâche collective)
     resolved_assignees = resolve_task_assignees(task, db)
-    if resolved_assignees and not task.assignee_id:
+    if resolved_assignees and not task.assignee_id and not bool(getattr(task, "is_collective", False)):
         task.assignee_id = resolved_assignees[0].id
 
     # Bascule le statut de la tâche de PROPOSED à EN_COURS (ou statut explicite demandé)
@@ -6123,46 +6259,53 @@ def accept_task_proposal(
     if payload and (payload.get("status") or payload.get("target_status")):
         target_status = payload.get("status") or payload.get("target_status")
     task.status = target_status
+    if not task.published_at:
+        task.published_at = datetime.utcnow()
     task.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(task)
 
-    # Déclenchement e-mail + notification cloche pour CHAQUE membre assigné lors de l'acceptation/activation
+    # Notifications sobres :
+    # - Publication au Magasin (0 assigné) ou tâche collective -> ZERO e-mail massif
+    # - Assignation directe à un associé tiers -> notification ciblée uniquement à cet associé
     dispatched_email = None
-    try:
-        domain_lbl, location_lbl, charge_lbl = format_task_email_fields(task)
-        for assignee in resolved_assignees:
-            m_email = assignee.email or f"{assignee.prenom.lower()}@sci-familiale.fr"
-            should_send_mail = bool(getattr(assignee, "notif_task_assigned", True) and assignee.email)
-            send_res = send_task_assigned_email(
-                to_email=m_email,
-                task_title=task.title,
-                domain=domain_lbl,
-                location=location_lbl,
-                priority=task.priority or "Normale",
-                charge=charge_lbl,
-                task_id=task.id,
-                assignee_name=assignee.prenom,
-                deadline=task.deadline,
-                description=task.description,
-                actually_send=should_send_mail
-            )
-            m_dispatched = send_res.get("_email_dispatched") if isinstance(send_res, dict) else None
-            if not dispatched_email and m_dispatched:
-                dispatched_email = m_dispatched
+    if not bool(getattr(task, "is_collective", False)):
+        try:
+            domain_lbl, location_lbl, charge_lbl = format_task_email_fields(task)
+            for assignee in resolved_assignees:
+                if current_user and assignee.id == current_user.id:
+                    continue
+                m_email = assignee.email or f"{assignee.prenom.lower()}@sci-familiale.fr"
+                should_send_mail = bool(getattr(assignee, "notif_task_assigned", True) and assignee.email)
+                send_res = send_task_assigned_email(
+                    to_email=m_email,
+                    task_title=task.title,
+                    domain=domain_lbl,
+                    location=location_lbl,
+                    priority=task.priority or "Normale",
+                    charge=charge_lbl,
+                    task_id=task.id,
+                    assignee_name=assignee.prenom,
+                    deadline=task.deadline,
+                    description=task.description,
+                    actually_send=should_send_mail
+                )
+                m_dispatched = send_res.get("_email_dispatched") if isinstance(send_res, dict) else None
+                if not dispatched_email and m_dispatched:
+                    dispatched_email = m_dispatched
 
-            create_internal_notification(
-                db=db,
-                member_id=assignee.id,
-                title=f"Nouvelle tâche assignée : {task.title}",
-                description=f"Une mission vous a été attribuée par la coordination ({current_user.prenom}) : {task.title}.",
-                notif_type="task",
-                link_path=f"/taches?task_id={task.id}",
-                link_id=str(task.id),
-                email_entry=m_dispatched
-            )
-    except Exception as accept_email_err:
-        logger.error(f"[EMAIL ERROR] Failed to send task assignment notification on accept: {accept_email_err}")
+                create_internal_notification(
+                    db=db,
+                    member_id=assignee.id,
+                    title=f"Nouvelle tâche assignée : {task.title}",
+                    description=f"Une mission vous a été attribuée par la coordination ({current_user.prenom}) : {task.title}.",
+                    notif_type="task",
+                    link_path=f"/taches?task_id={task.id}",
+                    link_id=str(task.id),
+                    email_entry=m_dispatched
+                )
+        except Exception as accept_email_err:
+            logger.error(f"[EMAIL ERROR] Failed to send task assignment notification on accept: {accept_email_err}")
 
     task_res_data = format_task_response(task, include_comments=True)
     if dispatched_email:
@@ -6334,73 +6477,176 @@ def submit_task_done(
     return task_res_data
 
 
-@app.post("/api/tasks/{task_id}/claim-onsite")
-def claim_task_onsite(
+def _handle_unified_task_claim(
     task_id: str,
-    payload: Optional[dict] = Body(None),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
+    payload: Optional[dict],
+    current_user: User,
+    db: Session,
+) -> Dict[str, Any]:
     """
-    Prise en charge volontaire (ou réalisation immédiate) d'une tâche sur place depuis /sejour ou la modale tâche :
-    - mode='claim' (défaut) : reprend la tâche à son nom pour la faire pendant le séjour (+ points normaux à la validation).
-    - mode='complete' : reprend la tâche ET la passe immédiatement en PENDING_VALIDATION (déjà réalisée sur place !).
-    Dans tous les cas, l'ancien titulaire éventuel est immédiatement notifié (cloche + e-mail dédié).
+    Moteur unifié du Magasin de tâches (fonctionne uniformément À DISTANCE et SUR PLACE) :
+    - mode='claim' (défaut) : prend une tâche du Magasin ou reprend celle d'un autre associé ;
+      verrouille les points courants dans `locked_points` (anti-farming).
+      Notifications sobres : ZERO e-mail si prise depuis le Magasin ; notifie uniquement l'ancien
+      titulaire en cas de reprise sur quelqu'un d'autre.
+    - mode='complete' : prend + verrouille les points + déclare terminée (`PENDING_VALIDATION` ou
+      `ARCHIVEE` si coordinateur avec direct_close=True).
+    - mode='release' : remet la tâche au Magasin libre-service (efface `locked_points`, ZERO e-mail).
+    - mode='complete_part' / 'uncomplete_part' : pour une tâche collective (`is_collective=True`),
+      coche/décoche la part individuelle de l'associé courant ; ne clôture la tâche qu'à 100 % des parts.
     """
+    ensure_tasks_shop_schema_once(engine)
     task = resolve_task_by_id_or_ref(task_id, db)
-    if not bool(getattr(task, "onsite_presence", True)):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Seules les tâches nécessitant une présence sur place peuvent être reprises depuis le tableau séjour."
-        )
 
     st_upper = (task.status or "").strip().upper()
     if st_upper not in ("EN_COURS", "A_FAIRE", "TODO"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Cette tâche n'est plus disponible pour une reprise sur place (statut actuel : {task.status})."
+            detail=f"Cette tâche n'est plus active dans le Magasin (statut actuel : {task.status})."
         )
 
     mode = str((payload or {}).get("mode") or "claim").strip().lower()
-    if mode not in ("claim", "complete"):
-        raise HTTPException(status_code=400, detail="Mode invalide (attendu : 'claim' ou 'complete').")
+    if mode not in ("claim", "complete", "release", "complete_part", "uncomplete_part"):
+        raise HTTPException(
+            status_code=400,
+            detail="Mode invalide (attendu : 'claim', 'complete', 'release', 'complete_part' ou 'uncomplete_part')."
+        )
 
     completion_notes = str((payload or {}).get("completion_notes") or "").strip() or None
+    is_onsite = bool(getattr(task, "onsite_presence", True))
+    is_coord = bool(getattr(current_user, "is_coordinator", False))
+
+    # --- MODE TÂCHE COLLECTIVE (chacun coche sa propre part, ZERO e-mail de masse) ---
+    if mode in ("complete_part", "uncomplete_part"):
+        if not bool(getattr(task, "is_collective", False)):
+            raise HTTPException(status_code=400, detail="Cette action est réservée aux tâches collectives.")
+
+        completions = parse_collective_completions(task.collective_completions)
+        # Normaliser la clé existante si le membre était déjà enregistré sous un alias
+        existing_key = None
+        u_clean = "".join(c for c in unicodedata.normalize("NFD", (current_user.prenom or "").lower()) if unicodedata.category(c) != "Mn")
+        for k in list(completions.keys()):
+            k_clean = "".join(c for c in unicodedata.normalize("NFD", k.lower()) if unicodedata.category(c) != "Mn")
+            if k_clean == u_clean or (len(u_clean) >= 3 and k_clean.startswith(u_clean)):
+                existing_key = k
+                break
+
+        if mode == "complete_part":
+            completions[existing_key or current_user.name] = datetime.utcnow().isoformat() + "Z"
+        else:
+            if existing_key:
+                completions.pop(existing_key, None)
+
+        task.collective_completions = json.dumps(completions, ensure_ascii=False)
+        coll_prog = compute_collective_progress(task)
+        done_c = coll_prog["done_count"]
+        total_c = coll_prog["total_count"]
+
+        if mode == "complete_part":
+            comment_text = f"✅ {current_user.prenom} a validé sa part ({done_c}/{total_c})."
+            if completion_notes:
+                comment_text += f"\nNote : {completion_notes}"
+            if total_c > 0 and done_c >= total_c:
+                task.status = "ARCHIVEE" if is_coord else "PENDING_VALIDATION"
+                comment_text += " Tous les associés concernés ont terminé leur part !"
+        else:
+            comment_text = f"↩️ {current_user.prenom} a décoché sa part ({done_c}/{total_c})."
+
+        task.updated_at = datetime.utcnow()
+        db.add(TaskComment(
+            task_id=task.id,
+            author_id=current_user.id,
+            author_name=current_user.name,
+            author_role=current_user.role or "Membre Associé",
+            content=comment_text,
+            reactions="{}"
+        ))
+        db.commit()
+        db.refresh(task)
+
+        res_data = format_task_response(task, include_comments=True)
+        res_data["claim_mode"] = mode
+        return res_data
+
+    # --- MODE REMISE AU MAGASIN (ZERO e-mail) ---
+    if mode == "release":
+        current_assignees = resolve_task_assignees(task, db)
+        is_owner = any(m.id == current_user.id for m in current_assignees)
+        if not is_owner and not is_coord:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Seul le titulaire actuel ou un coordinateur peut remettre cette tâche au Magasin."
+            )
+        task.assignee_id = None
+        task.assigned_members = "[]"
+        task.assigned_reservation_id = None
+        task.locked_points = None
+        task.auto_assign_by_workload = False
+        if not task.published_at:
+            task.published_at = task.created_at or datetime.utcnow()
+        task.updated_at = datetime.utcnow()
+
+        db.add(TaskComment(
+            task_id=task.id,
+            author_id=current_user.id,
+            author_name=current_user.name,
+            author_role=current_user.role or "Membre Associé",
+            content=f"🔄 {current_user.prenom} a remis cette tâche dans le Magasin libre-service.",
+            reactions="{}"
+        ))
+        db.commit()
+        db.refresh(task)
+
+        res_data = format_task_response(task, include_comments=True)
+        res_data["claim_mode"] = "release"
+        return res_data
+
+    # --- MODES 'claim' ET 'complete' (Magasin unifié À DISTANCE + SUR PLACE) ---
+    market_before = compute_task_market_value(task)
+    locked_pts = int(market_before["effective_points"])
 
     previous_assignees = [m for m in resolve_task_assignees(task, db) if m.id != current_user.id]
     primary_previous = previous_assignees[0] if previous_assignees else None
 
-    # Identifier le séjour actif ou prochain de l'associé repreneur
-    all_reservations = db.query(Reservation).all()
-    member_stays = extract_upcoming_member_stays([current_user], all_reservations)
-    my_stay = member_stays.get(current_user.name)
+    if is_onsite:
+        all_reservations = db.query(Reservation).all()
+        member_stays = extract_upcoming_member_stays([current_user], all_reservations)
+        my_stay = member_stays.get(current_user.name)
+        task.assigned_reservation_id = my_stay.get("reservation_id") if my_stay else None
+    else:
+        task.assigned_reservation_id = None
 
     task.assignee_id = current_user.id
     task.assigned_members = json.dumps([current_user.name], ensure_ascii=False)
     task.auto_assign_by_workload = False
-    task.assigned_reservation_id = my_stay.get("reservation_id") if my_stay else None
+    task.locked_points = locked_pts
     if primary_previous:
         task.taken_over_from_id = primary_previous.id
+
     if mode == "complete":
-        task.status = "PENDING_VALIDATION"
+        direct_close = bool((payload or {}).get("direct_close", False))
+        task.status = "ARCHIVEE" if (is_coord and direct_close) else "PENDING_VALIDATION"
         if completion_notes:
             task.completion_notes = completion_notes
+
     task.updated_at = datetime.utcnow()
 
-    # Commentaire de traçabilité familiale dans le fil de la tâche
     prev_names = ", ".join(m.prenom for m in previous_assignees)
+    bonus_label = f" (dont +{market_before['bonus_points']} bonus attente)" if market_before["bonus_points"] > 0 else ""
+    place_tag = " sur place" if is_onsite else ""
     if mode == "complete":
         comment_text = (
-            f"✅ {current_user.prenom} s'est occupé de cette tâche sur place"
-            + (f" (reprise à {prev_names})" if prev_names else " (depuis le vivier sur place)")
-            + " et l'a déclarée terminée."
+            f"✅ {current_user.prenom} a réalisé cette tâche{place_tag}"
+            + (f" (reprise à {prev_names})" if prev_names else " (prise au Magasin)")
+            + f" pour {locked_pts} pts{bonus_label}."
         )
         if completion_notes:
             comment_text += f"\nNote : {completion_notes}"
     else:
         comment_text = (
-            f"🤝 {current_user.prenom} a repris cette tâche sur place"
-            + (f" (précédemment confiée à {prev_names})." if prev_names else " depuis le vivier sur place.")
+            f"🤝 {current_user.prenom} a pris cette tâche{place_tag}"
+            + (f" (reprise à {prev_names})" if prev_names else " au Magasin libre-service")
+            + f" — valeur verrouillée à {locked_pts} pts{bonus_label}."
         )
 
     db.add(TaskComment(
@@ -6415,9 +6661,10 @@ def claim_task_onsite(
     db.refresh(task)
 
     dispatched_email = None
-    pts = getattr(task, "charge_points", None) or get_task_charge_points(task.complexity)
 
-    # 1. Notification obligatoire (cloche + e-mail dédié) à CHAQUE ancien titulaire
+    # Notifications sobres :
+    # 1. Si prise depuis le Magasin (previous_assignees vide) -> ZERO e-mail à la famille !
+    # 2. Si reprise sur un ancien titulaire -> prévenir UNIQUEMENT l'ancien titulaire pour le décharger.
     for prev_m in previous_assignees:
         try:
             prev_email = prev_m.email or f"{prev_m.prenom.lower()}@sci-familiale.fr"
@@ -6429,7 +6676,7 @@ def claim_task_onsite(
                 taken_over_by=current_user.prenom,
                 previous_assignee_name=prev_m.prenom,
                 mode=email_mode,
-                charge_points=pts,
+                charge_points=locked_pts,
                 completion_notes=completion_notes,
                 task_id=task.id,
                 actually_send=should_mail,
@@ -6439,11 +6686,11 @@ def claim_task_onsite(
                 dispatched_email = m_disp
 
             if mode == "complete":
-                n_title = f"Votre tâche a été gérée sur place : {task.title}"
-                n_desc = f"Bonne nouvelle ! {current_user.prenom} s'est occupé sur place de « {task.title} » à votre place (en attente de validation coordination)."
+                n_title = f"Votre tâche a été gérée : {task.title}"
+                n_desc = f"Bonne nouvelle ! {current_user.prenom} s'est occupé de « {task.title} » à votre place."
             else:
-                n_title = f"Tâche reprise sur place par {current_user.prenom} : {task.title}"
-                n_desc = f"{current_user.prenom} a repris votre tâche « {task.title} » sur place — vous en êtes déchargé{accord_fr(prev_m.prenom, '', 'e')}."
+                n_title = f"Tâche reprise par {current_user.prenom} : {task.title}"
+                n_desc = f"{current_user.prenom} a repris votre tâche « {task.title} » — vous en êtes déchargé{accord_fr(prev_m.prenom, '', 'e')}."
 
             create_internal_notification(
                 db=db,
@@ -6456,10 +6703,10 @@ def claim_task_onsite(
                 email_entry=m_disp,
             )
         except Exception as prev_err:
-            logger.error(f"[CLAIM ONSITE NOTIF ERROR] Échec notif ancien titulaire {prev_m.prenom}: {prev_err}")
+            logger.error(f"[CLAIM NOTIF ERROR] Échec notif ancien titulaire {prev_m.prenom}: {prev_err}")
 
-    # 2. En mode 'complete', notifier aussi les coordinateurs pour la validation finale
-    if mode == "complete":
+    # 3. En mode 'complete' (en attente de validation), cloche interne uniquement pour coordinateurs (e-mail seulement si opt-in explicite)
+    if mode == "complete" and task.status == "PENDING_VALIDATION":
         try:
             coordinators = db.query(Member).filter(
                 or_(
@@ -6485,22 +6732,45 @@ def claim_task_onsite(
                     db=db,
                     member_id=coord.id,
                     title=f"Validation finale requise : {task.title}",
-                    description=f"{current_user.prenom} a géré « {task.title} » sur place et demande la validation finale.",
+                    description=f"{current_user.prenom} a terminé « {task.title} » ({locked_pts} pts) et demande la validation finale.",
                     notif_type="task",
                     link_path=f"/taches?task_id={task.id}",
                     link_id=str(task.id),
                     email_entry=c_res.get("_email_dispatched") if isinstance(c_res, dict) else None,
                 )
         except Exception as coord_err:
-            logger.error(f"[CLAIM ONSITE COORD ERROR] {coord_err}")
+            logger.error(f"[CLAIM COORD ERROR] {coord_err}")
 
     res_data = format_task_response(task, include_comments=True)
     res_data["claim_mode"] = mode
+    res_data["locked_points"] = locked_pts
     res_data["notified_previous_assignees"] = [m.prenom for m in previous_assignees]
     if dispatched_email:
         res_data["_email_dispatched"] = dispatched_email
         res_data["email_dispatched"] = dispatched_email
     return res_data
+
+
+@app.post("/api/tasks/{task_id}/claim")
+def claim_task_unified(
+    task_id: str,
+    payload: Optional[dict] = Body(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Point d'entrée unifié du Magasin de tâches (à distance ET sur place)."""
+    return _handle_unified_task_claim(task_id=task_id, payload=payload, current_user=current_user, db=db)
+
+
+@app.post("/api/tasks/{task_id}/claim-onsite")
+def claim_task_onsite(
+    task_id: str,
+    payload: Optional[dict] = Body(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Alias rétrocompatible vers le Magasin de tâches unifié."""
+    return _handle_unified_task_claim(task_id=task_id, payload=payload, current_user=current_user, db=db)
 
 
 def sync_onsite_presence_tasks(
