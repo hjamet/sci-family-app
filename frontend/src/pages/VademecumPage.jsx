@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, Link } from 'react-router-dom';
 import { BookOpen, Search, Plus, Trash2 } from 'lucide-react';
 import {
   fetchVademecum,
@@ -27,11 +27,16 @@ import {
 } from '../api';
 import {
   getUrgencyRank,
+  getTaskUrgencyScore,
   getDifficultyPoints,
   isTaskOnsite,
   isTaskInMarket,
   isTaskInOnsitePool,
   getTaskPointsMeta,
+  formatPointsFr,
+  getTaskCardVisualTone,
+  hasUserDoneCollectivePart,
+  isUserCollectiveParticipant,
 } from '../utils/taskTaxonomy';
 import ThermalMasterSwitch from '../components/common/ThermalMasterSwitch';
 import CategoryManageModal, { COLOR_OPTIONS, EMOJI_PRESETS } from '../components/common/CategoryManageModal';
@@ -1056,14 +1061,21 @@ export default function VademecumPage({ properties, currentUser, reservations = 
   const [isDhwActive, setIsDhwActive] = useState(false);
   const [dhwTarget, setDhwTarget] = useState(52.0);
 
+  const THERMAL_AUTOCOMMIT_SECONDS = 60;
   const [poolTarget, setPoolTarget] = useState(27.0);
-  const poolTempDebounceRef = useRef(null);
-  const heatingTempDebounceRef = useRef(null);
   const toggleRecheckTimeoutsRef = useRef([]);
   const lastRefreshAtRef = useRef(Date.now());
   const [isPoolPumpActive, setIsPoolPumpActive] = useState(true);
   const [isPoolHeatingActive, setIsPoolHeatingActive] = useState(false);
   const [savingThermal, setSavingThermal] = useState(false);
+  const [pendingThermalSeconds, setPendingThermalSeconds] = useState(null);
+  const pendingThermalSecondsRef = useRef(null);
+  const committedThermalRef = useRef(null);
+  const thermalCommittingRef = useRef(false);
+
+  useEffect(() => {
+    pendingThermalSecondsRef.current = pendingThermalSeconds;
+  }, [pendingThermalSeconds]);
 
   const isRadioDown = Boolean(
     klereoRadioAlert ||
@@ -1117,6 +1129,15 @@ export default function VademecumPage({ properties, currentUser, reservations = 
         setFuelHistory(fuelRes);
       }
 
+      // Snapshot serveur de référence pour la détection des changements différés (60 s + Reset)
+      let syncedHeatingActive = isHeatingActive;
+      let syncedComfortTarget = heatingComfortTarget;
+      let syncedDhwActive = isDhwActive;
+      let syncedDhwTarget = dhwTarget;
+      let syncedPumpActive = isPoolPumpActive;
+      let syncedPoolHeatingActive = isPoolHeatingActive;
+      let syncedPoolTarget = poolTarget;
+
       // ViCare Telemetry & Fail-fast (Données réelles 100% dynamiques)
       if (heatRes && !heatRes.error) {
         setHeatingStatus(heatRes);
@@ -1126,10 +1147,12 @@ export default function VademecumPage({ properties, currentUser, reservations = 
         const dhwActive = heatRes.is_dhw_active != null
           ? Boolean(heatRes.is_dhw_active)
           : (heatRes.dhw_target_temperature != null && heatRes.dhw_target_temperature > 20.0);
-        setIsDhwActive(dhwActive);
+        syncedDhwActive = dhwActive;
+        if (pendingThermalSecondsRef.current == null) setIsDhwActive(dhwActive);
 
         if (heatRes.dhw_target_temperature != null && heatRes.dhw_target_temperature > 20.0) {
-          setDhwTarget(heatRes.dhw_target_temperature);
+          syncedDhwTarget = heatRes.dhw_target_temperature;
+          if (pendingThermalSecondsRef.current == null) setDhwTarget(heatRes.dhw_target_temperature);
         }
 
         // Heating active state (Matrice Unifiée)
@@ -1140,16 +1163,19 @@ export default function VademecumPage({ properties, currentUser, reservations = 
           const m = (heatRes.active_mode || '').toLowerCase();
           heatingActive = m === 'dhwandheating' || m === 'forcednormal';
         }
-        setIsHeatingActive(heatingActive);
+        syncedHeatingActive = heatingActive;
+        if (pendingThermalSecondsRef.current == null) setIsHeatingActive(heatingActive);
 
         // Confort Target (en fonctionnement)
         const comfortVal = heatRes.comfort_temperature != null
           ? heatRes.comfort_temperature
           : heatRes.heating_comfort_temperature;
         if (comfortVal != null && comfortVal > 15.0) {
-          setHeatingComfortTarget(comfortVal);
+          syncedComfortTarget = comfortVal;
+          if (pendingThermalSecondsRef.current == null) setHeatingComfortTarget(comfortVal);
         } else if (heatRes.target_temperature != null && heatRes.target_temperature > 15.0) {
-          setHeatingComfortTarget(heatRes.target_temperature);
+          syncedComfortTarget = heatRes.target_temperature;
+          if (pendingThermalSecondsRef.current == null) setHeatingComfortTarget(heatRes.target_temperature);
         }
 
         // Frost Target (à l'arrêt)
@@ -1174,9 +1200,11 @@ export default function VademecumPage({ properties, currentUser, reservations = 
           setKlereoRadioAlert(null);
         }
         if (poolRes.pool_comfort_target != null && poolRes.pool_comfort_target >= 15.0) {
-          setPoolTarget(poolRes.pool_comfort_target);
+          syncedPoolTarget = poolRes.pool_comfort_target;
+          if (pendingThermalSecondsRef.current == null) setPoolTarget(poolRes.pool_comfort_target);
         } else if (poolRes.target_temperature != null && poolRes.target_temperature >= 15.0) {
-          setPoolTarget(poolRes.target_temperature);
+          syncedPoolTarget = poolRes.target_temperature;
+          if (pendingThermalSecondsRef.current == null) setPoolTarget(poolRes.target_temperature);
         }
 
         const pumpActive = poolRes.is_pump_active != null
@@ -1184,7 +1212,8 @@ export default function VademecumPage({ properties, currentUser, reservations = 
           : (poolRes.filtration_state
               ? !poolRes.filtration_state.toLowerCase().includes('arrêt') && !poolRes.filtration_state.toLowerCase().includes('arret') && !poolRes.filtration_state.toLowerCase().includes('off')
               : true);
-        setIsPoolPumpActive(pumpActive);
+        syncedPumpActive = pumpActive;
+        if (pendingThermalSecondsRef.current == null) setIsPoolPumpActive(pumpActive);
 
         const pacActive = poolRes.is_heating_active != null
           ? Boolean(poolRes.is_heating_active)
@@ -1193,7 +1222,8 @@ export default function VademecumPage({ properties, currentUser, reservations = 
               : (poolRes.pac_state
                   ? poolRes.pac_state.toLowerCase().includes('chauffe') || poolRes.pac_state.toLowerCase().includes('marche') || poolRes.pac_state.toLowerCase().includes('actif')
                   : false));
-        setIsPoolHeatingActive(pacActive);
+        syncedPoolHeatingActive = pacActive;
+        if (pendingThermalSecondsRef.current == null) setIsPoolHeatingActive(pacActive);
       } else {
         setPiscineStatus(null);
         const errMsg = poolResResult.status === 'rejected'
@@ -1203,6 +1233,18 @@ export default function VademecumPage({ properties, currentUser, reservations = 
         if (errMsg.toLowerCase().includes('injoignable') || errMsg.toLowerCase().includes('radio') || errMsg.toLowerCase().includes('k-link') || errMsg.toLowerCase().includes('coffret')) {
           setKlereoRadioAlert(`⚠️ Liaison radio K-Link injoignable : le coffret physique au local technique ne répond pas.`);
         }
+      }
+
+      if (pendingThermalSecondsRef.current == null) {
+        committedThermalRef.current = {
+          isHeatingActive: syncedHeatingActive,
+          heatingComfortTarget: syncedComfortTarget,
+          isDhwActive: syncedDhwActive,
+          dhwTarget: syncedDhwTarget,
+          isPoolPumpActive: syncedPumpActive,
+          isPoolHeatingActive: syncedPoolHeatingActive,
+          poolTarget: syncedPoolTarget,
+        };
       }
 
       // Tasks (Annotation 7 : Déduplication et purge des tâches inventées)
@@ -1297,33 +1339,44 @@ export default function VademecumPage({ properties, currentUser, reservations = 
           setHeatingStatus(freshHeat);
           setHeatingError(null);
 
-          const dhwActive = freshHeat.is_dhw_active != null
-            ? Boolean(freshHeat.is_dhw_active)
-            : (freshHeat.dhw_target_temperature != null && freshHeat.dhw_target_temperature > 20.0);
-          setIsDhwActive(dhwActive);
+          if (pendingThermalSecondsRef.current == null) {
+            const dhwActive = freshHeat.is_dhw_active != null
+              ? Boolean(freshHeat.is_dhw_active)
+              : (freshHeat.dhw_target_temperature != null && freshHeat.dhw_target_temperature > 20.0);
+            setIsDhwActive(dhwActive);
 
-          let heatingActive = false;
-          if (freshHeat.is_heating_active != null) {
-            heatingActive = Boolean(freshHeat.is_heating_active);
-          } else if (freshHeat.active_mode) {
-            const m = (freshHeat.active_mode || '').toLowerCase();
-            heatingActive = m === 'dhwandheating' || m === 'forcednormal';
-          }
-          setIsHeatingActive(heatingActive);
+            let heatingActive = false;
+            if (freshHeat.is_heating_active != null) {
+              heatingActive = Boolean(freshHeat.is_heating_active);
+            } else if (freshHeat.active_mode) {
+              const m = (freshHeat.active_mode || '').toLowerCase();
+              heatingActive = m === 'dhwandheating' || m === 'forcednormal';
+            }
+            setIsHeatingActive(heatingActive);
 
-          if (!heatingTempDebounceRef.current) {
             const settingsData = settingsResResult.status === 'fulfilled' ? settingsResResult.value : null;
+            let nextComfort = null;
             if (settingsData?.target_temperature && settingsData.target_temperature >= 15.0) {
-              setHeatingComfortTarget(settingsData.target_temperature);
+              nextComfort = settingsData.target_temperature;
             } else {
               const comfortVal = freshHeat.comfort_temperature != null
                 ? freshHeat.comfort_temperature
                 : freshHeat.heating_comfort_temperature;
               if (comfortVal != null && comfortVal >= 15.0) {
-                setHeatingComfortTarget(comfortVal);
+                nextComfort = comfortVal;
               } else if (freshHeat.target_temperature != null && freshHeat.target_temperature >= 15.0) {
-                setHeatingComfortTarget(freshHeat.target_temperature);
+                nextComfort = freshHeat.target_temperature;
               }
+            }
+            if (nextComfort != null) setHeatingComfortTarget(nextComfort);
+
+            if (committedThermalRef.current) {
+              committedThermalRef.current = {
+                ...committedThermalRef.current,
+                isHeatingActive: heatingActive,
+                isDhwActive: dhwActive,
+                ...(nextComfort != null ? { heatingComfortTarget: nextComfort } : {}),
+              };
             }
           }
         }
@@ -1361,8 +1414,6 @@ export default function VademecumPage({ properties, currentUser, reservations = 
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
-      if (heatingTempDebounceRef.current) clearTimeout(heatingTempDebounceRef.current);
-      if (poolTempDebounceRef.current) clearTimeout(poolTempDebounceRef.current);
       if (toggleRecheckTimeoutsRef.current) {
         toggleRecheckTimeoutsRef.current.forEach((t) => clearTimeout(t));
         toggleRecheckTimeoutsRef.current = [];
@@ -1370,462 +1421,227 @@ export default function VademecumPage({ properties, currentUser, reservations = 
     };
   }, []);
 
+  // =========================================================================
+  // PRISE EN CHARGE AUTOMATIQUE DES MODIFICATIONS THERMIQUES APRÈS 60 s + RESET
+  // =========================================================================
+  const getCurrentThermalSnapshot = () => ({
+    isHeatingActive,
+    heatingComfortTarget,
+    isDhwActive,
+    dhwTarget,
+    isPoolPumpActive,
+    isPoolHeatingActive,
+    poolTarget,
+  });
+
+  const thermalSnapshotsDiffer = (a, b) => {
+    if (!a || !b) return false;
+    return (
+      Boolean(a.isHeatingActive) !== Boolean(b.isHeatingActive) ||
+      Number(a.heatingComfortTarget) !== Number(b.heatingComfortTarget) ||
+      Boolean(a.isDhwActive) !== Boolean(b.isDhwActive) ||
+      Number(a.dhwTarget) !== Number(b.dhwTarget) ||
+      Boolean(a.isPoolPumpActive) !== Boolean(b.isPoolPumpActive) ||
+      Boolean(a.isPoolHeatingActive) !== Boolean(b.isPoolHeatingActive) ||
+      Number(a.poolTarget) !== Number(b.poolTarget)
+    );
+  };
+
+  const stageThermalChange = (patch) => {
+    const currentSnap = getCurrentThermalSnapshot();
+    const baseline = committedThermalRef.current || currentSnap;
+    if (!committedThermalRef.current) {
+      committedThermalRef.current = baseline;
+    }
+    const nextSnap = { ...currentSnap, ...patch };
+
+    if ('isHeatingActive' in patch) setIsHeatingActive(patch.isHeatingActive);
+    if ('heatingComfortTarget' in patch) setHeatingComfortTarget(patch.heatingComfortTarget);
+    if ('isDhwActive' in patch) setIsDhwActive(patch.isDhwActive);
+    if ('dhwTarget' in patch) setDhwTarget(patch.dhwTarget);
+    if ('isPoolPumpActive' in patch) setIsPoolPumpActive(patch.isPoolPumpActive);
+    if ('isPoolHeatingActive' in patch) setIsPoolHeatingActive(patch.isPoolHeatingActive);
+    if ('poolTarget' in patch) setPoolTarget(patch.poolTarget);
+
+    if (thermalSnapshotsDiffer(nextSnap, baseline)) {
+      setPendingThermalSeconds(THERMAL_AUTOCOMMIT_SECONDS);
+    } else {
+      setPendingThermalSeconds(null);
+    }
+  };
+
+  const handleResetPendingThermal = () => {
+    const baseline = committedThermalRef.current;
+    setPendingThermalSeconds(null);
+    if (baseline) {
+      setIsHeatingActive(baseline.isHeatingActive);
+      setHeatingComfortTarget(baseline.heatingComfortTarget);
+      setIsDhwActive(baseline.isDhwActive);
+      setDhwTarget(baseline.dhwTarget);
+      setIsPoolPumpActive(baseline.isPoolPumpActive);
+      setIsPoolHeatingActive(baseline.isPoolHeatingActive);
+      setPoolTarget(baseline.poolTarget);
+    }
+    showToast('Modifications annulées — aucune commande transmise.');
+  };
+
   const handleHeatingComfortChange = (delta) => {
     const nextVal = Math.round((heatingComfortTarget + delta) * 10) / 10;
     if (nextVal < 15.0 || nextVal > 24.0) {
-      if (nextVal > 24.0) {
-        showToast('Consigne maximale autorisée : 24.0°C.');
-      }
+      if (nextVal > 24.0) showToast('Consigne maximale autorisée : 24.0 °C.');
       return;
     }
-    setHeatingComfortTarget(nextVal);
-
-    if (heatingTempDebounceRef.current) {
-      clearTimeout(heatingTempDebounceRef.current);
-    }
-
-    heatingTempDebounceRef.current = setTimeout(async () => {
-      try {
-        const targetMode = isHeatingActive
-          ? 'dhwAndHeating'
-          : (isDhwActive ? 'dhw' : 'standby');
-        const author = resolveCurrentUserFullName(currentUser);
-        await saveHeatingSettings({
-          target_temperature: nextVal,
-          is_heating_active: isHeatingActive,
-          frost_temperature: heatingFrostTarget,
-          is_dhw_active: isDhwActive,
-          dhw_target_temperature: dhwTarget,
-          mode: targetMode,
-          author_name: author,
-        });
-        const freshHeat = await fetchHeatingStatus({ forceRefresh: true });
-        if (freshHeat && !freshHeat.error) {
-          setHeatingStatus(freshHeat);
-        } else {
-          setHeatingStatus((prev) => (prev ? { ...prev, target_temperature: nextVal, target_temp: nextVal } : prev));
-        }
-      } catch (err) {
-        showToast(`Erreur enregistrement consigne chauffage : ${parseApiError(err)}`);
-      } finally {
-        heatingTempDebounceRef.current = null;
-      }
-    }, 2500);
+    stageThermalChange({ heatingComfortTarget: nextVal });
   };
 
-  const handleDhwChange = async (delta) => {
+  const handleDhwChange = (delta) => {
     const nextVal = Math.round((dhwTarget + delta) * 10) / 10;
     if (delta > 0 && dhwTarget >= 60.0) {
-      showToast('Consigne maximale autorisée pour le chauffe-eau : 60.0°C.');
+      showToast('Consigne maximale autorisée pour le chauffe-eau : 60.0 °C.');
       return;
     }
     if (nextVal < 40.0) return;
-    setDhwTarget(nextVal);
-    if (isDhwActive) {
-      try {
-        const freshHeat = await setDhwTemperature(nextVal);
-        if (freshHeat && !freshHeat.error) {
-          setHeatingStatus(freshHeat);
-        }
-      } catch (_) {}
-    }
+    stageThermalChange({ dhwTarget: nextVal });
   };
 
   const handlePoolChange = (delta) => {
     const nextVal = Math.round((poolTarget + delta) * 10) / 10;
     if (nextVal < 15.0 || nextVal > 32.0) return;
-    setPoolTarget(nextVal);
-
-    if (poolTempDebounceRef.current) {
-      clearTimeout(poolTempDebounceRef.current);
-    }
-
-    poolTempDebounceRef.current = setTimeout(async () => {
-      try {
-        const res = await setPoolTemperature(nextVal, resolveCurrentUserFullName(currentUser));
-        if (res) {
-          setPiscineStatus((prev) => ({
-            ...(prev || {}),
-            ...res,
-            pending_sync: res.pending_sync || (res.queued_for_retry ? { has_pending: true, target_temp: nextVal } : prev?.pending_sync),
-          }));
-          if (res?.pool_comfort_target != null) {
-            setPoolTarget(res.pool_comfort_target);
-          }
-          if (res.queued_for_retry) {
-            showToast("⏳ Consigne enregistrée en file d'attente (liaison radio piscine interrompue).");
-          }
-        }
-        showToast(`Consigne piscine synchronisée sur Klereo : ${nextVal.toFixed(1)}°C 🎯`);
-        setTimeout(async () => {
-          try {
-            const freshPool = await fetchPiscineStatus({ forceRefresh: true });
-            if (freshPool && !freshPool.error) {
-              setPiscineStatus(freshPool);
-              if (freshPool.pool_comfort_target != null) {
-                setPoolTarget(freshPool.pool_comfort_target);
-              }
-            }
-          } catch (_) {}
-        }, 5000);
-      } catch (err) {
-        const parsedErr = parseApiError(err, 'Erreur lors de la modification de la consigne piscine Klereo');
-        showToast(`⚠️ Échec réglage piscine : ${parsedErr}`);
-        const errLower = parsedErr.toLowerCase();
-        if (errLower.includes('injoignable') || errLower.includes('radio') || errLower.includes('k-link') || errLower.includes('coffret')) {
-          setKlereoRadioAlert(`⚠️ Échec réglage consigne Klereo (${nextVal.toFixed(1)}°C) : ${parsedErr}`);
-        }
-        if (piscineStatus?.pool_comfort_target != null) {
-          setPoolTarget(piscineStatus.pool_comfort_target);
-        } else if (piscineStatus?.target_temperature != null) {
-          setPoolTarget(piscineStatus.target_temperature);
-        }
-      }
-    }, 600);
+    stageThermalChange({ poolTarget: nextVal });
   };
 
-  // Bascule du switch Marche/Arrêt Chauffage avec boucle fermée et réconciliation télémétrique réelle
-  const handleToggleHeating = async (targetActive) => {
-    setIsHeatingActive(targetActive);
+  const handleToggleHeating = (targetActive) => {
+    stageThermalChange({ isHeatingActive: targetActive });
+  };
+
+  const handleToggleDhw = (targetActive) => {
+    stageThermalChange({ isDhwActive: targetActive });
+  };
+
+  const handleTogglePoolPump = (targetActive) => {
+    stageThermalChange({ isPoolPumpActive: targetActive });
+  };
+
+  const handleTogglePoolHeating = (targetActive) => {
+    stageThermalChange({ isPoolHeatingActive: targetActive });
+  };
+
+  // Envoi automatique consolidé à l'expiration du compte à rebours (60 s sans retouche)
+  const commitPendingThermalChanges = async () => {
+    if (thermalCommittingRef.current) return;
+    thermalCommittingRef.current = true;
+    const baseline = committedThermalRef.current || getCurrentThermalSnapshot();
+    const targetSnap = getCurrentThermalSnapshot();
+
+    const heatingChanged = (
+      Boolean(targetSnap.isHeatingActive) !== Boolean(baseline.isHeatingActive) ||
+      Number(targetSnap.heatingComfortTarget) !== Number(baseline.heatingComfortTarget) ||
+      Boolean(targetSnap.isDhwActive) !== Boolean(baseline.isDhwActive) ||
+      Number(targetSnap.dhwTarget) !== Number(baseline.dhwTarget)
+    );
+    const poolChanged = (
+      Boolean(targetSnap.isPoolPumpActive) !== Boolean(baseline.isPoolPumpActive) ||
+      Boolean(targetSnap.isPoolHeatingActive) !== Boolean(baseline.isPoolHeatingActive) ||
+      Number(targetSnap.poolTarget) !== Number(baseline.poolTarget)
+    );
+
+    setPendingThermalSeconds(null);
+    if (!heatingChanged && !poolChanged) {
+      thermalCommittingRef.current = false;
+      return;
+    }
+
     setSavingThermal(true);
     try {
-      const targetMode = targetActive
-        ? 'dhwAndHeating'
-        : (isDhwActive ? 'dhw' : 'standby');
+      const author = resolveCurrentUserFullName(currentUser);
 
-      await saveHeatingSettings({
-        is_heating_active: targetActive,
-        target_temperature: heatingComfortTarget,
-        frost_temperature: heatingFrostTarget,
-        is_dhw_active: isDhwActive,
-        dhw_target_temperature: dhwTarget,
-        mode: targetMode,
-        author_name: resolveCurrentUserFullName(currentUser),
-        details: targetActive
-          ? `Chauffage ViCare activé en Marche (Confort ${heatingComfortTarget.toFixed(1)}°C)`
-          : `Chauffage ViCare mis à l'Arrêt (En veille, antigel auto)`
-      });
+      if (heatingChanged) {
+        const targetMode = targetSnap.isHeatingActive
+          ? 'dhwAndHeating'
+          : (targetSnap.isDhwActive ? 'dhw' : 'standby');
 
-      try {
-        const immediateHeat = await fetchHeatingStatus({ forceRefresh: true });
-        if (immediateHeat && !immediateHeat.error) {
-          setHeatingStatus(immediateHeat);
-          setHeatingError(null);
-        }
-      } catch (_) {}
-
-      // Notification immédiate positive et explicite
-      showToast(
-        targetActive
-          ? `Commande transmise à la chaudière : allumage Confort ${heatingComfortTarget.toFixed(1)}°C (synchronisation ~30-60s) 🔥`
-          : `Commande transmise à la chaudière : arrêt (mise en veille, antigel auto) 🛑`
-      );
-
-      // Relectures en tâche de fond pour synchroniser la télémétrie ViCare (8s confirmation, 15s et 45s suivi allumage brûleur)
-      const triggerHeatingRecheck = (delayMs, isInitialConfirm = false) => {
-        const tid = setTimeout(async () => {
-          try {
-            const freshHeat = await fetchHeatingStatus({ forceRefresh: true, force: true, refresh: true });
-            if (freshHeat && !freshHeat.error) {
-              setHeatingStatus(freshHeat);
-              setHeatingError(null);
-              let realActive = false;
-              if (freshHeat.is_heating_active != null) {
-                realActive = Boolean(freshHeat.is_heating_active);
-              } else if (freshHeat.active_mode) {
-                const m = (freshHeat.active_mode || '').toLowerCase();
-                realActive = m === 'dhwandheating' || m === 'forcednormal';
-              }
-              if (realActive === targetActive) {
-                setIsHeatingActive(realActive);
-                if (isInitialConfirm) {
-                  showToast(
-                    realActive
-                      ? `Chauffage confirmé en marche : Mode Confort ${heatingComfortTarget.toFixed(1)}°C 🔥`
-                      : `Chauffage confirmé à l'arrêt : En veille (antigel auto) 🛑`
-                  );
-                }
-              }
-            }
-          } catch (_) {}
-        }, delayMs);
-        toggleRecheckTimeoutsRef.current.push(tid);
-      };
-
-      triggerHeatingRecheck(8000, true);
-      triggerHeatingRecheck(15000, false);
-      triggerHeatingRecheck(45000, false);
-    } catch (err) {
-      setIsHeatingActive(!targetActive);
-      showToast(`Erreur liaison chaudière : ${parseApiError(err)}`);
-    } finally {
-      setSavingThermal(false);
-    }
-  };
-
-  // Bascule du switch Marche/Arrêt Eau Chaude Sanitaire avec boucle fermée et réconciliation télémétrique réelle
-  const handleToggleDhw = async (targetActive) => {
-    setIsDhwActive(targetActive);
-    setSavingThermal(true);
-    try {
-      const targetMode = isHeatingActive
-        ? 'dhwAndHeating'
-        : (targetActive ? 'dhw' : 'standby');
-
-      await saveHeatingSettings({
-        is_heating_active: isHeatingActive,
-        target_temperature: heatingComfortTarget,
-        frost_temperature: heatingFrostTarget,
-        is_dhw_active: targetActive,
-        dhw_target_temperature: dhwTarget,
-        mode: targetMode,
-        author_name: resolveCurrentUserFullName(currentUser),
-        details: targetActive
-          ? `Eau Chaude (250L) activée en Marche (Chauffe cible ${dhwTarget.toFixed(1)}°C)`
-          : `Eau Chaude (250L) mise à l'arrêt (veille antigel auto)`
-      });
-
-      try {
-        const immediateHeat = await fetchHeatingStatus({ forceRefresh: true });
-        if (immediateHeat && !immediateHeat.error) {
-          setHeatingStatus(immediateHeat);
-          setHeatingError(null);
-        }
-      } catch (_) {}
-
-      // Notification immédiate positive et explicite
-      showToast(
-        targetActive
-          ? `Commande eau chaude transmise : chauffe cible ${dhwTarget.toFixed(1)}°C (allumage en cours...) 🔥`
-          : `Commande transmise : coupure eau chaude sanitaire 🛑`
-      );
-
-      // Relectures en tâche de fond pour synchroniser la télémétrie ViCare (8s confirmation, 15s et 45s suivi allumage brûleur)
-      const triggerDhwRecheck = (delayMs, isInitialConfirm = false) => {
-        const tid = setTimeout(async () => {
-          try {
-            const freshHeat = await fetchHeatingStatus({ forceRefresh: true, force: true, refresh: true });
-            if (freshHeat && !freshHeat.error) {
-              setHeatingStatus(freshHeat);
-              setHeatingError(null);
-              const realDhwActive = freshHeat.is_dhw_active != null
-                ? Boolean(freshHeat.is_dhw_active)
-                : (freshHeat.dhw_target_temperature != null && freshHeat.dhw_target_temperature > 20.0);
-              if (realDhwActive === targetActive) {
-                setIsDhwActive(realDhwActive);
-                if (isInitialConfirm) {
-                  showToast(
-                    realDhwActive
-                      ? `Eau Chaude confirmée en marche (Cible : ${dhwTarget.toFixed(1)}°C) 🔥`
-                      : `Eau Chaude confirmée à l'arrêt 🛑`
-                  );
-                }
-              }
-            }
-          } catch (_) {}
-        }, delayMs);
-        toggleRecheckTimeoutsRef.current.push(tid);
-      };
-
-      triggerDhwRecheck(8000, true);
-      triggerDhwRecheck(15000, false);
-      triggerDhwRecheck(45000, false);
-    } catch (err) {
-      setIsDhwActive(!targetActive);
-      showToast(`Erreur liaison eau chaude : ${parseApiError(err)}`);
-    } finally {
-      setSavingThermal(false);
-    }
-  };
-
-  // Bascule du switch Marche/Arrêt Pompe de filtration avec boucle fermée et réconciliation télémétrique réelle
-  const handleTogglePoolPump = async (targetActive) => {
-    setIsPoolPumpActive(targetActive);
-    setSavingThermal(true);
-    try {
-      const res = await setPoolPumpMode(targetActive, resolveCurrentUserFullName(currentUser));
-      if (res) {
-        setPiscineStatus((prev) => ({
-          ...(prev || {}),
-          ...res,
-          pending_sync: res.pending_sync || (res.queued_for_retry ? { has_pending: true, filtration_active: targetActive } : prev?.pending_sync),
-        }));
-        if (res.queued_for_retry) {
-          showToast("⏳ Consigne enregistrée en file d'attente (liaison radio piscine interrompue).");
-        }
-      }
-      showToast(
-        targetActive
-          ? 'Commande transmise à la filtration Klereo : pompe en marche 🌊'
-          : 'Commande transmise à la filtration Klereo : arrêt de la pompe 🛑'
-      );
-
-      // Relecture asynchrone Klereo
-      setTimeout(async () => {
-        try {
-          const freshPool = await fetchPiscineStatus({ forceRefresh: true, force: true, refresh: true });
-          if (freshPool && !freshPool.error) {
-            setPiscineStatus(freshPool);
-            setPiscineError(null);
-            const realPumpActive = freshPool.is_pump_active != null
-              ? Boolean(freshPool.is_pump_active)
-              : (freshPool.filtration_state
-                  ? !freshPool.filtration_state.toLowerCase().includes('arrêt') && !freshPool.filtration_state.toLowerCase().includes('arret') && !freshPool.filtration_state.toLowerCase().includes('off')
-                  : true);
-            if (realPumpActive === targetActive) {
-              setIsPoolPumpActive(realPumpActive);
-              showToast(
-                realPumpActive
-                  ? 'Pompe de filtration confirmée en marche 🌊'
-                  : 'Pompe de filtration confirmée à l\'arrêt 🛑'
-              );
-            }
-          }
-        } catch (_) {}
-      }, 6000);
-    } catch (err) {
-      setIsPoolPumpActive(!targetActive);
-      const parsedErr = parseApiError(err);
-      if (parsedErr.toLowerCase().includes('injoignable') || parsedErr.toLowerCase().includes('radio') || parsedErr.toLowerCase().includes('k-link') || parsedErr.toLowerCase().includes('coffret')) {
-        setKlereoRadioAlert(`⚠️ Liaison radio K-Link injoignable : le coffret physique au local technique ne répond pas. (${parsedErr})`);
-      }
-      showToast(`Avertissement piscine : ${parsedErr}`);
-    } finally {
-      setSavingThermal(false);
-    }
-  };
-
-  // Bascule du switch Marche/Arrêt Chauffage Piscine (PAC) avec boucle fermée et réconciliation télémétrique réelle
-  const handleTogglePoolHeating = async (targetActive) => {
-    setIsPoolHeatingActive(targetActive);
-    setSavingThermal(true);
-    try {
-      const res = await setPoolHeatingMode(targetActive, targetActive ? poolTarget : undefined, resolveCurrentUserFullName(currentUser));
-      if (res) {
-        setPiscineStatus((prev) => ({
-          ...(prev || {}),
-          ...res,
-          pending_sync: res.pending_sync || (res.queued_for_retry ? { has_pending: true, target_temp: poolTarget, heating_active: targetActive } : prev?.pending_sync),
-        }));
-        if (res.queued_for_retry) {
-          showToast("⏳ Consigne enregistrée en file d'attente (liaison radio piscine interrompue).");
-        }
-      }
-      showToast(
-        targetActive
-          ? `Commande transmise à la PAC Klereo : chauffe vers ${poolTarget.toFixed(1)}°C (en cours) 🔥`
-          : 'Commande transmise à la PAC Klereo : arrêt du chauffage piscine ❄️'
-      );
-
-      // Relecture asynchrone Klereo
-      setTimeout(async () => {
-        try {
-          const freshPool = await fetchPiscineStatus({ forceRefresh: true, force: true, refresh: true });
-          if (freshPool && !freshPool.error) {
-            setPiscineStatus(freshPool);
-            setPiscineError(null);
-            const realHeatingActive = freshPool.is_heating_active != null
-              ? Boolean(freshPool.is_heating_active)
-              : (freshPool.pac_active != null
-                  ? Boolean(freshPool.pac_active)
-                  : (freshPool.pac_state
-                      ? freshPool.pac_state.toLowerCase().includes('chauffe') || freshPool.pac_state.toLowerCase().includes('marche') || freshPool.pac_state.toLowerCase().includes('actif')
-                      : false));
-            if (realHeatingActive === targetActive) {
-              setIsPoolHeatingActive(realHeatingActive);
-              showToast(
-                realHeatingActive
-                  ? 'Chauffage PAC piscine confirmé en marche 🔥'
-                  : 'Chauffage PAC piscine confirmé à l\'arrêt ❄️'
-              );
-            }
-          }
-        } catch (_) {}
-      }, 6000);
-    } catch (err) {
-      setIsPoolHeatingActive(!targetActive);
-      const parsedErr = parseApiError(err);
-      if (parsedErr.toLowerCase().includes('injoignable') || parsedErr.toLowerCase().includes('radio') || parsedErr.toLowerCase().includes('k-link') || parsedErr.toLowerCase().includes('coffret')) {
-        setKlereoRadioAlert(`⚠️ Liaison radio K-Link injoignable : le coffret physique au local technique ne répond pas. (${parsedErr})`);
-      }
-      showToast(`Avertissement piscine : ${parsedErr}`);
-    } finally {
-      setSavingThermal(false);
-    }
-  };
-
-  // Enregistrement consolidé de tous les réglages thermiques (Annotation 2)
-  const handleSaveThermalSettings = async () => {
-    try {
-      setSavingThermal(true);
-      await saveHeatingSettings({
-        is_heating_active: isHeatingActive,
-        target_temperature: heatingComfortTarget,
-        frost_temperature: heatingFrostTarget,
-        is_dhw_active: isDhwActive,
-        dhw_target_temperature: dhwTarget,
-        mode: isHeatingActive ? 'dhwAndHeating' : 'dhw',
-        author_name: resolveCurrentUserFullName(currentUser),
-        details: `Réglages consolidés : Chauffage ${isHeatingActive ? `Marche (${heatingComfortTarget.toFixed(1)}°C)` : 'En veille (antigel auto)'}, ECS ${isDhwActive ? `Marche (${dhwTarget.toFixed(1)}°C)` : 'Arrêt (veille antigel auto)'}`
-      });
-
-      try {
-        await savePoolSettings({
-          target_temperature: poolTarget,
-          filtration_mode: isPoolPumpActive ? 'auto' : 'arret',
-          mode: isPoolHeatingActive ? 'on' : 'off',
-          author_name: resolveCurrentUserFullName(currentUser),
-          details: `Réglages consolidés piscine : Pompe ${isPoolPumpActive ? 'Auto' : 'Arrêt'}, PAC ${isPoolHeatingActive ? `Marche (${poolTarget.toFixed(1)}°C)` : 'Arrêt (Hivernage actif)'}`
+        await saveHeatingSettings({
+          is_heating_active: targetSnap.isHeatingActive,
+          target_temperature: targetSnap.heatingComfortTarget,
+          frost_temperature: heatingFrostTarget,
+          is_dhw_active: targetSnap.isDhwActive,
+          dhw_target_temperature: targetSnap.dhwTarget,
+          mode: targetMode,
+          author_name: author,
+          details: `Consignes appliquées : Chauffage ${targetSnap.isHeatingActive ? `Marche (${targetSnap.heatingComfortTarget.toFixed(1)} °C)` : 'Veille antigel'}, ECS ${targetSnap.isDhwActive ? `Marche (${targetSnap.dhwTarget.toFixed(1)} °C)` : 'Arrêt'}`,
         });
-      } catch (poolErr) {
-        const parsedErr = parseApiError(poolErr, 'Erreur lors de la synchronisation des réglages piscine Klereo');
-        showToast(`⚠️ Synchronisation piscine : ${parsedErr}`);
-        if (parsedErr.toLowerCase().includes('injoignable') || parsedErr.toLowerCase().includes('radio') || parsedErr.toLowerCase().includes('k-link') || parsedErr.toLowerCase().includes('coffret')) {
-          setKlereoRadioAlert(`⚠️ Liaison radio K-Link injoignable : le coffret physique au local technique ne répond pas. (${parsedErr})`);
+      }
+
+      if (poolChanged) {
+        try {
+          await savePoolSettings({
+            target_temperature: targetSnap.poolTarget,
+            filtration_mode: targetSnap.isPoolPumpActive ? 'auto' : 'arret',
+            mode: targetSnap.isPoolHeatingActive ? 'on' : 'off',
+            author_name: author,
+            details: `Consignes piscine : Pompe ${targetSnap.isPoolPumpActive ? 'Auto' : 'Arrêt'}, PAC ${targetSnap.isPoolHeatingActive ? `Marche (${targetSnap.poolTarget.toFixed(1)} °C)` : 'Arrêt'}`,
+          });
+        } catch (poolErr) {
+          const parsedErr = parseApiError(poolErr, 'Erreur lors de la synchronisation des réglages piscine Klereo');
+          showToast(`⚠️ Synchronisation piscine : ${parsedErr}`);
+          if (parsedErr.toLowerCase().includes('injoignable') || parsedErr.toLowerCase().includes('radio') || parsedErr.toLowerCase().includes('k-link') || parsedErr.toLowerCase().includes('coffret')) {
+            setKlereoRadioAlert(`⚠️ Liaison radio K-Link injoignable : le coffret physique au local technique ne répond pas. (${parsedErr})`);
+          }
         }
       }
 
-      // Recharger la télémétrie fraîche
+      committedThermalRef.current = { ...targetSnap };
+
       const [freshHeatRes, freshPoolRes] = await Promise.allSettled([
-        fetchHeatingStatus({ forceRefresh: true, force: true }),
-        fetchPiscineStatus({ forceRefresh: true, force: true }),
+        heatingChanged ? fetchHeatingStatus({ forceRefresh: true, force: true }) : Promise.resolve(null),
+        poolChanged ? fetchPiscineStatus({ forceRefresh: true, force: true }) : Promise.resolve(null),
       ]);
 
       if (freshHeatRes.status === 'fulfilled' && freshHeatRes.value && !freshHeatRes.value.error) {
-        const h = freshHeatRes.value;
-        setHeatingStatus(h);
+        setHeatingStatus(freshHeatRes.value);
         setHeatingError(null);
-        if (h.is_heating_active != null) {
-          setIsHeatingActive(Boolean(h.is_heating_active));
-        }
-        if (h.is_dhw_active != null) {
-          setIsDhwActive(Boolean(h.is_dhw_active));
-        }
       }
-
       if (freshPoolRes.status === 'fulfilled' && freshPoolRes.value && !freshPoolRes.value.error) {
-        const p = freshPoolRes.value;
-        setPiscineStatus(p);
+        setPiscineStatus(freshPoolRes.value);
         setPiscineError(null);
-        if (p.is_pump_active != null) {
-          setIsPoolPumpActive(Boolean(p.is_pump_active));
-        }
-        if (p.is_heating_active != null || p.pac_active != null) {
-          setIsPoolHeatingActive(Boolean(p.is_heating_active || p.pac_active));
-        }
       }
 
-      if (currentPageIndex > 0 && currentStay) {
-        showToast(`Consignes du séjour enregistrées et synchronisées avec les équipements physiques.`);
-      } else {
-        showToast(`Consignes enregistrées et synchronisées avec les équipements physiques.`);
+      // Relecture différée pour refléter le démarrage effectif du brûleur / PAC
+      if (heatingChanged) {
+        [12000, 40000].forEach((delayMs) => {
+          const tid = setTimeout(async () => {
+            try {
+              const freshHeat = await fetchHeatingStatus({ forceRefresh: true, force: true, refresh: true });
+              if (freshHeat && !freshHeat.error) {
+                setHeatingStatus(freshHeat);
+                setHeatingError(null);
+              }
+            } catch (_) {}
+          }, delayMs);
+          toggleRecheckTimeoutsRef.current.push(tid);
+        });
       }
+
+      showToast('Consignes transmises aux équipements et notifiées à la famille.');
     } catch (err) {
-      showToast(`Erreur : ${parseApiError(err)}`);
+      showToast(`Erreur lors de l'envoi des consignes : ${parseApiError(err)}`);
     } finally {
       setSavingThermal(false);
+      thermalCommittingRef.current = false;
     }
   };
+
+  useEffect(() => {
+    if (pendingThermalSeconds === null) return undefined;
+    if (pendingThermalSeconds <= 0) {
+      commitPendingThermalChanges();
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setPendingThermalSeconds((prev) => (prev !== null ? Math.max(0, prev - 1) : null));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [pendingThermalSeconds]);
 
   // Rafraîchissement direct de la télémétrie fioul et des livraisons
   const refreshFuelTelemetry = async () => {
@@ -1964,76 +1780,61 @@ export default function VademecumPage({ properties, currentUser, reservations = 
     }
   };
 
-  // Onglet actif dans le tableau des tâches séjour ('onsite_all' = toutes les tâches sur place | 'my_tasks' = mes missions)
-  const [stayTasksTab, setStayTasksTab] = useState('onsite_all');
-  const [claimModalState, setClaimModalState] = useState(null); // { task, mode: 'claim' | 'complete' }
-  const [claimNotes, setClaimNotes] = useState('');
   const [claimingTaskId, setClaimingTaskId] = useState(null);
 
-  // Tâches filtrées synchronisées rigoureusement avec /taches : Tâches ouvertes assignées + (si coordinateur) en attente de validation
-  const displayedTasks = tasks.filter((t) => {
-    if (!isTaskOpen(t)) return false;
-    if (isCoordinator && isTaskPendingValidation(t)) return true;
-    return isTaskAssignedToUser(t, currentUser);
-  });
-
-  // Toutes les tâches actives réalisables SUR PLACE au domaine (vivier libre + assignées à d'autres + mes missions sur place)
+  // Toutes les tâches actives réalisables SUR PLACE au domaine
   const allOnsiteOpenTasks = React.useMemo(() => {
     return tasks
       .filter((t) => {
-        if (!t || !isTaskOpen(t) || isTaskPendingValidation(t)) return false;
+        if (!t || !isTaskOpen(t)) return false;
         const st = String(t.status || '').toUpperCase().trim();
-        if (st === 'PROPOSED' || st === 'PROPOSEE' || st === 'REJECTED') return false;
+        if (st === 'REJECTED') return false;
         return isTaskOnsite(t);
       })
       .sort((a, b) => {
         const ptsDiff = getTaskPointsMeta(b).effectivePoints - getTaskPointsMeta(a).effectivePoints;
         if (ptsDiff !== 0) return ptsDiff;
-        const uDiff = getUrgencyRank(b.urgency || b.priority) - getUrgencyRank(a.urgency || a.priority);
-        if (uDiff !== 0) return uDiff;
-        const da = a.deadline ? String(a.deadline).slice(0, 10) : '9999-12-31';
-        const db = b.deadline ? String(b.deadline).slice(0, 10) : '9999-12-31';
-        return da.localeCompare(db);
+        return getTaskUrgencyScore(b) - getTaskUrgencyScore(a);
       });
   }, [tasks]);
 
-  const onsitePoolCount = React.useMemo(
-    () => allOnsiteOpenTasks.filter((t) => isTaskInMarket(t)).length,
-    [allOnsiteOpenTasks]
-  );
-
-  const handleOpenClaimModal = (task, mode = 'claim') => {
-    setClaimNotes('');
-    setClaimModalState({ task, mode });
-  };
-
-  const handleConfirmClaimOnsite = async () => {
-    if (!claimModalState?.task?.id || claimingTaskId) return;
-    const { task, mode } = claimModalState;
-    setClaimingTaskId(task.id);
-    try {
-      const updated = await claimTask(task.id, {
-        mode,
-        completion_notes: mode === 'complete' ? (claimNotes.trim() || undefined) : undefined,
-      });
-      const notified = Array.isArray(updated?.notified_previous_assignees) && updated.notified_previous_assignees.length > 0
-        ? ` (${updated.notified_previous_assignees.join(', ')} a été notifié)`
-        : '';
-      const pts = updated?.locked_points || getTaskPointsMeta(task).effectivePoints;
-      if (mode === 'complete') {
-        showToast(`Bravo ! Tâche déclarée réalisée (+${pts} pts à la validation)${notified} ✅`);
-      } else {
-        showToast(`Tâche prise en charge (+${pts} pts)${notified} 🤝`);
+  // Tâches sur place déjà acquises par l'utilisateur courant (ou collectives où il participe)
+  const myAcquiredOnsiteTasks = React.useMemo(() => {
+    return allOnsiteOpenTasks.filter((t) => {
+      if (t.is_collective && isUserCollectiveParticipant(t, currentUser) && !hasUserDoneCollectivePart(t, currentUser)) {
+        return true;
       }
-      setClaimModalState(null);
-      setClaimNotes('');
+      return isTaskAssignedToUser(t, currentUser);
+    });
+  }, [allOnsiteOpenTasks, currentUser]);
+
+  // Jusqu'à 3 tâches libres sur place du Magasin (hors déjà acquises par l'utilisateur)
+  const freeOnsiteTasks = React.useMemo(() => {
+    return allOnsiteOpenTasks.filter(
+      (t) => (isTaskInMarket(t) || Boolean(t.is_collective)) && !myAcquiredOnsiteTasks.some((m) => m.id === t.id)
+    );
+  }, [allOnsiteOpenTasks, myAcquiredOnsiteTasks]);
+
+  const topThreeFreeOnsiteTasks = React.useMemo(() => freeOnsiteTasks.slice(0, 3), [freeOnsiteTasks]);
+
+  const handleQuickOnsiteAction = async (taskObj, mode = 'claim') => {
+    if (!taskObj?.id || claimingTaskId) return;
+    setClaimingTaskId(taskObj.id);
+    try {
+      const updated = await claimTask(taskObj.id, { mode });
       if (updated && updated.id) {
         setTasks((prev) => prev.map((t) => (t.id === updated.id ? { ...t, ...updated } : t)));
       }
+      const pts = formatPointsFr(updated?.locked_points || getTaskPointsMeta(taskObj).effectivePoints);
+      if (mode === 'complete' || mode === 'complete_part') {
+        showToast(`Bravo ! Tâche validée immédiatement (+${pts} pt${Number(pts.replace(',', '.')) > 1 ? 's' : ''}) ✅`);
+      } else {
+        showToast(`Tâche prise en charge pour votre séjour (+${pts} pt${Number(pts.replace(',', '.')) > 1 ? 's' : ''}) 🤝`);
+      }
       await loadInitialData();
     } catch (err) {
-      console.error('Erreur reprise sur place:', err);
-      showToast(parseApiError(err, 'Erreur lors de la reprise sur place'));
+      console.error('Erreur action rapide sur place:', err);
+      showToast(parseApiError(err, 'Erreur lors de la mise à jour de la tâche'));
     } finally {
       setClaimingTaskId(null);
     }
@@ -2696,9 +2497,166 @@ export default function VademecumPage({ properties, currentUser, reservations = 
       )}
 
       {/* ===================================================================== */}
-      {/* 3. CHAUFFAGE ET PISCINE (Annotation 4)                                */}
+      {/* 2B. TÂCHES SUR PLACE DU PROCHAIN SÉJOUR (Uniquement onglet Prochain Séjour, AU-DESSUS de la chaudière) */}
       {/* ===================================================================== */}
-      <section id="chauffage" className="scroll-mt-24 bg-surface-container-lowest rounded-lg p-6 sm:p-8 lg:p-10 shadow-sm border border-border-subtle mb-10 flex flex-col gap-6 w-full max-w-full">
+      {currentPageIndex > 0 && (
+        <section
+          id="taches-sur-place"
+          className="scroll-mt-24 bg-[#FFFDF9] rounded-xl p-5 sm:p-6 shadow-[0_2px_10px_-3px_rgba(27,77,62,0.06)] border border-[#D6CEBE] mb-8 flex flex-col gap-5 w-full max-w-full"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DEC9] pb-3.5">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-center gap-2 text-[11px] font-mono uppercase tracking-[0.14em] text-[#1B4D3E] font-semibold">
+                <span className="material-symbols-outlined text-[15px]">location_on</span>
+                <span>Coup de main sur place</span>
+              </div>
+              <h2 className="font-serif text-xl sm:text-2xl text-[#153C30] font-semibold tracking-tight">
+                Vos tâches pour ce séjour
+              </h2>
+            </div>
+            <Link
+              to="/taches?tab=magasin"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#1B4D3E] hover:text-[#153C30] px-3 py-1.5 rounded-lg bg-[#E5EFE9] hover:bg-[#D5E6DC] border border-[#C5D8CD] transition-colors shrink-0"
+            >
+              <span>Tout le Magasin</span>
+              <span className="material-symbols-outlined text-[15px]">arrow_forward</span>
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Colonne gauche : Mes tâches sur place déjà acquises */}
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-[#153C30] flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[16px] text-[#1B4D3E]">assignment_ind</span>
+                  Déjà prises pour le séjour
+                </span>
+                <span className="font-mono text-[11px] text-[#56615B]">{myAcquiredOnsiteTasks.length}</span>
+              </div>
+
+              {myAcquiredOnsiteTasks.length === 0 ? (
+                <div className="p-4 rounded-xl bg-[#F2EFE7]/70 border border-dashed border-[#D6CEBE] text-xs text-[#56615B]">
+                  Aucune tâche sur place attribuée pour le moment — piochez-en une ci-contre en 1 clic si vous avez un créneau.
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {myAcquiredOnsiteTasks.map((task) => {
+                    const pts = formatPointsFr(getTaskPointsMeta(task).effectivePoints);
+                    const tone = getTaskCardVisualTone(task);
+                    const isBusy = claimingTaskId === task.id;
+                    const doneMode = task.is_collective ? 'complete_part' : 'complete';
+                    return (
+                      <div
+                        key={`acq-${task.id}`}
+                        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-l-[3px] transition-all hover:-translate-y-[1px] hover:shadow-xs ${tone.surfaceCls} ${tone.railCls}`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleOpenTaskDetail(task)}
+                          className="min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <div className="text-sm font-semibold text-[#1C2320] truncate hover:text-[#1B4D3E]">
+                            {task.title}
+                          </div>
+                          <div className="flex items-center gap-2 mt-0.5 text-[11px] text-[#56615B] font-mono">
+                            <span className="font-semibold text-[#1B4D3E]">+{pts} pt{Number(pts.replace(',', '.')) > 1 ? 's' : ''}</span>
+                            <span>·</span>
+                            <span>Urg. {getTaskUrgencyScore(task)}/10</span>
+                            {task.subject && (
+                              <>
+                                <span>·</span>
+                                <span className="font-sans truncate">{task.subject}</span>
+                              </>
+                            )}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleQuickOnsiteAction(task, doneMode)}
+                          className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <span className="material-symbols-outlined text-[15px]">check_circle</span>
+                          <span>{isBusy ? '…' : (task.is_collective ? 'Ma part' : 'C’est fait')}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Colonne droite : Jusqu'à 3 tâches libres sur place du Magasin (1 clic) */}
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-[#153C30] flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[16px] text-[#1B4D3E]">storefront</span>
+                  Disponibles sur place (prise en 1 clic)
+                </span>
+                <span className="font-mono text-[11px] text-[#56615B]">
+                  {topThreeFreeOnsiteTasks.length}{freeOnsiteTasks.length > 3 ? ` / ${freeOnsiteTasks.length}` : ''}
+                </span>
+              </div>
+
+              {topThreeFreeOnsiteTasks.length === 0 ? (
+                <div className="p-4 rounded-xl bg-[#E5EFE9]/50 border border-dashed border-[#C5D8CD] text-xs text-[#1B4D3E]">
+                  Toutes les tâches sur place sont déjà prises — profitez pleinement du domaine !
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {topThreeFreeOnsiteTasks.map((task) => {
+                    const pts = formatPointsFr(getTaskPointsMeta(task).effectivePoints);
+                    const tone = getTaskCardVisualTone(task);
+                    const isBusy = claimingTaskId === task.id;
+                    const takeMode = task.is_collective ? 'join' : 'claim';
+                    return (
+                      <div
+                        key={`free-${task.id}`}
+                        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-l-[3px] transition-all hover:-translate-y-[1px] hover:shadow-xs ${tone.surfaceCls} ${tone.railCls}`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleOpenTaskDetail(task)}
+                          className="min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <div className="text-sm font-semibold text-[#1C2320] truncate hover:text-[#1B4D3E]">
+                            {task.title}
+                          </div>
+                          <div className="flex items-center gap-2 mt-0.5 text-[11px] text-[#56615B] font-mono">
+                            <span className="font-semibold text-[#1B4D3E]">+{pts} pt{Number(pts.replace(',', '.')) > 1 ? 's' : ''}</span>
+                            <span>·</span>
+                            <span>Urg. {getTaskUrgencyScore(task)}/10</span>
+                            {task.subject && (
+                              <>
+                                <span>·</span>
+                                <span className="font-sans truncate">{task.subject}</span>
+                              </>
+                            )}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleQuickOnsiteAction(task, takeMode)}
+                          className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#E5EFE9] hover:bg-[#1B4D3E] text-[#153C30] hover:text-[#FAF8F2] border border-[#B8D2C3] hover:border-[#1B4D3E] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <span className="material-symbols-outlined text-[15px]">{task.is_collective ? 'group_add' : 'pan_tool'}</span>
+                          <span>{isBusy ? '…' : (task.is_collective ? 'Rejoindre' : 'Je prends')}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* ===================================================================== */}
+      {/* 3. CHAUFFAGE ET PISCINE                                               */}
+      {/* ===================================================================== */}
+      <section id="chauffage" className="scroll-mt-24 bg-[#FFFDF9] rounded-xl p-6 sm:p-8 lg:p-10 shadow-[0_2px_10px_-3px_rgba(27,77,62,0.06)] border border-[#D6CEBE] mb-10 flex flex-col gap-6 w-full max-w-full">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border-subtle pb-5">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-2xl bg-sage-soft text-primary flex items-center justify-center shrink-0">
@@ -3574,303 +3532,55 @@ export default function VademecumPage({ properties, currentUser, reservations = 
         </div>
         )}
 
-        {/* Action Button: Enregistrer les consignes thermiques (Annotation 1 & 2) */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-4 border-t border-border-subtle">
-          <div className="flex items-center gap-2 text-xs text-on-surface-variant">
-            <span className="material-symbols-outlined text-primary text-[18px]">mail</span>
-            <span>Toute modification de consigne ou commande manuelle est validée et notifiée par email à tous les associés.</span>
-          </div>
-          <button
-            type="button"
-            disabled={savingThermal}
-            onClick={handleSaveThermalSettings}
-            className="w-full sm:w-auto px-6 py-3 rounded-xl bg-primary hover:bg-forest-deep text-white font-bold text-sm shadow-sm hover:shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-          >
-            <span className="material-symbols-outlined text-[20px]">save</span>
-            <span>{savingThermal ? 'Enregistrement en cours...' : 'Enregistrer les consignes thermiques'}</span>
-          </button>
-        </div>
-
-        {/* Graphe Annuel & Quotidien Fioul (Josse / Bompais — Annotation 3) */}
-        <FuelInteractiveGraph fuelHistory={fuelHistory} heatingStatus={heatingStatus} onRefreshFuel={refreshFuelTelemetry} />
-
-
-      </section>
-
-      {/* ===================================================================== */}
-      {/* 4. TABLEAU DES TÂCHES SUR PLACE & MISSIONS DU SÉJOUR (Toujours visible) */}
-      {/* ===================================================================== */}
-      <section id="taches-sur-place" className="scroll-mt-24 bg-surface-container-lowest rounded-lg p-6 sm:p-8 lg:p-10 shadow-sm border border-outline-variant/30 mb-10 flex flex-col gap-6 w-full max-w-full">
-        
-        {/* Section Header + Sous-onglets */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-outline-variant/20 pb-5">
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-900 border border-teal-200 font-label-sm text-xs font-bold">
-                <span className="material-symbols-outlined text-[14px]">location_on</span>
-                {allOnsiteOpenTasks.length} sur place
-              </span>
-              {onsitePoolCount > 0 && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-label-sm text-xs font-bold">
-                  <span className="material-symbols-outlined text-[14px]">storefront</span>
-                  {onsitePoolCount} libre{onsitePoolCount > 1 ? 's' : ''} au Magasin
+        {/* Compte à rebours d'application automatique (60 s sans retouche) + Bouton Reset */}
+        {(pendingThermalSeconds !== null || savingThermal) && (
+          <div className="flex flex-col gap-2.5 p-4 rounded-xl bg-[#FBF4E4] border border-[#DFC07A] text-[#5E3E0B] animate-in fade-in duration-150">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs sm:text-sm font-semibold">
+                <span className="material-symbols-outlined text-[20px] text-[#9A6B19] shrink-0">
+                  {savingThermal ? 'sync' : 'timer'}
                 </span>
-              )}
-              {isCoordinator && displayedTasks.some(isTaskPendingValidation) && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-800 dark:bg-purple-900/60 dark:text-purple-200 border border-purple-300 font-label-sm text-xs font-bold">
-                  <span className="material-symbols-outlined text-[14px]">verified</span>
-                  {displayedTasks.filter(isTaskPendingValidation).length} à valider
-                </span>
-              )}
-            </div>
-            <h2 className="font-headline-md text-headline-md text-forest-deep font-bold tracking-tight mt-1">
-              Magasin de tâches sur place (Séjour)
-            </h2>
-            <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
-              Le même Magasin de tâches, filtré sur ce qui se fait sur place au domaine. Prenez une tâche libre ou cochez « C'est fait ! » pendant votre séjour.
-            </p>
-          </div>
-
-          {/* Switcher d'onglets : À faire sur place vs Mes missions */}
-          <div className="inline-flex items-center rounded-xl bg-surface-container p-1 border border-border-subtle self-start shrink-0">
-            <button
-              type="button"
-              onClick={() => setStayTasksTab('onsite_all')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-label-md text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                stayTasksTab === 'onsite_all'
-                  ? 'bg-white text-forest-deep shadow-xs'
-                  : 'text-on-surface-variant hover:text-forest-deep'
-              }`}
-            >
-              <span className="material-symbols-outlined text-[17px] text-teal-700">location_on</span>
-              <span>À faire sur place ({allOnsiteOpenTasks.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setStayTasksTab('my_tasks')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-label-md text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                stayTasksTab === 'my_tasks'
-                  ? 'bg-white text-forest-deep shadow-xs'
-                  : 'text-on-surface-variant hover:text-forest-deep'
-              }`}
-            >
-              <span className="material-symbols-outlined text-[17px] text-primary">assignment_ind</span>
-              <span>Mes missions ({displayedTasks.length})</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Grille des tâches selon l'onglet actif */}
-        {stayTasksTab === 'onsite_all' ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-            {allOnsiteOpenTasks.length === 0 ? (
-              <div className="col-span-full py-10 px-4 rounded-xl bg-canvas-slate border border-dashed border-outline-variant/40 flex flex-col items-center justify-center text-center">
-                <span className="material-symbols-outlined text-[34px] text-emerald-600/70 mb-2">task_alt</span>
-                <p className="text-sm font-semibold text-forest-deep">Aucune tâche sur place en attente au domaine !</p>
-                <p className="text-xs text-on-surface-variant mt-1">Tout est à jour sur le domaine. Profitez pleinement de votre séjour.</p>
-              </div>
-            ) : (
-              allOnsiteOpenTasks.map((task, idx) => {
-                const assignedToMe = isTaskAssignedToUser(task, currentUser);
-                const inMarket = isTaskInMarket(task);
-                const ptsMeta = getTaskPointsMeta(task);
-                const pts = ptsMeta.effectivePoints;
-
-                return (
-                  <TaskCard
-                    key={`onsite-${task.id || idx}`}
-                    task={task}
-                    currentUser={currentUser}
-                    onOpen={handleOpenTaskDetail}
-                    onClaim={async (tObj, mode) => {
-                      if (mode === 'complete_part') {
-                        setClaimingTaskId(tObj.id);
-                        try {
-                          const updated = await claimTask(tObj.id, { mode: 'complete_part' });
-                          if (updated && updated.id) {
-                            setTasks((prev) => prev.map((t) => (t.id === updated.id ? { ...t, ...updated } : t)));
-                          }
-                          showToast('Votre part est validée ✅');
-                          await loadInitialData();
-                        } catch (err) {
-                          showToast(parseApiError(err, 'Erreur lors de la validation'));
-                        } finally {
-                          setClaimingTaskId(null);
-                        }
-                      } else {
-                        handleOpenClaimModal(tObj, mode);
-                      }
-                    }}
-                    claiming={claimingTaskId === task.id}
-                    extraFooterContent={
-                      task.is_collective || assignedToMe ? null : (
-                        <div className="flex flex-wrap items-center gap-2">
-                          {!inMarket && (
-                            <button
-                              type="button"
-                              disabled={claimingTaskId === task.id}
-                              onClick={() => handleOpenClaimModal(task, 'claim')}
-                              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
-                            >
-                              <span className="material-symbols-outlined text-[15px]">pan_tool</span>
-                              <span>Reprendre (+{pts} pts)</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={claimingTaskId === task.id}
-                            onClick={() => handleOpenClaimModal(task, 'complete')}
-                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50"
-                            title="Déclarer cette tâche déjà réalisée sur place"
-                          >
-                            <span className="material-symbols-outlined text-[15px]">task_alt</span>
-                            <span>C'est déjà fait !</span>
-                          </button>
-                        </div>
-                      )
-                    }
-                  />
-                );
-              })
-            )}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {displayedTasks.length === 0 ? (
-              <div className="col-span-full py-8 px-4 rounded-xl bg-canvas-slate border border-dashed border-outline-variant/40 flex flex-col items-center justify-center text-center">
-                <span className="material-symbols-outlined text-[32px] text-on-surface-variant/60 mb-2">assignment_turned_in</span>
-                <p className="text-sm font-semibold text-forest-deep">Aucune mission ne vous est actuellement assignée</p>
-                {allOnsiteOpenTasks.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setStayTasksTab('onsite_all')}
-                    className="mt-3 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200 text-xs font-bold cursor-pointer"
-                  >
-                    <span className="material-symbols-outlined text-[16px]">location_on</span>
-                    <span>Voir les {allOnsiteOpenTasks.length} tâche(s) à faire sur place</span>
-                  </button>
+                {savingThermal ? (
+                  <span>Application et transmission des consignes en cours…</span>
+                ) : (
+                  <span>
+                    Ces changements seront pris en charge dans{' '}
+                    <strong className="font-mono font-tabular text-base text-[#153C30] bg-[#FAF8F2] px-2 py-0.5 rounded-md border border-[#DFC07A]">
+                      {pendingThermalSeconds} s
+                    </strong>
+                  </span>
                 )}
               </div>
-            ) : (
-              displayedTasks.map((task, idx) => (
-                <TaskCard
-                  key={`my-${task.id || idx}`}
-                  task={task}
-                  currentUser={currentUser}
-                  onOpen={handleOpenTaskDetail}
+
+              {!savingThermal && (
+                <button
+                  type="button"
+                  onClick={handleResetPendingThermal}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#FFFDF9] hover:bg-[#FDF0EC] text-[#A8382B] border border-[#E6B8AA] text-xs sm:text-sm font-semibold transition-colors cursor-pointer shrink-0"
+                >
+                  <span className="material-symbols-outlined text-[16px]">undo</span>
+                  <span>Reset</span>
+                </button>
+              )}
+            </div>
+
+            {!savingThermal && pendingThermalSeconds !== null && (
+              <div className="w-full h-1.5 rounded-full bg-[#EFE0BC] overflow-hidden">
+                <div
+                  className="h-full bg-[#1B4D3E] transition-all duration-1000 ease-linear rounded-full"
+                  style={{ width: `${Math.max(0, Math.min(100, (pendingThermalSeconds / THERMAL_AUTOCOMMIT_SECONDS) * 100))}%` }}
                 />
-              ))
+              </div>
             )}
           </div>
         )}
 
+        {/* Graphe Télémétrie Fioul — UNIQUEMENT dans l'onglet « En ce moment au Domaine » (currentPageIndex === 0) */}
+        {currentPageIndex === 0 && (
+          <FuelInteractiveGraph fuelHistory={fuelHistory} heatingStatus={heatingStatus} onRefreshFuel={refreshFuelTelemetry} />
+        )}
+
       </section>
-
-      {/* Modale de confirmation de reprise / réalisation sur place (avec notification garantie) */}
-      {claimModalState && claimModalState.task && (() => {
-        const modalTask = claimModalState.task;
-        const isCompleteMode = claimModalState.mode === 'complete';
-        const pts = getDifficultyPoints(modalTask.difficulty || modalTask.complexity, modalTask.charge_points);
-        const prevHolders = Array.isArray(modalTask.assigned_members) && modalTask.assigned_members.length > 0
-          ? modalTask.assigned_members.join(', ')
-          : (modalTask.assignee || '');
-
-        return (
-          <div
-            className="fixed inset-0 z-[80] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
-            onClick={() => !claimingTaskId && setClaimModalState(null)}
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-border-subtle shadow-2xl overflow-hidden"
-            >
-              <div className={`px-5 py-4 border-b flex items-center justify-between gap-2 ${
-                isCompleteMode ? 'bg-emerald-50 border-emerald-200' : 'bg-teal-50 border-teal-200'
-              }`}>
-                <div className="flex items-center gap-2">
-                  <span className={`material-symbols-outlined text-[22px] ${isCompleteMode ? 'text-emerald-700' : 'text-teal-700'}`}>
-                    {isCompleteMode ? 'task_alt' : 'pan_tool'}
-                  </span>
-                  <h3 className="text-sm font-bold text-forest-deep">
-                    {isCompleteMode ? 'Déclarer cette tâche gérée sur place' : 'Prendre en charge cette tâche sur place'}
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  disabled={Boolean(claimingTaskId)}
-                  onClick={() => setClaimModalState(null)}
-                  className="w-8 h-8 rounded-full hover:bg-white/70 flex items-center justify-center text-slate-500 cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[18px]">close</span>
-                </button>
-              </div>
-
-              <div className="p-5 space-y-4 text-xs sm:text-sm">
-                <div className="p-3.5 rounded-xl bg-canvas-slate border border-slate-200 space-y-1">
-                  <div className="font-bold text-forest-deep">{modalTask.title}</div>
-                  <div className="text-xs text-on-surface-variant flex items-center gap-2 flex-wrap">
-                    <span>{modalTask.subject || 'Domaine'}</span>
-                    <span>•</span>
-                    <strong className="text-indigo-800">+{pts} pt{pts > 1 ? 's' : ''} d'équité</strong>
-                  </div>
-                </div>
-
-                {prevHolders && (
-                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs flex items-start gap-2">
-                    <span className="material-symbols-outlined text-[18px] text-amber-700 shrink-0 mt-0.5">notifications_active</span>
-                    <span>
-                      <strong>{prevHolders}</strong> recevra automatiquement une notification (cloche + e-mail) lui indiquant que vous avez {isCompleteMode ? 'géré cette tâche sur place' : 'repris cette tâche sur place'} et que les points ({pts} pts) vous sont transférés.
-                    </span>
-                  </div>
-                )}
-
-                {isCompleteMode && (
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-700 block">
-                      Petit mot sur ce qui a été fait (optionnel)
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={claimNotes}
-                      onChange={(e) => setClaimNotes(e.target.value)}
-                      placeholder="Ex. : Gonds resserrés et porte réalignée, elle ferme parfaitement !"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                    />
-                  </div>
-                )}
-
-                <div className="flex items-center justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    disabled={Boolean(claimingTaskId)}
-                    onClick={() => setClaimModalState(null)}
-                    className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
-                  >
-                    Annuler
-                  </button>
-                  <button
-                    type="button"
-                    disabled={Boolean(claimingTaskId)}
-                    onClick={handleConfirmClaimOnsite}
-                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50 ${
-                      isCompleteMode ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-teal-700 hover:bg-teal-800'
-                    }`}
-                  >
-                    <span className="material-symbols-outlined text-[16px]">
-                      {claimingTaskId ? 'progress_activity' : (isCompleteMode ? 'check_circle' : 'pan_tool')}
-                    </span>
-                    <span>
-                      {claimingTaskId
-                        ? 'Enregistrement...'
-                        : (isCompleteMode ? `Confirmer (+${pts} pts)` : `Je m'en occupe (+${pts} pts)`)}
-                    </span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
 
       {/* ===================================================================== */}
       {/* 4. VADÉMÉCUM ESSENTIEL DU DOMAINE (Accès direct en séjour)            */}

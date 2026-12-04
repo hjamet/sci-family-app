@@ -13,6 +13,167 @@ function stripAccentsLower(val) {
     .replace(/[\u0300-\u036f]/g, '');
 }
 
+export const MIN_SCALE_SCORE = 1;
+export const MAX_SCALE_SCORE = 10;
+export const DEFAULT_SCALE_SCORE = 5;
+export const TASK_MICRO_ACTION_POINTS = MIN_SCALE_SCORE / 2;
+
+export function clampScaleScore(raw, fallback = DEFAULT_SCALE_SCORE) {
+  if (raw === null || raw === undefined || typeof raw === 'boolean' || raw === '') return fallback;
+  const num = Number(String(raw).replace(',', '.'));
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(MIN_SCALE_SCORE, Math.min(MAX_SCALE_SCORE, Math.round(num)));
+}
+
+export function difficultyScoreToLabel(score) {
+  const s = clampScaleScore(score);
+  if (s <= 2) return 'Très facile';
+  if (s <= 4) return 'Facile';
+  if (s <= 6) return 'Moyenne';
+  if (s <= 8) return 'Difficile';
+  return 'Très difficile';
+}
+
+export function urgencyScoreToLabel(score) {
+  const s = clampScaleScore(score);
+  if (s >= 9) return 'Immédiate';
+  if (s >= 6) return 'Rapide';
+  if (s >= 3) return 'Normale';
+  return 'Sans urgence';
+}
+
+export function getTaskDifficultyScore(task) {
+  if (!task) return DEFAULT_SCALE_SCORE;
+  if (typeof task === 'number') return clampScaleScore(task);
+  const direct = task.difficulty_score ?? task.charge_points ?? task.base_points;
+  if (direct !== null && direct !== undefined && Number(direct) > 0) {
+    return clampScaleScore(direct);
+  }
+  const lbl = normalizeDifficulty(task.difficulty || task.complexity);
+  const map = { 'Très facile': 1, 'Facile': 3, 'Moyenne': 5, 'Difficile': 7, 'Très difficile': 9 };
+  return map[lbl] || DEFAULT_SCALE_SCORE;
+}
+
+export function getTaskUrgencyScore(task) {
+  if (!task) return DEFAULT_SCALE_SCORE;
+  if (typeof task === 'number') return clampScaleScore(task);
+  if (task.urgency_score !== null && task.urgency_score !== undefined && Number(task.urgency_score) > 0) {
+    return clampScaleScore(task.urgency_score);
+  }
+  const lbl = normalizeUrgency(task.urgency || task.priority);
+  const map = { 'Sans urgence': 2, 'Normale': 5, 'Rapide': 7, 'Immédiate': 9 };
+  return map[lbl] || DEFAULT_SCALE_SCORE;
+}
+
+/**
+ * Interpolation chromatique continue 1..10 (palette botanique Carnet de Domaine) :
+ * 1..2 sauge douce -> 3..4 vert prairie -> 5..6 ocre/laiton -> 7..8 terre cuite -> 9..10 brique soutenu.
+ */
+const SCALE_COLOR_STOPS = [
+  { hex: '#2B7A5B', softBg: '#E6F2EC', border: '#A8CEBA', text: '#164635' }, // 1
+  { hex: '#358458', softBg: '#E8F3EB', border: '#AED2BC', text: '#1B4B34' }, // 2
+  { hex: '#498D50', softBg: '#ECF4E9', border: '#B9D7B6', text: '#24522D' }, // 3
+  { hex: '#689343', softBg: '#F1F5E7', border: '#C7DAA9', text: '#355421' }, // 4
+  { hex: '#8F8B32', softBg: '#F6F3E3', border: '#DAD2A2', text: '#4F4B18' }, // 5
+  { hex: '#B17D26', softBg: '#F8EFE0', border: '#E4CA98', text: '#694711' }, // 6
+  { hex: '#C46825', softBg: '#F9EAE0', border: '#E8B796', text: '#7A3B12' }, // 7
+  { hex: '#C45328', softBg: '#F9E6DF', border: '#E5A894', text: '#802D13' }, // 8
+  { hex: '#B43E2B', softBg: '#F8E2DE', border: '#DF9B90', text: '#7B2318' }, // 9
+  { hex: '#9D2C28', softBg: '#F6DDDC', border: '#D98E8C', text: '#6D1A18' }, // 10
+];
+
+export function getScaleColor(score) {
+  const s = clampScaleScore(score);
+  return SCALE_COLOR_STOPS[s - 1] || SCALE_COLOR_STOPS[4];
+}
+
+/**
+ * Teinte élégante de carte tâche (« Carnet de Domaine ») selon l'urgence (1..10)
+ * et la difficulté/points (1..10) — plus de vie et de couleur sans jamais être criard.
+ */
+export function getTaskCardVisualTone(task) {
+  const urgency = getTaskUrgencyScore(task);
+  const ptsMeta = getTaskPointsMeta(task);
+  const pointsNorm = Math.min(10, Math.max(1, Number(ptsMeta.effectivePoints || getTaskDifficultyScore(task))));
+  const st = String(task?.status || '').toUpperCase().trim();
+  const isClosed = ['DONE', 'TERMINEE', 'TERMINE', 'ARCHIVEE', 'ARCHIVE', 'COMPLETED', 'REJECTED'].includes(st);
+
+  if (isClosed) {
+    return {
+      cardBg: '#F1EDE4',
+      cardHoverBg: '#ECE6DA',
+      borderColor: '#D6CEBE',
+      railColor: '#7A8D82',
+      pillBg: '#E6E1D5',
+      pillText: '#4D5750',
+      pillBorder: '#CFC6B4',
+      urgencyColor: getScaleColor(urgency),
+      difficultyColor: getScaleColor(Math.min(10, Math.round(pointsNorm))),
+      intensity: 0,
+    };
+  }
+
+  // Score combiné pondéré : urgence compte pour 55 %, difficulté/points pour 45 %
+  const composite = clampScaleScore(Math.round(urgency * 0.55 + pointsNorm * 0.45));
+  const uCol = getScaleColor(urgency);
+  const dCol = getScaleColor(Math.min(10, Math.round(pointsNorm)));
+
+  if (urgency >= 9 || composite >= 9) {
+    return {
+      cardBg: '#FBF0EC',
+      cardHoverBg: '#F7E5DF',
+      borderColor: '#E1B0A2',
+      railColor: '#B43E2B',
+      pillBg: '#F6DDD7',
+      pillText: '#7B2318',
+      pillBorder: '#DFA395',
+      urgencyColor: uCol,
+      difficultyColor: dCol,
+      intensity: 4,
+    };
+  }
+  if (urgency >= 7 || composite >= 7) {
+    return {
+      cardBg: '#FAF2E6',
+      cardHoverBg: '#F5E8D5',
+      borderColor: '#E0C097',
+      railColor: '#C46825',
+      pillBg: '#F5E4CB',
+      pillText: '#753D12',
+      pillBorder: '#DDB784',
+      urgencyColor: uCol,
+      difficultyColor: dCol,
+      intensity: 3,
+    };
+  }
+  if (composite >= 5 || pointsNorm >= 5) {
+    return {
+      cardBg: '#F2F6EE',
+      cardHoverBg: '#E8F0E2',
+      borderColor: '#B7CEB6',
+      railColor: '#3B7A57',
+      pillBg: '#E2EEE0',
+      pillText: '#1E4D37',
+      pillBorder: '#A9C7A8',
+      urgencyColor: uCol,
+      difficultyColor: dCol,
+      intensity: 2,
+    };
+  }
+  return {
+    cardBg: '#EDF5F0',
+    cardHoverBg: '#E2EFE7',
+    borderColor: '#A9CBB9',
+    railColor: '#1B4D3E',
+    pillBg: '#DCECE3',
+    pillText: '#133A2E',
+    pillBorder: '#9EC6B1',
+    urgencyColor: uCol,
+    difficultyColor: dCol,
+    intensity: 1,
+  };
+}
+
 export const URGENCY_OPTIONS = [
   {
     value: 'Immédiate',
@@ -281,16 +442,19 @@ export function getTaskPointsMeta(task) {
       isInMarket: false,
     };
   }
-  const basePoints = Number(task.base_points || getDifficultyPoints(task.difficulty || task.complexity, task.charge_points));
+  const basePoints = Number(task.base_points || task.difficulty_score || getDifficultyPoints(task.difficulty || task.complexity, task.charge_points));
+  const urgencyScore = getTaskUrgencyScore(task);
   const inMarket = isTaskInMarket(task);
+  const computedStepDays = urgencyScore <= 2 ? 0 : Math.max(2, Math.round(20 / urgencyScore));
   if (typeof task.effective_points === 'number' && task.effective_points > 0) {
     return {
       basePoints,
+      urgencyScore,
       bonusPoints: Math.max(0, Number(task.bonus_points ?? (task.effective_points - basePoints))),
       effectivePoints: Number(task.effective_points),
       daysWaiting: Number(task.days_waiting || 0),
       nextIncreaseInDays: task.next_increase_in_days ?? null,
-      stepDays: Number(task.step_days || MARKET_STEP_DAYS[normalizeUrgency(task.urgency || task.priority)] || 7),
+      stepDays: task.step_days !== undefined && task.step_days !== null ? Number(task.step_days) : computedStepDays,
       isInMarket: inMarket,
     };
   }
@@ -298,11 +462,12 @@ export function getTaskPointsMeta(task) {
     const eff = Math.max(basePoints, Number(task.locked_points));
     return {
       basePoints,
+      urgencyScore,
       bonusPoints: Math.max(0, eff - basePoints),
       effectivePoints: eff,
       daysWaiting: 0,
       nextIncreaseInDays: null,
-      stepDays: MARKET_STEP_DAYS[normalizeUrgency(task.urgency || task.priority)] || 7,
+      stepDays: computedStepDays,
       isInMarket: false,
     };
   }
@@ -310,26 +475,28 @@ export function getTaskPointsMeta(task) {
     const refStr = task.published_at || task.created_at;
     const refTime = refStr ? new Date(refStr).getTime() : NaN;
     const daysWaiting = Number.isFinite(refTime) ? Math.max(0, Math.floor((Date.now() - refTime) / 86400000)) : 0;
-    const stepDays = MARKET_STEP_DAYS[normalizeUrgency(task.urgency || task.priority)] || 7;
-    const maxBonus = Math.max(2, basePoints * 2);
-    const bonusPoints = Math.min(maxBonus, Math.floor(daysWaiting / stepDays));
+    const stepDays = computedStepDays;
+    const maxBonus = Math.min(basePoints * 2, MAX_SCALE_SCORE);
+    const bonusPoints = stepDays > 0 ? Math.min(maxBonus, Math.floor(daysWaiting / stepDays)) : 0;
     return {
       basePoints,
+      urgencyScore,
       bonusPoints,
       effectivePoints: basePoints + bonusPoints,
       daysWaiting,
-      nextIncreaseInDays: bonusPoints < maxBonus ? stepDays - (daysWaiting % stepDays) : null,
+      nextIncreaseInDays: stepDays > 0 && bonusPoints < maxBonus ? stepDays - (daysWaiting % stepDays) : null,
       stepDays,
       isInMarket: true,
     };
   }
   return {
     basePoints,
+    urgencyScore,
     bonusPoints: 0,
     effectivePoints: basePoints,
     daysWaiting: 0,
     nextIncreaseInDays: null,
-    stepDays: MARKET_STEP_DAYS[normalizeUrgency(task.urgency || task.priority)] || 7,
+    stepDays: computedStepDays,
     isInMarket: false,
   };
 }

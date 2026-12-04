@@ -10,6 +10,7 @@ import {
   acceptTask,
   rejectTask,
   claimTask,
+  reviewTask,
   fetchTaskEquitySummary,
   deleteProject,
   getCachedData,
@@ -19,7 +20,6 @@ import {
 } from '../api';
 import TaskDetailModal from './TaskDetailModal';
 import VoteRoofModal from './VoteRoofModal';
-import EmailDryRunTesterPanel from './EmailDryRunTesterPanel';
 import { CardSkeleton, TasksContainerSkeleton, VoteCardSkeleton } from './SkeletonLoaders';
 import CustomSelect from './CustomSelect';
 import TaskCard from './common/TaskCard';
@@ -41,6 +41,7 @@ import {
   isTaskOpen,
   isTaskPendingValidation,
   isTaskProposed,
+  isTaskNeedsReview,
   getTaskColorCategory,
   isTaskAssignedToUser,
 } from '../utils/taskAssignment';
@@ -50,6 +51,8 @@ import {
   TASK_DOMAIN_LABELS,
   normalizeUrgency,
   normalizeDifficulty,
+  getTaskUrgencyScore,
+  getTaskDifficultyScore,
   getUrgencyRank,
   getDifficultyPoints,
   isTaskOnsite,
@@ -110,8 +113,6 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
   const [isRoofVoteModalOpen, setIsRoofVoteModalOpen] = useState(false);
   const [selectedVoteForModal, setSelectedVoteForModal] = useState(null);
   const [isVoteModalInitialEditing, setIsVoteModalInitialEditing] = useState(false);
-  const [previewOnlyMode, setPreviewOnlyMode] = useState(true);
-  const [isEmailDryRunOpen, setIsEmailDryRunOpen] = useState(false);
 
   // Ouverture automatique de modale si URL contient task_id ou project_id (Annotation 6)
   const location = useLocation();
@@ -176,10 +177,12 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
       description: '',
       subject: 'Presbytère',
       complexity: 'Modérée',
+      difficulty_score: 5,
+      urgency_score: 5,
       budget: 0,
       assigned_members: [],
       assignee: null,
-      status: 'PROPOSED',
+      status: 'EN_COURS',
       checklist: []
     });
     setIsTaskEditingDirect(true);
@@ -339,9 +342,6 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
       }
       if (equityResult.status === 'fulfilled' && Array.isArray(equityResult.value?.members)) {
         setEquityMembers(equityResult.value.members.filter((m) => !m.is_exempt));
-        if (typeof equityResult.value.preview_only_mode === 'boolean') {
-          setPreviewOnlyMode(equityResult.value.preview_only_mode);
-        }
       }
     } catch (err) {
       console.warn('API loadTasks notice:', err);
@@ -362,6 +362,23 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
     } catch (err) {
       console.error('Erreur action rapide Magasin:', err);
       alert(err.message || 'Erreur lors de la prise en charge de la tâche.');
+    } finally {
+      setClaimingTaskId(null);
+    }
+  };
+
+  const handleQuickReview = async (taskObj) => {
+    if (!taskObj?.id || claimingTaskId) return;
+    setClaimingTaskId(taskObj.id);
+    try {
+      const updated = await reviewTask(taskObj.id);
+      if (updated && updated.id) {
+        setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      }
+      await loadTasks({ forceRefresh: true });
+    } catch (err) {
+      console.error('Erreur revue coordinateur:', err);
+      alert(err.message || 'Erreur lors de la validation de revue.');
     } finally {
       setClaimingTaskId(null);
     }
@@ -401,10 +418,9 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
         handleTaskDeleted(updatedTask.id);
         return;
       }
-      // Bascule automatique sur l'onglet OPEN si la tâche passe en statut actif (Annotation 14)
       const st = String(updatedTask.status || '').toUpperCase();
-      if (['EN_COURS', 'TODO', 'OPEN', 'A_FAIRE'].includes(st)) {
-        setWorkflowFilter('OPEN');
+      if (workflowFilter === 'REVIEW' && !isTaskNeedsReview(updatedTask)) {
+        setWorkflowFilter(st === 'TERMINEE' || st === 'DONE' ? 'ARCHIVED' : 'ALL');
       }
       setTasks((prev) => {
         const exists = prev.some((t) => t.id === updatedTask.id || (updatedTask.ref && t.ref === updatedTask.ref));
@@ -747,7 +763,7 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
       }
       setTasks(prev => prev.map(t => (t.id === taskToAccept.id || t.ref === taskToAccept.ref) ? { ...t, status: 'EN_COURS' } : t));
       // Bascule automatique et immédiate sur l'onglet "En cours" (Annotation 14)
-      setWorkflowFilter('OPEN');
+      setWorkflowFilter('ALL');
       invalidateApiCache('tasks');
       invalidateApiCache('/api/tasks');
       if (taskToAccept?.id) invalidateApiCache(`tasks/${taskToAccept.id}`);
@@ -801,9 +817,9 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
   const countProposed = useMemo(() => activeTasks.filter((t) => isTaskProposed(t)).length, [activeTasks]);
   const countInProgress = useMemo(() => activeTasks.filter((t) => !isTaskProposed(t) && !isTaskPendingValidation(t)).length, [activeTasks]);
   const countPendingValidation = useMemo(() => activeTasks.filter((t) => isTaskPendingValidation(t)).length, [activeTasks]);
-  const countReview = countProposed + countPendingValidation;
+  const countReview = useMemo(() => tasks.filter((t) => isTaskNeedsReview(t)).length, [tasks]);
 
-  // Filtrage des tâches selon les onglets unifiés (Magasin / Mes tâches / Toutes / À arbitrer / Archivées)
+  // Filtrage des tâches selon les onglets unifiés (Magasin / Mes tâches / Toutes / À revoir / Archivées)
   const filteredTasks = tasks.filter((t) => {
     const archived = isArchivedTask(t);
     if (workflowFilter === 'ARCHIVED') {
@@ -816,7 +832,7 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
       const isMyAssigned = isTaskAssignedToUser(t, userMeta) && !isTaskProposed(t) && !isTaskPendingValidation(t);
       if (!isCollectivePendingForMe && !isMyAssigned) return false;
     } else if (workflowFilter === 'REVIEW') {
-      if (archived || (!isTaskProposed(t) && !isTaskPendingValidation(t))) return false;
+      if (!isTaskNeedsReview(t)) return false;
     } else if (workflowFilter === 'PROPOSED') {
       if (archived || !isTaskProposed(t)) return false;
     } else if (workflowFilter === 'OPEN') {
@@ -915,26 +931,18 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
       }
       const diffPts = getTaskPointsMeta(b).effectivePoints - getTaskPointsMeta(a).effectivePoints;
       if (diffPts !== 0) return diffPts;
-      return getUrgencyRank(b.urgency || b.priority) - getUrgencyRank(a.urgency || a.priority);
+      return getTaskUrgencyScore(b) - getTaskUrgencyScore(a);
     }
     if (sortBy === 'urgency') {
-      const diff = getUrgencyRank(b.urgency || b.priority) - getUrgencyRank(a.urgency || a.priority);
+      const diff = getTaskUrgencyScore(b) - getTaskUrgencyScore(a);
       if (diff !== 0) return diff;
-      const da = a.deadline ? String(a.deadline).slice(0, 10) : '9999-12-31';
-      const db = b.deadline ? String(b.deadline).slice(0, 10) : '9999-12-31';
-      return da.localeCompare(db);
+      return getTaskPointsMeta(b).effectivePoints - getTaskPointsMeta(a).effectivePoints;
     }
     if (sortBy === 'difficulty_desc') {
-      return getTaskPointsMeta(b).effectivePoints - getTaskPointsMeta(a).effectivePoints;
+      return getTaskDifficultyScore(b) - getTaskDifficultyScore(a);
     }
     if (sortBy === 'budget_desc') {
       return (b.budget || 0) - (a.budget || 0);
-    }
-    if (sortBy === 'deadline') {
-      const da = a.deadline ? String(a.deadline).slice(0, 10) : '9999-12-31';
-      const db = b.deadline ? String(b.deadline).slice(0, 10) : '9999-12-31';
-      if (da !== db) return da.localeCompare(db);
-      return getUrgencyRank(b.urgency || b.priority) - getUrgencyRank(a.urgency || a.priority);
     }
     if (sortBy === 'updated') {
       const ta = a.updated_at ? new Date(a.updated_at).getTime() : 0;
@@ -1040,22 +1048,22 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
     <div className="flex flex-col w-full pb-16 space-y-5 min-w-0">
 
       {/* ========================================================================= */}
-      {/* 1. EN-TÊTE ÉPURÉ & MODERNE                                                */}
+      {/* 1. EN-TÊTE CARNET DE DOMAINE                                              */}
       {/* ========================================================================= */}
-      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-2 border-b border-slate-200/70 dark:border-slate-800">
+      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-3 border-b border-[#D6CEBE]">
         <div className="space-y-1 min-w-0">
-          <h1 className="font-display-lg text-2xl sm:text-3xl text-forest-deep dark:text-slate-100 tracking-tight font-bold">
+          <h1 className="font-serif text-2xl sm:text-3xl text-[#153C30] tracking-tight font-semibold">
             Magasin de tâches &amp; Votes
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Prenez librement une tâche (à distance ou sur place) : sa valeur en points grimpe tant qu'elle attend.
+          <p className="text-xs sm:text-sm text-[#56615B]">
+            Validation immédiate à la création comme à la clôture · prenez librement une tâche dont la valeur grimpe avec l’attente.
           </p>
         </div>
 
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
           <button
             onClick={handleOpenCreateTask}
-            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs sm:text-sm font-semibold shadow-xs transition-colors cursor-pointer whitespace-nowrap"
             type="button"
           >
             <span className="material-symbols-outlined text-[18px]">add</span>
@@ -1064,28 +1072,16 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
 
           <button
             onClick={handleOpenCreateVote}
-            className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-[#FFFDF9] border border-[#D6CEBE] text-[#1C2320] hover:bg-[#E5EFE9] hover:border-[#C5D8CD] text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
             type="button"
           >
-            <span className="material-symbols-outlined text-[18px] text-emerald-700">how_to_vote</span>
+            <span className="material-symbols-outlined text-[18px] text-[#1B4D3E]">how_to_vote</span>
             <span>Proposer un vote</span>
           </button>
 
-          {isCoordinator && (
-            <button
-              onClick={() => setIsEmailDryRunOpen(true)}
-              className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-[#F6EFE0] hover:bg-[#EFE3C8] border border-[#DFCCA3] text-[#7A5416] text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
-              type="button"
-              title="Vérifier quels e-mails seraient envoyés sans rien envoyer à la famille"
-            >
-              <span className="material-symbols-outlined text-[18px]">mark_email_read</span>
-              <span>{previewOnlyMode ? 'Aperçu e-mails (0 envoi)' : 'Simulateur e-mails'}</span>
-            </button>
-          )}
-
           <button
             onClick={() => window.print()}
-            className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-800 hover:bg-slate-50 transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-[#FFFDF9] border border-[#D6CEBE] text-[#56615B] hover:text-[#153C30] hover:bg-[#E5EFE9] transition-colors cursor-pointer"
             type="button"
             title="Imprimer / Exporter en PDF"
             aria-label="Exporter PDF"
@@ -1100,8 +1096,8 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
       {/* ========================================================================= */}
       {equityMembers.length > 0 && (
         <section className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-          <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-slate-400 shrink-0 pr-1">
-            <span className="material-symbols-outlined text-[15px] text-emerald-700">leaderboard</span>
+          <span className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold uppercase tracking-wider text-[#56615B] shrink-0 pr-1">
+            <span className="material-symbols-outlined text-[15px] text-[#1B4D3E]">leaderboard</span>
             Points :
           </span>
           {equityMembers.map((m) => (
@@ -1113,18 +1109,18 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
                 setSelectedAssignee((prev) => (prev === slug ? 'all' : slug));
                 setWorkflowFilter('ALL');
               }}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border transition-colors shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs border transition-colors shrink-0 cursor-pointer ${
                 selectedAssignee === String(m.prenom || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-                  ? 'bg-emerald-700 text-white border-emerald-700 font-bold'
-                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-300'
+                  ? 'bg-[#1B4D3E] text-[#FAF8F2] border-[#1B4D3E] font-semibold'
+                  : 'bg-[#FFFDF9] text-[#1C2320] border-[#D6CEBE] hover:border-[#1B4D3E]/50 hover:bg-[#E5EFE9]/60'
               }`}
               title={`${m.name} : ${formatPointsFr(m.charge_points_completed || 0)} pts réalisés · ${m.active_tasks_count || 0} en cours`}
             >
               <span className="font-semibold">{m.prenom}</span>
-              <span className={`font-bold ${
+              <span className={`font-mono font-semibold font-tabular ${
                 selectedAssignee === String(m.prenom || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-                  ? 'text-emerald-100'
-                  : 'text-emerald-700'
+                  ? 'text-[#CFE3D7]'
+                  : 'text-[#1B4D3E]'
               }`}>
                 {formatPointsFr(m.charge_points_completed || 0)} pt{Number(m.charge_points_completed || 0) > 1 ? 's' : ''}
               </span>
@@ -1136,7 +1132,7 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
       {/* ========================================================================= */}
       {/* 3. SCRUTINS & DÉLIBÉRATIONS (Compact & dépliable — 100% fonctionnalités)   */}
       {/* ========================================================================= */}
-      <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs overflow-hidden">
+      <section className="bg-[#FFFDF9] rounded-xl border border-[#D6CEBE] shadow-[0_2px_8px_-3px_rgba(27,77,62,0.05)] overflow-hidden">
         <div
           role="button"
           tabIndex={0}
@@ -1284,11 +1280,11 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
         {/* Onglets horizontaux fluides sur mobile */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
           {[
-            { id: 'ALL', label: 'Toutes', count: nbActive, icon: 'apps', activeCls: 'bg-slate-900 text-white' },
-            { id: 'MARKET', label: 'Magasin libre', count: countMarket, icon: 'storefront', activeCls: 'bg-emerald-700 text-white' },
-            { id: 'MINE', label: 'Mes tâches', count: countMine, icon: 'person', activeCls: 'bg-sky-700 text-white' },
-            { id: 'REVIEW', label: 'À arbitrer', count: countReview, icon: 'gavel', activeCls: 'bg-amber-600 text-white' },
-            { id: 'ARCHIVED', label: 'Archivées', count: nbArchived, icon: 'inventory_2', activeCls: 'bg-slate-600 text-white' },
+            { id: 'ALL', label: 'Toutes', count: nbActive, icon: 'apps', activeCls: 'bg-[#153C30] text-[#FAF8F2]' },
+            { id: 'MARKET', label: 'Magasin libre', count: countMarket, icon: 'storefront', activeCls: 'bg-[#1B4D3E] text-[#FAF8F2]' },
+            { id: 'MINE', label: 'Mes tâches', count: countMine, icon: 'person', activeCls: 'bg-[#2B6452] text-[#FAF8F2]' },
+            { id: 'REVIEW', label: 'À revoir', count: countReview, icon: 'fact_check', activeCls: 'bg-[#9A6B19] text-[#FAF8F2]' },
+            { id: 'ARCHIVED', label: 'Archivées', count: nbArchived, icon: 'inventory_2', activeCls: 'bg-[#56615B] text-[#FAF8F2]' },
           ].map((tab) => {
             const active = workflowFilter === tab.id;
             return (
@@ -1299,14 +1295,14 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer shrink-0 whitespace-nowrap border ${
                   active
                     ? `${tab.activeCls} border-transparent shadow-xs font-bold`
-                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50'
+                    : 'bg-[#FFFDF9] text-[#4A554F] border-[#D6CEBE] hover:bg-[#E5EFE9]/60 hover:border-[#C5D8CD]'
                 }`}
               >
                 <span className="material-symbols-outlined text-[16px]">{tab.icon}</span>
                 <span>{tab.label}</span>
                 <span
-                  className={`text-[11px] px-1.5 py-0.5 rounded-full font-bold ${
-                    active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  className={`text-[11px] font-mono px-1.5 py-0.5 rounded-full font-semibold ${
+                    active ? 'bg-white/20 text-white' : 'bg-[#F2EFE7] text-[#3F4A44]'
                   }`}
                 >
                   {tab.count}
@@ -1319,7 +1315,7 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
         {/* Barre compacte : Recherche + Sur place/Distance + Tri + Bouton Filtres dépliable */}
         <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2.5 min-w-0">
           <div className="relative flex-1 min-w-0">
-            <span className="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-[19px]">
+            <span className="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-[#6C7771] text-[19px]">
               search
             </span>
             <input
@@ -1328,13 +1324,13 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Rechercher une tâche..."
-              className="w-full h-10 pl-10 pr-3.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs sm:text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500"
+              className="w-full h-10 pl-10 pr-3.5 bg-[#FFFDF9] border border-[#D6CEBE] rounded-xl text-xs sm:text-sm text-[#1C2320] focus:outline-none focus:ring-2 focus:ring-[#1B4D3E]/25 focus:border-[#1B4D3E]"
             />
           </div>
 
           <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
             {/* Segmented Sur place / À distance */}
-            <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 p-1 shrink-0">
+            <div className="inline-flex items-center rounded-xl bg-[#F2EFE7] border border-[#D6CEBE] p-1 shrink-0">
               {[
                 { val: 'all', label: 'Tout' },
                 { val: 'onsite', label: 'Sur place' },
@@ -1346,8 +1342,8 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
                   onClick={() => setSelectedPresence(opt.val)}
                   className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                     selectedPresence === opt.val
-                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs font-bold'
-                      : 'text-slate-500 hover:text-slate-800'
+                      ? 'bg-[#1B4D3E] text-[#FAF8F2] shadow-2xs font-bold'
+                      : 'text-[#56615B] hover:text-[#1C2320]'
                   }`}
                 >
                   {opt.label}
@@ -1364,7 +1360,7 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
                   options={[
                     { value: 'points_desc', label: 'Points (valeur ↓)', icon: 'stars' },
                     { value: 'urgency', label: 'Urgence ↓', icon: 'schedule' },
-                    { value: 'deadline', label: 'Échéance ↑', icon: 'event' },
+                    { value: 'difficulty_desc', label: 'Difficulté ↓', icon: 'fitness_center' },
                     { value: 'updated', label: 'Récents', icon: 'update' },
                     { value: 'budget_desc', label: 'Budget ↓', icon: 'euro' },
                   ]}
@@ -1378,14 +1374,14 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
                 onClick={() => setShowAdvancedFilters((prev) => !prev)}
                 className={`h-10 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
                   showAdvancedFilters || activeAdvancedFiltersCount > 0
-                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-bold'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 hover:bg-slate-50'
+                    ? 'bg-[#E5EFE9] border-[#1B4D3E]/50 text-[#153C30] font-bold'
+                    : 'bg-[#FFFDF9] border-[#D6CEBE] text-[#4A554F] hover:bg-[#E5EFE9]/50'
                 }`}
               >
                 <span className="material-symbols-outlined text-[17px]">tune</span>
                 <span>Filtres</span>
                 {activeAdvancedFiltersCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-700 text-white text-[10px] font-bold">
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#1B4D3E] text-white text-[10px] font-bold">
                     {activeAdvancedFiltersCount}
                   </span>
                 )}
@@ -1534,7 +1530,7 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
                   : workflowFilter === 'MINE'
                   ? 'Aucune tâche active à votre nom'
                   : workflowFilter === 'REVIEW'
-                  ? 'Aucune tâche en attente d’arbitrage'
+                  ? 'Aucune tâche en attente de revue coordinateur'
                   : workflowFilter === 'ARCHIVED'
                   ? 'Aucune tâche archivée'
                   : 'Aucune tâche ne correspond à ces filtres'}
@@ -1575,6 +1571,8 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
               currentUser={currentUser}
               onOpen={(taskToOpen) => handleOpenInspectTask(taskToOpen)}
               onClaim={handleQuickClaim}
+              onReview={isCoordinator ? handleQuickReview : undefined}
+              onReject={isCoordinator ? handleRejectTask : undefined}
               claiming={claimingTaskId === t.id}
             />
           ))
@@ -1619,39 +1617,6 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
           onProjectCreated={handleProjectCreated}
           onTaskCreated={handleTaskCreated}
         />
-      )}
-
-      {/* Tiroir Latéral Coordinateur : Centre de test & prévisualisation des e-mails (Mode Dry-Run) */}
-      {isCoordinator && isEmailDryRunOpen && (
-        <div
-          className="fixed inset-0 z-[80] bg-slate-950/60 backdrop-blur-xs flex justify-end animate-in fade-in duration-150"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Centre de test et prévisualisation des e-mails"
-          onClick={() => setIsEmailDryRunOpen(false)}
-        >
-          <div
-            className="w-full max-w-3xl h-full bg-[#F6F2EA] border-l border-[#DDD5C7] shadow-2xl flex flex-col overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 py-3.5 border-b border-[#DDD5C7] bg-[#FCFBF8] flex items-center justify-between gap-3 shrink-0">
-              <div className="text-xs font-semibold text-[#535B55] uppercase tracking-wider">
-                Coordination · Mode Test E-mails (Dry-Run)
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsEmailDryRunOpen(false)}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[#535B55] hover:text-[#1C2320] px-2.5 py-1 rounded-[6px] hover:bg-[#EDE7DB] transition-colors cursor-pointer"
-              >
-                <span>Fermer</span>
-                <span className="material-symbols-outlined text-[16px]">close</span>
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-              <EmailDryRunTesterPanel compact />
-            </div>
-          </div>
-        </div>
       )}
 
     </div>

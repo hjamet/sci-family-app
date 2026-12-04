@@ -32,7 +32,7 @@ function StatistiquesPageInner({ currentUser, onOpenOnboardingModal }) {
     async function loadData() {
       try {
         setLoading(true);
-        const resData = await fetchReservations();
+        const resData = await fetchReservations({ include_past: true });
         if (!isMounted) return;
         if (Array.isArray(resData)) {
           setAllReservations(resData);
@@ -99,28 +99,26 @@ function StatistiquesPageInner({ currentUser, onOpenOnboardingModal }) {
         }
       }
 
-      const rawName = (r.user_name || '').toLowerCase().trim();
-      let matchedKey = null;
-      for (const m of SCI_MEMBERS) {
-        const pLower = m.prenom.toLowerCase();
-        if (rawName.includes(pLower) || m.name.toLowerCase().includes(rawName)) {
-          matchedKey = pLower;
-          break;
-        }
-        if ((rawName.includes('maman') || rawName.includes('elisabeth')) && pLower === 'élisabeth') {
-          matchedKey = pLower;
-          break;
-        }
-        if ((rawName.includes('papa') || rawName.includes('frederic')) && pLower === 'frédéric') {
-          matchedKey = pLower;
-          break;
-        }
-      }
+      const rawName = (r.user_name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+      const notesRaw = String(r.notes || '');
+      const membersMatch = notesRaw.match(/\[Membres\s*:\s*([^\]]+)\]/i);
+      const membersBlob = membersMatch
+        ? membersMatch[1].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        : '';
+      const combined = `${rawName} ${membersBlob}`;
 
-      if (matchedKey && memberStats[matchedKey]) {
-        memberStats[matchedKey].days += days;
-        memberStats[matchedKey].stays += 1;
-      }
+      SCI_MEMBERS.forEach((m) => {
+        const pKey = m.prenom.toLowerCase();
+        const pNorm = pKey.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const isMatch =
+          combined.includes(pNorm) ||
+          (pKey === 'élisabeth' && (combined.includes('maman') || combined.includes('elisabeth'))) ||
+          (pKey === 'frédéric' && (combined.includes('papa') || combined.includes('frederic')));
+        if (isMatch && memberStats[pKey]) {
+          memberStats[pKey].days += days;
+          memberStats[pKey].stays += 1;
+        }
+      });
     });
 
     const membersList = Object.values(memberStats);

@@ -37,24 +37,31 @@ from ..models import (
 from .call_for_funds_service import reconcile_open_calls_for_member
 from .treasury_service import add_ledger_entry, get_member_treasury_summary
 from .workload_balancer import (
+    TASK_MICRO_ACTION_POINTS,
     _member_matches_key,
+    _reservation_involves_member,
     calculate_workload_distribution,
     canonicalize_member_display,
     compute_collective_progress,
     compute_task_market_value,
     compute_task_member_points_share,
     compute_task_similarity_suggestions,
+    difficulty_score_to_label,
     extract_upcoming_member_stays,
     get_task_charge_points,
     is_exempt_member,
     is_member_assigned_to_task,
     is_member_contributor_to_task,
     is_member_creator_of_task,
+    is_member_reviewer_of_task,
     normalize_difficulty,
+    normalize_difficulty_score,
     normalize_status,
     normalize_urgency,
+    normalize_urgency_score,
     parse_assigned_members_list,
     parse_task_labels,
+    urgency_score_to_label,
 )
 
 logger = logging.getLogger("sci_api.toaster_service")
@@ -783,11 +790,8 @@ def compute_family_leaderboard(db: Session, period: str = "all") -> Dict[str, An
         if cutoff and d2 < cutoff:
             continue
         diff_days = max(1, (d2 - d1).days + 1)
-        r_user = _norm_text(r.user_name)
         for m in members:
-            p_norm = _norm_text(format_member_prenom(m))
-            is_elisabeth = p_norm == "elisabeth" and ("maman" in r_user or "elisabeth" in r_user or "elizabeth" in r_user)
-            if (p_norm and p_norm in r_user) or is_elisabeth:
+            if _reservation_involves_member(r, m):
                 days_by_member_id[m.id] += diff_days
                 stays_count_by_member_id[m.id] += 1
 
@@ -827,17 +831,26 @@ def compute_family_leaderboard(db: Session, period: str = "all") -> Dict[str, An
             and normalize_status(t.status) not in UNAPPROVED_TASK_STATUSES
             and normalize_status(t.status) != ""
         ]
+        reviewed_tasks = [
+            t for t in all_tasks
+            if is_member_reviewer_of_task(m, t)
+            and normalize_status(t.status) not in UNAPPROVED_TASK_STATUSES
+            and normalize_status(t.status) != ""
+        ]
 
         score_usage = days_by_member_id.get(m.id, 0)
         completed_count = len(completed_tasks) + len(collective_done_tasks)
         created_bonus = len(created_approved)
-        score_taches = completed_count + created_bonus
+        reviewed_bonus = len(reviewed_tasks)
+        created_bonus_pts = round(created_bonus * TASK_MICRO_ACTION_POINTS, 2)
+        reviewed_bonus_pts = round(reviewed_bonus * TASK_MICRO_ACTION_POINTS, 2)
+        score_taches = round(completed_count + created_bonus_pts + reviewed_bonus_pts, 2)
         indiv_pts = 0.0
         for ct in completed_tasks:
             share_info = compute_task_member_points_share(ct)
             indiv_pts += float(share_info["shares"].get(m_canon_name, share_info["per_member_share"]))
         coll_pts = sum(float(compute_task_market_value(t)["base_points"]) for t in collective_done_tasks)
-        charge_pts_done = round(indiv_pts + coll_pts, 2)
+        charge_pts_done = round(indiv_pts + coll_pts + created_bonus_pts + reviewed_bonus_pts, 2)
         ratio = round((score_taches + 0.5) / (score_usage + 0.5), 2)
 
         entries.append(
@@ -854,6 +867,10 @@ def compute_family_leaderboard(db: Session, period: str = "all") -> Dict[str, An
                 "completed_tasks_count": completed_count,
                 "active_tasks_count": len(active_tasks),
                 "created_bonus_count": created_bonus,
+                "reviewed_bonus_count": reviewed_bonus,
+                "created_bonus_points": created_bonus_pts,
+                "reviewed_bonus_points": reviewed_bonus_pts,
+                "micro_action_points": TASK_MICRO_ACTION_POINTS,
                 "charge_points_completed": charge_pts_done,
                 "ratio": ratio,
             }
@@ -2333,15 +2350,19 @@ def execute_toaster_action(
                     confirmation_msg = f"La tâche #{target_task.id} « {target_task.title} » a été déclarée gérée par {member_prenom}{prev_txt}."
             else:
                 confirmation_msg = f"Vous avez pris la tâche #{target_task.id} « {target_task.title} » au Magasin{prev_txt}."
+        elif operation == "review":
+            if not target_task:
+                raise ValueError("Tâche introuvable pour revue coordinateur.")
+            if not member.is_coordinator:
+                raise ValueError("La revue coordinateur est réservée à Henri ou Joséphine.")
+            from ..main import review_task_by_coordinator as _review_task_handler
+            _review_task_handler(task_id=str(target_task.id), current_user=member, db=prod_db)
+            extra_return["task_id"] = target_task.id
+            pts_str = f"{TASK_MICRO_ACTION_POINTS:g}".replace(".", ",")
+            confirmation_msg = f"Revue coordinateur enregistrée pour la tâche #{target_task.id} « {target_task.title} » (+{pts_str} pt)."
         elif operation in ("complete", "close", "check", "terminee", "termine"):
             if not target_task:
                 raise ValueError("Tâche introuvable pour clôture.")
-            cur_st = normalize_status(target_task.status)
-            if cur_st == "PROPOSED":
-                raise ValueError(
-                    "Cette tâche est encore en attente d'approbation par un coordinateur (PROPOSED). "
-                    "Ouvrez sa fiche pour l'examiner, choisir le responsable et l'approuver ou la rejeter."
-                )
             raw_contribs = merged_payload.get("contributors")
             if raw_contribs is not None:
                 parsed_c = parse_assigned_members_list(raw_contribs)
@@ -2355,34 +2376,32 @@ def execute_toaster_action(
                     target_task.assignee_id = first_contrib_m.id
             if target_task.locked_points is None and not bool(getattr(target_task, "is_collective", False)):
                 target_task.locked_points = float(compute_task_market_value(target_task)["effective_points"])
-            # Cycle de vie cohérent avec TaskDetailModal.jsx :
-            # - Un associé soumet en PENDING_VALIDATION (arbitrage coordinateur)
-            # - Un coordinateur qui valide une tâche déjà PENDING_VALIDATION la clôture en DONE
-            if member.is_coordinator and cur_st in ("PENDING_VALIDATION", "EN_ATTENTE_VALIDATION"):
-                new_status = "DONE"
+            # Validation immédiate : crédit immédiat des points + revue coordinateur discrète si non-coordinateur
+            if getattr(target_task, "is_recurring", False):
                 target_task.last_completed_at = datetime.utcnow()
-                msg_action = "confirmée et clôturée (archivable)"
+                target_task.status = "A_FAIRE"
             else:
-                new_status = "PENDING_VALIDATION"
-                msg_action = "soumise à validation coordinateur (À valider)"
-            target_task.status = new_status
+                target_task.status = "TERMINEE"
+            target_task.needs_review = not bool(member.is_coordinator)
             target_task.completion_notes = str(
-                merged_payload.get("completion_notes") or f"Soumise par {member_display} via l'assistant Grille-Pain"
+                merged_payload.get("completion_notes") or f"Réalisée par {member_display} via Mr. Collins"
             )
             target_task.updated_at = datetime.utcnow()
             prod_db.commit()
-            if new_status == "DONE":
-                try:
-                    from .task_notifications_service import evaluate_last_place_reminders
-                    evaluate_last_place_reminders(prod_db, dry_run=False, trigger_source="toaster_complete")
-                except Exception as lp_err:
-                    logger.warning(f"[TOASTER LAST PLACE REMINDER] {lp_err}")
+            try:
+                from .task_notifications_service import evaluate_last_place_reminders
+                from .email_service import is_task_emails_preview_only
+                evaluate_last_place_reminders(prod_db, dry_run=is_task_emails_preview_only(), trigger_source="toaster_complete")
+            except Exception as lp_err:
+                logger.warning(f"[TOASTER LAST PLACE REMINDER] {lp_err}")
             ps = compute_task_member_points_share(target_task)
             share_suffix = ""
             if ps["participant_count"] > 1:
                 per_s = f"{ps['per_member_share']:.2f}".rstrip("0").rstrip(".").replace(".", ",")
                 share_suffix = f" ({ps['total_points']:g} pts partagés uniformément : {per_s} pts chacun)"
-            confirmation_msg = f"La tâche #{target_task.id} « {target_task.title} » a été {msg_action}{share_suffix}."
+            else:
+                share_suffix = f" (+{ps['total_points']:g} pts crédités immédiatement)"
+            confirmation_msg = f"La tâche #{target_task.id} « {target_task.title} » est validée comme terminée{share_suffix}."
         elif operation == "assign":
             if not target_task:
                 raise ValueError("Tâche introuvable pour attribution.")
@@ -2426,19 +2445,20 @@ def execute_toaster_action(
                         target_task.subject = subj_v
                         target_task.category = subj_v
                         updated_fields.append("emplacement")
+                raw_u_sc = merged_payload.get("urgency_score")
                 raw_u = merged_payload.get("urgency") if merged_payload.get("urgency") is not None else merged_payload.get("priority")
-                if raw_u:
-                    prio_v = normalize_urgency(raw_u)
-                    if prio_v != normalize_urgency(target_task.priority):
-                        target_task.priority = prio_v
-                        updated_fields.append("urgence")
+                if raw_u_sc is not None or raw_u is not None:
+                    u_sc = normalize_urgency_score(raw_u_sc if raw_u_sc is not None else raw_u, fallback_priority=str(raw_u) if raw_u is not None else None)
+                    target_task.urgency_score = u_sc
+                    target_task.priority = urgency_score_to_label(u_sc)
+                    updated_fields.append(f"urgence ({u_sc}/10)")
+                raw_d_sc = merged_payload.get("difficulty_score") if merged_payload.get("difficulty_score") is not None else merged_payload.get("charge_points")
                 raw_d = merged_payload.get("difficulty") if merged_payload.get("difficulty") is not None else merged_payload.get("complexity")
-                if raw_d:
-                    comp_v = normalize_difficulty(raw_d)
-                    if comp_v != normalize_difficulty(target_task.complexity):
-                        target_task.complexity = comp_v
-                        target_task.charge_points = get_task_charge_points(comp_v)
-                        updated_fields.append("difficulté")
+                if raw_d_sc is not None or raw_d is not None:
+                    d_sc = normalize_difficulty_score(raw_d_sc if raw_d_sc is not None else raw_d, fallback_complexity=str(raw_d) if raw_d is not None else None)
+                    target_task.charge_points = d_sc
+                    target_task.complexity = difficulty_score_to_label(d_sc)
+                    updated_fields.append(f"difficulté ({d_sc}/10)")
                 if "onsite_presence" in merged_payload and merged_payload.get("onsite_presence") is not None:
                     new_onsite = _to_bool(merged_payload.get("onsite_presence"), default=True)
                     if new_onsite != bool(getattr(target_task, "onsite_presence", True)):
@@ -2468,18 +2488,20 @@ def execute_toaster_action(
             fields_label = f" ({', '.join(updated_fields)})" if updated_fields else ""
             confirmation_msg = f"La tâche #{target_task.id} « {target_task.title} » a été mise à jour{fields_label}."
         else:
-            # Cycle de vie officiel (Annotation 7 & 8 — parité totale avec TaskDetailModal.jsx) :
-            # Toute nouvelle tâche créée est TOUJOURS en statut PROPOSED et sans responsable pré-attribué ;
-            # l'attribution se fait par les coordinateurs au moment de la validation !
+            # Validation immédiate (Arbitrage 2 d'Henri) : la tâche entre directement active au Magasin (EN_COURS)
+            # avec crédit immédiat des micro-points de création (+TASK_MICRO_ACTION_POINTS) et indicateur `needs_review` si non-coordinateur.
             if not title_val:
                 raise ValueError("Le titre de la tâche à créer est requis.")
             subject_val = str(merged_payload.get("subject") or merged_payload.get("building") or "Presbytère").strip()
             if subject_val not in TASK_SUBJECTS:
                 low_s = _norm_text(subject_val)
                 subject_val = next((s for s in TASK_SUBJECTS if low_s in _norm_text(s) or _norm_text(s) in low_s), "Presbytère")
-            complexity_val = normalize_difficulty(merged_payload.get("difficulty") or merged_payload.get("complexity") or "Moyenne")
-            charge_pts = get_task_charge_points(complexity_val)
-            priority_val = normalize_urgency(merged_payload.get("urgency") or merged_payload.get("priority") or "Normale")
+            raw_d_sc = merged_payload.get("difficulty_score") if merged_payload.get("difficulty_score") is not None else merged_payload.get("charge_points")
+            charge_pts = normalize_difficulty_score(raw_d_sc, fallback_complexity=merged_payload.get("difficulty") or merged_payload.get("complexity") or "Moyenne")
+            complexity_val = difficulty_score_to_label(charge_pts)
+            raw_u_sc = merged_payload.get("urgency_score")
+            urgency_sc = normalize_urgency_score(raw_u_sc, fallback_priority=merged_payload.get("urgency") or merged_payload.get("priority") or "Normale")
+            priority_val = urgency_score_to_label(urgency_sc)
             onsite_val = _to_bool(
                 merged_payload.get("onsite_presence"),
                 default=("admin" not in _norm_text(subject_val) and _norm_text(subject_val) != "sci"),
@@ -2489,7 +2511,6 @@ def execute_toaster_action(
                 budget_val = max(0.0, float(str(budget_raw).replace(",", "."))) if budget_raw not in (None, "") else 0.0
             except (ValueError, TypeError):
                 budget_val = 0.0
-            deadline_raw = str(merged_payload.get("deadline") or "").strip()[:10] or None
             is_recurring_val = _to_bool(merged_payload.get("is_recurring"), default=False)
             rec_interval = max(1, int(merged_payload.get("recurrence_interval") or 1)) if is_recurring_val else 1
             rec_unit = str(merged_payload.get("recurrence_unit") or "semaines").strip()
@@ -2511,6 +2532,7 @@ def execute_toaster_action(
                 next_num += 1
                 candidate_ref = f"T-2026-{next_num:03d}"
 
+            now_utc = datetime.utcnow()
             new_task = Task(
                 ref=candidate_ref,
                 title=title_val,
@@ -2520,18 +2542,21 @@ def execute_toaster_action(
                 complexity=complexity_val,
                 charge_points=charge_pts,
                 priority=priority_val,
+                urgency_score=urgency_sc,
                 onsite_presence=onsite_val,
                 budget=budget_val,
-                status="PROPOSED",
+                status="EN_COURS",
+                needs_review=not bool(member.is_coordinator),
+                published_at=now_utc,
                 assignee_id=None,
                 assigned_members=json.dumps([], ensure_ascii=False),
-                deadline=deadline_raw,
+                deadline=None,
                 is_recurring=is_recurring_val,
                 recurrence_interval=rec_interval,
                 recurrence_unit=rec_unit,
                 checklist=json.dumps(checklist_items, ensure_ascii=False),
                 created_by=member_display,
-                created_at=datetime.utcnow(),
+                created_at=now_utc,
             )
             prod_db.add(new_task)
             prod_db.flush()
@@ -2543,9 +2568,10 @@ def execute_toaster_action(
             prod_db.refresh(new_task)
             extra_return["created_task_id"] = new_task.id
             doc_suffix = f" avec {len(attached_list)} document(s) joint(s)" if attached_list else ""
+            pts_str = f"{TASK_MICRO_ACTION_POINTS:g}".replace(".", ",")
             confirmation_msg = (
-                f"Proposition de tâche #{new_task.id} ({new_task.ref}) « {new_task.title} » enregistrée{doc_suffix} "
-                f"(en attente de validation et d'attribution par les coordinateurs)."
+                f"Tâche #{new_task.id} ({new_task.ref}) « {new_task.title} » publiée immédiatement au Magasin{doc_suffix} "
+                f"(+{pts_str} pt de création crédité)."
             )
 
     elif norm_type in ("vote", "propose_poll_or_vote_action", "poll", "scrutin", "project"):
@@ -3692,7 +3718,10 @@ def execute_toaster_read_tool(
                     st_up = (t.status or "").upper()
                     if status_q == "ACTIVE" and st_up in ("TERMINEE", "TERMINE", "DONE", "ARCHIVEE", "REJECTED"):
                         continue
-                    elif status_q == "REVIEW_NEEDED" and st_up not in ("PROPOSED", "PROPOSEE", "PENDING_VALIDATION", "EN_ATTENTE_VALIDATION"):
+                    elif status_q == "REVIEW_NEEDED" and not (
+                        bool(getattr(t, "needs_review", False))
+                        or st_up in ("PROPOSED", "PROPOSEE", "PENDING_VALIDATION", "EN_ATTENTE_VALIDATION")
+                    ):
                         continue
                     elif status_q not in ("ACTIVE", "REVIEW_NEEDED") and st_up != status_q:
                         continue
@@ -3741,10 +3770,15 @@ def execute_toaster_read_tool(
                         "subject": t.subject,
                         "category": t.category or t.subject,
                         "labels": t_labels_card,
-                        "priority": normalize_urgency(t.priority),
-                        "urgency": normalize_urgency(t.priority),
-                        "complexity": normalize_difficulty(t.complexity),
-                        "difficulty": normalize_difficulty(t.complexity),
+                        "priority": urgency_score_to_label(t_market_card["urgency_score"]),
+                        "urgency": urgency_score_to_label(t_market_card["urgency_score"]),
+                        "urgency_score": t_market_card["urgency_score"],
+                        "complexity": difficulty_score_to_label(t_market_card["difficulty_score"]),
+                        "difficulty": difficulty_score_to_label(t_market_card["difficulty_score"]),
+                        "difficulty_score": t_market_card["difficulty_score"],
+                        "needs_review": bool(getattr(t, "needs_review", False)) or str(t.status or "").strip().upper() in ("PROPOSED", "PENDING_VALIDATION"),
+                        "reviewed_by": getattr(t, "reviewed_by", None),
+                        "reviewed_at": getattr(t, "reviewed_at", None),
                         "onsite_presence": True if getattr(t, "onsite_presence", None) is None else bool(t.onsite_presence),
                         "status": t.status,
                         "charge_points": t_market_card["base_points"],

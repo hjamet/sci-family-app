@@ -881,85 +881,83 @@ function BookingModalContent({
     <div
       aria-modal="true"
       role="dialog"
-      className="fixed inset-0 top-0 left-0 right-0 bottom-0 m-0 z-[90] bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-6 overflow-hidden"
+      className="fixed inset-0 top-0 left-0 right-0 bottom-0 m-0 z-[90] bg-[#161B18]/45 backdrop-blur-[2px] flex items-end sm:items-stretch sm:justify-end p-0 overflow-hidden"
+      onClick={handleSafeClose}
     >
-      <div className="w-full max-w-full sm:max-w-[780px] h-[92dvh] sm:h-auto sm:max-h-[90dvh] min-w-0 bg-surface-container-lowest rounded-t-3xl sm:rounded-2xl shadow-[0_20px_48px_-12px_rgba(15,23,42,0.20)] p-4 sm:p-space-lg relative overflow-hidden flex flex-col border border-border-subtle animate-in fade-in duration-200">
+      <div
+        className="w-full max-w-full sm:max-w-[780px] h-[94dvh] sm:h-full min-w-0 bg-[#FAF8F2] text-[#1C2320] rounded-t-2xl sm:rounded-none sm:rounded-l-[14px] shadow-[-12px_0_40px_rgba(22,27,24,0.18)] border-l border-[#D6CEBE] relative overflow-hidden flex flex-col animate-in fade-in duration-200"
+        onClick={(e) => e.stopPropagation()}
+      >
         
-        {/* Header */}
-        <header className="flex items-start justify-between pb-space-sm border-b border-border-subtle/80 shrink-0">
-          <div className="flex items-start gap-3.5">
-            <div className="w-12 h-12 rounded-xl bg-sage-soft text-primary-container flex items-center justify-center shrink-0 shadow-sm">
-              <span className="material-symbols-outlined text-[28px]" style={{ fontVariationSettings: '"FILL" 1' }}>
-                calendar_month
+        {/* En-tête éditorial Carnet de Domaine */}
+        <header className="px-5 sm:px-7 py-4 sm:py-5 border-b border-[#D6CEBE] bg-[#F2EFE7]/90 flex items-start justify-between gap-4 shrink-0">
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2 flex-wrap text-[11px] font-mono uppercase tracking-[0.14em] text-[#56615B]">
+              <span className="inline-flex items-center gap-1 text-[#1B4D3E] font-semibold">
+                <span className="material-symbols-outlined text-[14px]">calendar_month</span>
+                Carnet de séjour
               </span>
+              <span>·</span>
+              <span>Semaine {week_number} · {year}</span>
+              <span>·</span>
+              <span>Déclarant : <strong className="text-[#1C2320] font-semibold normal-case tracking-normal font-sans">{applicant}</strong></span>
             </div>
-            <div className="flex flex-col">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="font-headline-md text-headline-md text-on-surface tracking-tight">
-                  {isReadOnly
-                    ? 'Détails de la réservation du séjour'
-                    : isEditMode
-                    ? 'Modifier la réservation du séjour'
-                    : 'Réserver un Séjour au Domaine'}
-                </h1>
-              </div>
-              <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                <span className="font-body-md text-xs text-on-surface-variant">
-                  {isReadOnly
-                    ? 'Consultation des dates, participants, chambres et options domotiques'
-                    : isEditMode
-                    ? 'Mise à jour des dates, participants, chambres et options domotiques'
-                    : "Formulaire d'attribution des chambres, dates et participants"}
-                </span>
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface-container-low text-forest-deep text-xs font-medium border border-border-subtle">
-                  <span className="material-symbols-outlined text-[13px] text-primary-container">person</span>
-                  Déclarant : <strong className="font-semibold">{applicant}</strong>
-                </span>
-              </div>
-            </div>
+            <h1 className="font-serif text-xl sm:text-2xl font-semibold text-[#153C30] tracking-tight leading-snug">
+              {isReadOnly
+                ? 'Détails du séjour programmé'
+                : isEditMode
+                ? 'Modifier le séjour au Domaine'
+                : 'Programmer un séjour au Domaine'}
+            </h1>
           </div>
           <button
-            aria-label="Fermer la boîte de dialogue"
+            aria-label="Fermer le panneau"
             onClick={handleSafeClose}
-            className="w-10 h-10 rounded-full flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#56615B] hover:text-[#153C30] hover:bg-[#E5EFE9] border border-transparent hover:border-[#C5D8CD] transition-colors cursor-pointer shrink-0"
             type="button"
           >
-            <span className="material-symbols-outlined text-[24px]">close</span>
+            <span className="hidden sm:inline">Fermer</span>
+            <span className="material-symbols-outlined text-[18px]">close</span>
           </button>
         </header>
 
-        {/* Scrollable Form Body */}
-        <form onSubmit={handleSubmit} className="flex flex-col gap-space-md overflow-y-auto flex-1 py-space-sm pr-1 text-on-surface font-body-md text-body-md">
+        {/* Corps défilant */}
+        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+          <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-5 space-y-7 text-[#1C2320]">
           
           {error && (
-            <div className="p-3.5 rounded-DEFAULT bg-error-container text-on-error-container text-xs sm:text-sm flex items-center gap-2.5 border border-error/20">
-              <span className="material-symbols-outlined text-[20px] text-error shrink-0">error</span>
+            <div className="p-3.5 rounded-lg bg-[#FDF0EC] text-[#8A2F22] text-xs sm:text-sm flex items-center gap-2.5 border border-[#E6B8AA]">
+              <span className="material-symbols-outlined text-[20px] shrink-0">error</span>
               <span>{error}</span>
             </div>
           )}
 
           {/* Callout doré explicatif en tête pour consultation en lecture seule (Annotation 5) */}
           {isReadOnly && (
-            <div className="p-3.5 rounded-DEFAULT bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs sm:text-sm flex items-start gap-2.5 shadow-xs">
-              <span className="material-symbols-outlined text-[22px] text-amber-700 dark:text-amber-400 shrink-0 mt-0.5">
+            <div className="p-3.5 rounded-lg bg-[#FBF4E4] border border-[#E6D09E] text-[#6E490D] text-xs sm:text-sm flex items-start gap-2.5">
+              <span className="material-symbols-outlined text-[20px] text-[#9A6B19] shrink-0 mt-0.5">
                 visibility
               </span>
               <div className="flex flex-col gap-0.5">
-                <span className="font-bold">Consultation en lecture seule</span>
+                <span className="font-semibold">Consultation en lecture seule</span>
                 <span>
-                  Ce séjour a été programmé par <strong>{authorName}</strong>. Vous êtes en mode consultation : les modifications et annulations sont réservées à l'auteur de la réservation.
+                  Ce séjour a été programmé par <strong>{authorName}</strong>. Les modifications et annulations restent réservées à son déclarant.
                 </span>
               </div>
             </div>
           )}
 
-          {/* SECTION 1: Intitulé du séjour & Description facultative (Annotation 4) */}
-          <section className="flex flex-col gap-space-xs">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-space-sm">
+          {/* SECTION 1: Intitulé du séjour & Description facultative */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between border-b border-[#E5DEC9] pb-1.5">
+              <span className="text-[11px] font-mono uppercase tracking-[0.14em] font-semibold text-[#1B4D3E]">
+                Identité du séjour
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="flex flex-col gap-1.5">
-                <label className="font-label-lg text-label-lg text-on-surface flex items-center gap-2" htmlFor="stay-title">
-                  <span className="flex items-center justify-center w-6 h-6 rounded-full bg-surface-container-high text-forest-deep text-xs font-bold">1</span>
-                  <span>Intitulé du séjour <span className="text-xs font-normal text-on-surface-variant">(facultatif)</span></span>
+                <label className="text-xs font-semibold text-[#2E3832]" htmlFor="stay-title">
+                  Intitulé <span className="font-normal text-[#6C7771]">(facultatif)</span>
                 </label>
                 <input
                   id="stay-title"
@@ -967,17 +965,14 @@ function BookingModalContent({
                   disabled={isReadOnly}
                   value={stayTitle || ''}
                   onChange={(e) => setStayTitle(e.target.value)}
-                  placeholder="Ex: Vacances de Pâques, Retrouvailles... (laisser vide pour nom de l'associé)"
-                  className="w-full h-11 px-3.5 bg-surface-container-lowest text-on-surface font-body-md text-body-md rounded-DEFAULT border-2 border-border-subtle focus:border-primary-container focus:outline-none transition-all placeholder:text-on-surface-variant/60 disabled:opacity-75 disabled:cursor-not-allowed"
+                  placeholder={`Ex : Pâques, Retrouvailles… (défaut : ${applicant})`}
+                  className="w-full h-10 px-3.5 bg-[#FFFDF9] text-[#1C2320] text-sm rounded-lg border border-[#D6CEBE] focus:border-[#1B4D3E] focus:outline-none transition-colors placeholder:text-[#8E968F] disabled:opacity-75 disabled:cursor-not-allowed"
                 />
-                <span className="font-body-md text-xs text-on-surface-variant">
-                  Si laissé vide, le séjour portera automatiquement le nom de l'associé ({applicant}).
-                </span>
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label className="font-label-lg text-label-lg text-on-surface flex items-center gap-2" htmlFor="stay-description">
-                  <span>Description du séjour <span className="text-xs font-normal text-on-surface-variant">(facultatif)</span></span>
+                <label className="text-xs font-semibold text-[#2E3832]" htmlFor="stay-description">
+                  Objet ou programme <span className="font-normal text-[#6C7771]">(facultatif)</span>
                 </label>
                 <input
                   id="stay-description"
@@ -985,34 +980,30 @@ function BookingModalContent({
                   disabled={isReadOnly}
                   value={description || ''}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Ex: Télétravail et taille des haies..."
-                  className="w-full h-11 px-3.5 bg-surface-container-lowest text-on-surface font-body-md text-body-md rounded-DEFAULT border-2 border-border-subtle focus:border-primary-container focus:outline-none transition-all placeholder:text-on-surface-variant/60 disabled:opacity-75 disabled:cursor-not-allowed"
+                  placeholder="Ex : Télétravail, taille des haies, week-end familial…"
+                  className="w-full h-10 px-3.5 bg-[#FFFDF9] text-[#1C2320] text-sm rounded-lg border border-[#D6CEBE] focus:border-[#1B4D3E] focus:outline-none transition-colors placeholder:text-[#8E968F] disabled:opacity-75 disabled:cursor-not-allowed"
                 />
-                <span className="font-body-md text-xs text-on-surface-variant">
-                  Précisions facultatives sur l'objet ou le programme du séjour.
-                </span>
               </div>
             </div>
           </section>
 
-          {/* SECTION 2: Dates & Heures (Annotation 8) */}
-          <section className="flex flex-col gap-space-xs">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <label className="font-label-lg text-label-lg text-on-surface flex items-center gap-2">
-                <span className="flex items-center justify-center w-6 h-6 rounded-full bg-surface-container-high text-forest-deep text-xs font-bold">2</span>
-                Dates & Heures du séjour <span className="text-error">*</span>
-              </label>
-              <span className="px-2.5 py-0.5 rounded-full bg-sage-soft text-primary-container text-xs font-bold border border-sage-border">
-                Semaine {week_number} • {year}
+          {/* SECTION 2: Dates & Heures */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between border-b border-[#E5DEC9] pb-1.5 gap-2">
+              <span className="text-[11px] font-mono uppercase tracking-[0.14em] font-semibold text-[#1B4D3E]">
+                Dates &amp; Horaires <span className="text-[#A8382B]">*</span>
+              </span>
+              <span className="text-[11px] font-mono font-semibold text-[#1B4D3E] bg-[#E5EFE9] border border-[#C5D8CD] px-2 py-0.5 rounded-full">
+                Semaine {week_number} · {year}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-space-sm">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {/* Arrivée */}
-              <div className="p-space-sm rounded-DEFAULT bg-surface-container-low flex flex-col gap-space-xs border border-border-subtle/50">
+              <div className="p-3.5 rounded-lg bg-[#F2EFE7]/75 flex flex-col gap-2 border border-[#D6CEBE]">
                 <div className="flex items-center justify-between">
-                  <span className="font-label-md text-label-md text-forest-deep flex items-center gap-1.5 font-semibold">
-                    <span className="material-symbols-outlined text-primary-container text-[18px]">flight_land</span>
+                  <span className="text-xs text-[#153C30] flex items-center gap-1.5 font-semibold">
+                    <span className="material-symbols-outlined text-[#1B4D3E] text-[17px]">flight_land</span>
                     Arrivée au domaine
                   </span>
                 </div>
@@ -1043,7 +1034,7 @@ function BookingModalContent({
                           setPresbytereHeating(hasPresb && isWinterSeason(newStart));
                         }
                       }}
-                      className="w-full h-11 px-3 bg-surface-container-lowest text-on-surface font-body-md text-body-md rounded-DEFAULT border border-border-subtle focus:border-primary-container focus:outline-none transition-colors disabled:opacity-75 disabled:cursor-not-allowed"
+                      className="w-full h-10 px-3 bg-[#FFFDF9] text-[#1C2320] text-sm font-tabular rounded-lg border border-[#D6CEBE] focus:border-[#1B4D3E] focus:outline-none transition-colors disabled:opacity-75 disabled:cursor-not-allowed"
                     />
                   </div>
                   <div className="col-span-2">
@@ -1054,17 +1045,17 @@ function BookingModalContent({
                       disabled={isReadOnly}
                       value={arrivalTime || '15:00'}
                       onChange={(e) => setArrivalTime(e.target.value)}
-                      className="w-full h-11 px-3 bg-surface-container-lowest text-on-surface font-body-md text-body-md rounded-DEFAULT border border-border-subtle focus:border-primary-container focus:outline-none transition-colors disabled:opacity-75 disabled:cursor-not-allowed"
+                      className="w-full h-10 px-2.5 bg-[#FFFDF9] text-[#1C2320] text-sm font-tabular rounded-lg border border-[#D6CEBE] focus:border-[#1B4D3E] focus:outline-none transition-colors disabled:opacity-75 disabled:cursor-not-allowed"
                     />
                   </div>
                 </div>
               </div>
 
               {/* Départ */}
-              <div className="p-space-sm rounded-DEFAULT bg-surface-container-low flex flex-col gap-space-xs border border-border-subtle/50">
+              <div className="p-3.5 rounded-lg bg-[#F2EFE7]/75 flex flex-col gap-2 border border-[#D6CEBE]">
                 <div className="flex items-center justify-between">
-                  <span className="font-label-md text-label-md text-forest-deep flex items-center gap-1.5 font-semibold">
-                    <span className="material-symbols-outlined text-primary-container text-[18px]">flight_takeoff</span>
+                  <span className="text-xs text-[#153C30] flex items-center gap-1.5 font-semibold">
+                    <span className="material-symbols-outlined text-[#1B4D3E] text-[17px]">flight_takeoff</span>
                     Départ du domaine
                   </span>
                 </div>
@@ -1078,7 +1069,7 @@ function BookingModalContent({
                       min={startDate || todayStr}
                       value={endDate || ''}
                       onChange={(e) => setEndDate(e.target.value)}
-                      className="w-full h-11 px-3 bg-surface-container-lowest text-on-surface font-body-md text-body-md rounded-DEFAULT border border-border-subtle focus:border-primary-container focus:outline-none transition-colors disabled:opacity-75 disabled:cursor-not-allowed"
+                      className="w-full h-10 px-3 bg-[#FFFDF9] text-[#1C2320] text-sm font-tabular rounded-lg border border-[#D6CEBE] focus:border-[#1B4D3E] focus:outline-none transition-colors disabled:opacity-75 disabled:cursor-not-allowed"
                     />
                   </div>
                   <div className="col-span-2">
@@ -1089,7 +1080,7 @@ function BookingModalContent({
                       disabled={isReadOnly}
                       value={departureTime || '11:00'}
                       onChange={(e) => setDepartureTime(e.target.value)}
-                      className="w-full h-11 px-3 bg-surface-container-lowest text-on-surface font-body-md text-body-md rounded-DEFAULT border border-border-subtle focus:border-primary-container focus:outline-none transition-colors disabled:opacity-75 disabled:cursor-not-allowed"
+                      className="w-full h-10 px-2.5 bg-[#FFFDF9] text-[#1C2320] text-sm font-tabular rounded-lg border border-[#D6CEBE] focus:border-[#1B4D3E] focus:outline-none transition-colors disabled:opacity-75 disabled:cursor-not-allowed"
                     />
                   </div>
                 </div>
@@ -1098,21 +1089,20 @@ function BookingModalContent({
           </section>
 
           {/* SECTION 3: Sélection des Demeures & Chambres requises */}
-          <section className="flex flex-col gap-space-xs">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <label className="font-label-lg text-label-lg text-on-surface flex items-center gap-2">
-                <span className="flex items-center justify-center w-6 h-6 rounded-full bg-surface-container-high text-forest-deep text-xs font-bold">3</span>
-                Sélection des Demeures & Chambres requises
-              </label>
+          <section className="space-y-3">
+            <div className="flex items-center justify-between flex-wrap gap-2 border-b border-[#E5DEC9] pb-1.5">
+              <span className="text-[11px] font-mono uppercase tracking-[0.14em] font-semibold text-[#1B4D3E]">
+                Demeures &amp; Chambres
+              </span>
               <div className="flex items-center gap-2">
-                <div className="flex items-center gap-1 bg-surface-container-low p-1 rounded-lg border border-border-subtle">
+                <div className="flex items-center gap-0.5 bg-[#F2EFE7] p-0.5 rounded-lg border border-[#D6CEBE]">
                   <button
                     type="button"
                     onClick={() => setSelectedHouse('all')}
-                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
                       selectedHouse === 'all'
-                        ? 'bg-primary-container text-white shadow-xs'
-                        : 'text-on-surface-variant hover:text-on-surface'
+                        ? 'bg-[#1B4D3E] text-[#FAF8F2]'
+                        : 'text-[#56615B] hover:text-[#1C2320]'
                     }`}
                   >
                     Toutes
@@ -1120,10 +1110,10 @@ function BookingModalContent({
                   <button
                     type="button"
                     onClick={() => setSelectedHouse('rosing')}
-                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
                       selectedHouse === 'rosing'
-                        ? 'bg-primary-container text-white shadow-xs'
-                        : 'text-on-surface-variant hover:text-on-surface'
+                        ? 'bg-[#1B4D3E] text-[#FAF8F2]'
+                        : 'text-[#56615B] hover:text-[#1C2320]'
                     }`}
                   >
                     Rosings
@@ -1131,31 +1121,31 @@ function BookingModalContent({
                   <button
                     type="button"
                     onClick={() => setSelectedHouse('presbytere')}
-                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
                       selectedHouse === 'presbytere'
-                        ? 'bg-primary-container text-white shadow-xs'
-                        : 'text-on-surface-variant hover:text-on-surface'
+                        ? 'bg-[#1B4D3E] text-[#FAF8F2]'
+                        : 'text-[#56615B] hover:text-[#1C2320]'
                     }`}
                   >
                     Presbytère
                   </button>
                 </div>
-                <span className="px-2.5 py-1 rounded-full bg-sage-soft text-primary-container font-label-sm text-xs font-semibold border border-sage-border">
-                  {safeSelectedRooms.length} / {ROOMS.length} chambres sélectionnées
+                <span className="px-2 py-0.5 rounded-full bg-[#E5EFE9] text-[#1B4D3E] font-mono text-[11px] font-semibold border border-[#C5D8CD]">
+                  {safeSelectedRooms.length}/{ROOMS.length}
                 </span>
               </div>
             </div>
 
-            <div className={`grid grid-cols-1 ${selectedHouse === 'all' ? 'lg:grid-cols-2' : ''} gap-space-sm items-start`}>
+            <div className={`grid grid-cols-1 ${selectedHouse === 'all' ? 'lg:grid-cols-2' : ''} gap-3.5 items-start`}>
               {/* Rosings */}
               {(selectedHouse === 'all' || selectedHouse === 'rosing') && (
-                <div className="p-space-sm bg-canvas-slate rounded-DEFAULT border border-border-subtle flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between pb-2 border-b border-border-subtle">
-                    <div className="flex items-center gap-2">
-                      <span className="material-symbols-outlined text-primary-container">villa</span>
-                      <span className="font-headline-sm text-headline-sm text-on-surface font-semibold">Rosings</span>
+                <div className="p-3.5 bg-[#F2EFE7]/65 rounded-lg border border-[#D6CEBE] flex flex-col gap-2">
+                  <div className="flex items-center justify-between pb-2 border-b border-[#E5DEC9]">
+                    <div className="flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[#1B4D3E] text-[18px]">villa</span>
+                      <span className="font-serif text-base text-[#153C30] font-semibold">Rosings</span>
                     </div>
-                    <span className="px-2 py-0.5 rounded-full bg-surface-container-lowest text-on-surface-variant font-label-sm text-xs border border-border-subtle">
+                    <span className="text-[11px] font-mono text-[#56615B]">
                       {rosingRooms.length} chambres
                     </span>
                   </div>
@@ -1164,12 +1154,12 @@ function BookingModalContent({
                     return (
                       <label
                         key={room.id}
-                        className={`flex items-start gap-3 p-2.5 rounded-DEFAULT border transition-all select-none ${
+                        className={`flex items-start gap-2.5 p-2.5 rounded-lg border transition-all select-none ${
                           isReadOnly ? 'cursor-default opacity-85' : 'cursor-pointer'
                         } ${
                           isChecked
-                            ? 'bg-sage-soft/70 border-primary-container/40 text-forest-deep shadow-xs'
-                            : 'bg-surface-container-lowest border-border-subtle/60 text-on-surface hover:bg-sage-soft/20'
+                            ? 'bg-[#E5EFE9] border-[#1B4D3E]/55 text-[#153C30]'
+                            : 'bg-[#FFFDF9] border-[#E3DCCB] text-[#1C2320] hover:border-[#C5D8CD]'
                         }`}
                       >
                         <input
@@ -1177,12 +1167,11 @@ function BookingModalContent({
                           disabled={isReadOnly}
                           checked={isChecked}
                           onChange={() => !isReadOnly && toggleRoom(room.name)}
-                          className="room-checkbox mt-1 w-5 h-5 rounded accent-primary-container cursor-pointer shrink-0 disabled:cursor-not-allowed"
+                          className="room-checkbox mt-0.5 w-4 h-4 rounded accent-[#1B4D3E] cursor-pointer shrink-0 disabled:cursor-not-allowed"
                         />
                         <div className="flex flex-col min-w-0">
-                          <span className="font-label-md text-label-md text-on-surface font-semibold">{room.name}</span>
-                          <span className="font-body-md text-xs text-on-surface-variant leading-tight mt-0.5">{room.capacity}</span>
-                          <span className="font-body-md text-xs text-forest-deep/80 font-medium leading-tight">{room.assignment}</span>
+                          <span className="text-xs sm:text-sm font-semibold text-[#1C2320] leading-tight">{room.name}</span>
+                          <span className="text-[11px] text-[#56615B] leading-tight mt-0.5">{room.capacity} · {room.assignment}</span>
                         </div>
                       </label>
                     );
@@ -1192,13 +1181,13 @@ function BookingModalContent({
 
               {/* Le Presbytère */}
               {(selectedHouse === 'all' || selectedHouse === 'presbytere') && (
-                <div className="p-space-sm bg-canvas-slate rounded-DEFAULT border border-border-subtle flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between pb-2 border-b border-border-subtle">
-                    <div className="flex items-center gap-2">
-                      <span className="material-symbols-outlined text-primary-container">cottage</span>
-                      <span className="font-headline-sm text-headline-sm text-on-surface font-semibold">Le Presbytère</span>
+                <div className="p-3.5 bg-[#F2EFE7]/65 rounded-lg border border-[#D6CEBE] flex flex-col gap-2">
+                  <div className="flex items-center justify-between pb-2 border-b border-[#E5DEC9]">
+                    <div className="flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[#1B4D3E] text-[18px]">cottage</span>
+                      <span className="font-serif text-base text-[#153C30] font-semibold">Le Presbytère</span>
                     </div>
-                    <span className="px-2 py-0.5 rounded-full bg-surface-container-lowest text-on-surface-variant font-label-sm text-xs border border-border-subtle">
+                    <span className="text-[11px] font-mono text-[#56615B]">
                       {presbytereRooms.length} chambres
                     </span>
                   </div>
@@ -1207,12 +1196,12 @@ function BookingModalContent({
                     return (
                       <label
                         key={room.id}
-                        className={`flex items-start gap-3 p-2.5 rounded-DEFAULT border transition-all select-none ${
+                        className={`flex items-start gap-2.5 p-2.5 rounded-lg border transition-all select-none ${
                           isReadOnly ? 'cursor-default opacity-85' : 'cursor-pointer'
                         } ${
                           isChecked
-                            ? 'bg-sage-soft/70 border-primary-container/40 text-forest-deep shadow-xs'
-                            : 'bg-surface-container-lowest border-border-subtle/60 text-on-surface hover:bg-sage-soft/20'
+                            ? 'bg-[#E5EFE9] border-[#1B4D3E]/55 text-[#153C30]'
+                            : 'bg-[#FFFDF9] border-[#E3DCCB] text-[#1C2320] hover:border-[#C5D8CD]'
                         }`}
                       >
                         <input
@@ -1220,12 +1209,11 @@ function BookingModalContent({
                           disabled={isReadOnly}
                           checked={isChecked}
                           onChange={() => !isReadOnly && toggleRoom(room.name)}
-                          className="room-checkbox mt-1 w-5 h-5 rounded accent-primary-container cursor-pointer shrink-0 disabled:cursor-not-allowed"
+                          className="room-checkbox mt-0.5 w-4 h-4 rounded accent-[#1B4D3E] cursor-pointer shrink-0 disabled:cursor-not-allowed"
                         />
                         <div className="flex flex-col min-w-0">
-                          <span className="font-label-md text-label-md text-on-surface font-semibold">{room.name}</span>
-                          <span className="font-body-md text-xs text-on-surface-variant leading-tight mt-0.5">{room.capacity}</span>
-                          <span className="font-body-md text-xs text-forest-deep/80 font-medium leading-tight">{room.assignment}</span>
+                          <span className="text-xs sm:text-sm font-semibold text-[#1C2320] leading-tight">{room.name}</span>
+                          <span className="text-[11px] text-[#56615B] leading-tight mt-0.5">{room.capacity} · {room.assignment}</span>
                         </div>
                       </label>
                     );
@@ -1236,39 +1224,29 @@ function BookingModalContent({
           </section>
 
           {/* SECTION 4: Énergie & Confort Thermique (Anticipation de Séjour) */}
-          <section className="flex flex-col gap-space-xs">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <label className="font-label-lg text-label-lg text-on-surface flex items-center gap-2">
-                <span className="flex items-center justify-center w-6 h-6 rounded-full bg-surface-container-high text-forest-deep text-xs font-bold">4</span>
-                Énergie & Confort Thermique (Anticipation de Séjour)
-              </label>
+          <section className="space-y-3">
+            <div className="flex items-center justify-between border-b border-[#E5DEC9] pb-1.5">
+              <span className="text-[11px] font-mono uppercase tracking-[0.14em] font-semibold text-[#1B4D3E]">
+                Anticipation thermique &amp; énergie
+              </span>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              {/* Carte 1 : Eau Chaude Sanitaire (Ballon 250L) */}
-              <div className="p-3.5 rounded-DEFAULT bg-surface-container-low/70 border border-border-subtle flex flex-col gap-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-label-md text-label-md text-forest-deep flex items-center gap-1.5 font-semibold">
-                    <span className="material-symbols-outlined text-[20px] text-primary-container">water_heater</span>
-                    Eau Chaude Sanitaire (Ballon 250L)
+              {/* Carte 1 : Eau Chaude Sanitaire */}
+              <label
+                htmlFor="dhw-heater-checkbox"
+                className={`p-3.5 rounded-lg border flex flex-col gap-2 transition-all select-none ${
+                  isReadOnly || presbytereHeating ? 'cursor-default' : 'cursor-pointer'
+                } ${
+                  dhwHeating || presbytereHeating
+                    ? 'bg-[#E5EFE9]/85 border-[#1B4D3E]/50 text-[#153C30]'
+                    : 'bg-[#FFFDF9] border-[#D6CEBE] text-[#1C2320] hover:border-[#C5D8CD]'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-xs font-semibold flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[18px] text-[#1B4D3E]">water_heater</span>
+                    Eau chaude (52 °C)
                   </span>
-                  <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-                    dhwHeating || presbytereHeating
-                      ? 'bg-sage-soft text-primary-container border border-sage-border'
-                      : 'bg-surface-container-high text-on-surface-variant border border-border-subtle'
-                  }`}>
-                    {presbytereHeating ? 'Inclus dans le chauffage (52°C)' : (dhwHeating ? 'Active (52°C)' : "À l'arrêt (veille antigel auto)")}
-                  </span>
-                </div>
-                <label
-                  htmlFor="dhw-heater-checkbox"
-                  className={`flex items-start gap-2.5 p-2.5 rounded-DEFAULT border transition-all select-none ${
-                    isReadOnly || presbytereHeating ? 'cursor-default opacity-90' : 'cursor-pointer'
-                  } ${
-                    dhwHeating || presbytereHeating
-                      ? 'bg-sage-soft/60 border-primary-container/40 hover:bg-sage-soft'
-                      : 'bg-surface-container-lowest border-border-subtle hover:border-outline'
-                  }`}
-                >
                   <input
                     id="dhw-heater-checkbox"
                     type="checkbox"
@@ -1280,50 +1258,30 @@ function BookingModalContent({
                         setDhwHeatingManual(true);
                       }
                     }}
-                    className="mt-0.5 w-5 h-5 rounded accent-primary-container cursor-pointer shrink-0 disabled:cursor-not-allowed"
+                    className="mt-0.5 w-4 h-4 rounded accent-[#1B4D3E] cursor-pointer shrink-0 disabled:cursor-not-allowed"
                   />
-                  <div className="flex flex-col min-w-0">
-                    <span className={`font-label-md text-label-md font-semibold ${dhwHeating || presbytereHeating ? 'text-forest-deep' : 'text-on-surface'}`}>
-                      Eau Chaude Sanitaire
-                    </span>
-                    <span className="font-body-md text-xs text-on-surface-variant mt-0.5">
-                      Ballon 250L chauffé à 52°C pour douches et sanitaires. Pré-coché si une chambre Presbytère est occupée.
-                    </span>
-                    {presbytereHeating && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary mt-1">
-                        <span className="material-symbols-outlined text-[14px]">lock</span>
-                        Inclus automatiquement avec le chauffage du Presbytère
-                      </span>
-                    )}
-                  </div>
-                </label>
-              </div>
-
-              {/* Carte 2 : Asservissement Chauffage Presbytère */}
-              <div className="p-3.5 rounded-DEFAULT bg-surface-container-low/70 border border-border-subtle flex flex-col gap-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-label-md text-label-md text-forest-deep flex items-center gap-1.5 font-semibold">
-                    <span className="material-symbols-outlined text-[20px] text-primary-container">thermostat</span>
-                    Chauffage du Presbytère (Mise en route auto)
-                  </span>
-                  <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-                    presbytereHeating
-                      ? 'bg-sage-soft text-primary-container border border-sage-border'
-                      : 'bg-surface-container-high text-on-surface-variant border border-border-subtle'
-                  }`}>
-                    {presbytereHeating ? 'Confort actif' : 'Veille (antigel auto)'}
-                  </span>
                 </div>
-                <label
-                  htmlFor="presbytere-heating-checkbox"
-                  className={`flex items-start gap-2.5 p-2.5 rounded-DEFAULT border transition-all select-none ${
-                    isReadOnly ? 'cursor-default opacity-85' : 'cursor-pointer'
-                  } ${
-                    presbytereHeating
-                      ? 'bg-sage-soft/60 border-primary-container/40 hover:bg-sage-soft'
-                      : 'bg-surface-container-lowest border-border-subtle hover:border-outline'
-                  }`}
-                >
+                <p className="text-[11px] text-[#56615B] leading-snug">
+                  Ballon 250 L pour douches et sanitaires.{presbytereHeating ? ' Inclus avec le chauffage.' : ''}
+                </p>
+              </label>
+
+              {/* Carte 2 : Chauffage Presbytère */}
+              <label
+                htmlFor="presbytere-heating-checkbox"
+                className={`p-3.5 rounded-lg border flex flex-col gap-2 transition-all select-none ${
+                  isReadOnly ? 'cursor-default opacity-85' : 'cursor-pointer'
+                } ${
+                  presbytereHeating
+                    ? 'bg-[#E5EFE9]/85 border-[#1B4D3E]/50 text-[#153C30]'
+                    : 'bg-[#FFFDF9] border-[#D6CEBE] text-[#1C2320] hover:border-[#C5D8CD]'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-xs font-semibold flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[18px] text-[#1B4D3E]">thermostat</span>
+                    Chauffage Presbytère
+                  </span>
                   <input
                     id="presbytere-heating-checkbox"
                     type="checkbox"
@@ -1340,44 +1298,30 @@ function BookingModalContent({
                         }
                       }
                     }}
-                    className="mt-0.5 w-5 h-5 rounded accent-primary-container cursor-pointer shrink-0 disabled:cursor-not-allowed"
+                    className="mt-0.5 w-4 h-4 rounded accent-[#1B4D3E] cursor-pointer shrink-0 disabled:cursor-not-allowed"
                   />
-                  <div className="flex flex-col min-w-0">
-                    <span className={`font-label-md text-label-md font-semibold ${presbytereHeating ? 'text-forest-deep' : 'text-on-surface'}`}>
-                      Asservissement Chauffage Presbytère
-                    </span>
-                    <span className="font-body-md text-xs text-on-surface-variant mt-0.5">
-                      Passage auto à 20 °C en saison hivernale (préchauffage anticipé avant votre arrivée), veille hors-gel (6 °C) hors séjour.
-                    </span>
-                  </div>
-                </label>
-              </div>
+                </div>
+                <p className="text-[11px] text-[#56615B] leading-snug">
+                  Mise en confort auto à 20 °C pour l’arrivée, hors-gel 6 °C ensuite.
+                </p>
+              </label>
 
               {/* Carte 3 : Préchauffage Piscine */}
-              <div className="p-3.5 rounded-DEFAULT bg-surface-container-low/70 border border-border-subtle flex flex-col gap-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-label-md text-label-md text-forest-deep flex items-center gap-1.5 font-semibold">
-                    <span className="material-symbols-outlined text-[20px] text-primary-container">pool</span>
-                    Option Bassin & Piscine (Rosings)
+              <label
+                htmlFor="pool-heater-checkbox"
+                className={`p-3.5 rounded-lg border flex flex-col gap-2 transition-all select-none ${
+                  isReadOnly ? 'cursor-default opacity-85' : 'cursor-pointer'
+                } ${
+                  poolHeating
+                    ? 'bg-[#E5EFE9]/85 border-[#1B4D3E]/50 text-[#153C30]'
+                    : 'bg-[#FFFDF9] border-[#D6CEBE] text-[#1C2320] hover:border-[#C5D8CD]'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-xs font-semibold flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[18px] text-[#1B4D3E]">pool</span>
+                    Piscine Rosings (27 °C)
                   </span>
-                  <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-                    poolHeating
-                      ? 'bg-sage-soft text-primary-container border border-sage-border'
-                      : 'bg-surface-container-high text-on-surface-variant border border-border-subtle'
-                  }`}>
-                    {poolHeating ? 'Préchauffage programmé (27°C)' : 'Éteinte (Standard)'}
-                  </span>
-                </div>
-                <label
-                  htmlFor="pool-heater-checkbox"
-                  className={`flex items-start gap-2.5 p-2.5 rounded-DEFAULT border transition-all select-none ${
-                    isReadOnly ? 'cursor-default opacity-85' : 'cursor-pointer'
-                  } ${
-                    poolHeating
-                      ? 'bg-sage-soft/60 border-primary-container/40 hover:bg-sage-soft'
-                      : 'bg-surface-container-lowest border-border-subtle hover:border-outline'
-                  }`}
-                >
                   <input
                     id="pool-heater-checkbox"
                     type="checkbox"
@@ -1389,80 +1333,62 @@ function BookingModalContent({
                         setPoolHeatingManual(true);
                       }
                     }}
-                    className="mt-0.5 w-5 h-5 rounded accent-primary-container cursor-pointer shrink-0 disabled:cursor-not-allowed"
+                    className="mt-0.5 w-4 h-4 rounded accent-[#1B4D3E] cursor-pointer shrink-0 disabled:cursor-not-allowed"
                   />
-                  <div className="flex flex-col min-w-0">
-                    <span className={`font-label-md text-label-md font-semibold ${poolHeating ? 'text-forest-deep' : 'text-on-surface'}`}>
-                      Préchauffage Piscine
-                    </span>
-                    <span className="font-body-md text-xs text-on-surface-variant mt-0.5">
-                      Activation consigne confort 27°C avant l'arrivée au domaine.
-                    </span>
-                  </div>
-                </label>
-              </div>
+                </div>
+                <p className="text-[11px] text-[#56615B] leading-snug">
+                  Préchauffage confort 27 °C programmé avant votre arrivée.
+                </p>
+              </label>
             </div>
 
             {presbytereHeating && (
-              <div className="p-3 rounded-DEFAULT bg-emerald-50/90 border border-emerald-200 text-xs text-emerald-950 leading-relaxed flex items-start gap-2">
-                <span className="shrink-0">⏱️</span>
-                <span>
-                  <strong>Anticipation thermique automatique :</strong> inutile d'avancer votre heure d'arrivée pour chauffer plus tôt — la chaudière ViCare calcule l'inertie (~0,75 °C/h modulé par la météo) et démarre d'elle-même en amont pour que le Presbytère atteigne 20 °C pile à l'heure d'arrivée indiquée.
-                </span>
-              </div>
+              <p className="text-xs text-[#1B4D3E] bg-[#E5EFE9]/70 border border-[#C5D8CD] rounded-lg px-3.5 py-2.5 leading-relaxed">
+                <strong>Anticipation automatique :</strong> inutile d’avancer l’heure d’arrivée — la chaudière démarre en amont selon la météo pour atteindre 20 °C à votre arrivée.
+              </p>
             )}
           </section>
 
-          {/* SECTION 5: Composition du groupe & Invités extérieurs (Parité Stitch) */}
-          <section className="flex flex-col gap-space-xs">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <label className="font-label-lg text-label-lg text-on-surface flex items-center gap-2">
-                <span className="flex items-center justify-center w-6 h-6 rounded-full bg-surface-container-high text-forest-deep text-xs font-bold">5</span>
-                Composition du groupe & Invités extérieurs
-              </label>
-              <span className="px-2.5 py-0.5 rounded-full bg-sage-soft text-primary-container text-xs font-bold border border-sage-border">
-                {totalOccupants} occupant{totalOccupants > 1 ? 's' : ''} au total
+          {/* SECTION 5: Composition du groupe & Invités extérieurs */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between border-b border-[#E5DEC9] pb-1.5 gap-2">
+              <span className="text-[11px] font-mono uppercase tracking-[0.14em] font-semibold text-[#1B4D3E]">
+                Participants &amp; Invités
+              </span>
+              <span className="text-[11px] font-mono font-semibold text-[#1B4D3E] bg-[#E5EFE9] border border-[#C5D8CD] px-2 py-0.5 rounded-full">
+                {totalOccupants} occupant{totalOccupants > 1 ? 's' : ''}
               </span>
             </div>
 
-            <div className="p-space-sm rounded-DEFAULT bg-surface-container-low/70 border border-border-subtle flex flex-col gap-space-sm">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-space-md items-start">
-                
-                {/* Colonne 1 : Membres de la famille présents (Sélecteur multiple) */}
-                <div className="flex flex-col gap-2.5">
+            <div className="p-4 rounded-lg bg-[#F2EFE7]/65 border border-[#D6CEBE]">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-start">
+                {/* Colonne 1 : Membres de la famille présents */}
+                <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between">
-                    <span className="font-label-md text-label-md text-on-surface font-semibold">
-                      Membres de la famille présents
-                    </span>
-                    <span className="text-xs text-on-surface-variant font-medium">
-                      {safeSelectedMembers.length} associé{safeSelectedMembers.length > 1 ? 's' : ''}
-                    </span>
+                    <span className="text-xs font-semibold text-[#2E3832]">Associés présents</span>
+                    <span className="text-[11px] font-mono text-[#56615B]">{safeSelectedMembers.length}</span>
                   </div>
-                  <div className="flex flex-col gap-1.5 max-h-[280px] overflow-y-auto pr-1">
+                  <div className="flex flex-col gap-1.5 max-h-[260px] overflow-y-auto pr-1">
                     {FAMILY_MEMBERS.map((member) => {
                       const isChecked = safeSelectedMembers.includes(member.name);
                       return (
                         <label
                           key={member.id}
-                          className={`flex items-center justify-between p-2.5 rounded-DEFAULT select-none transition-colors border ${
+                          className={`flex items-center justify-between px-2.5 py-2 rounded-lg select-none transition-colors border ${
                             isReadOnly ? 'cursor-default opacity-85' : 'cursor-pointer'
                           } ${
                             isChecked
-                              ? 'bg-sage-soft/60 border-primary-container/40 text-forest-deep shadow-xs'
-                              : 'bg-surface-container-lowest border-border-subtle/70 text-on-surface hover:bg-surface-container-low/60'
+                              ? 'bg-[#E5EFE9] border-[#1B4D3E]/50 text-[#153C30]'
+                              : 'bg-[#FFFDF9] border-[#E3DCCB] text-[#1C2320] hover:border-[#C5D8CD]'
                           }`}
                         >
-                          <div className="flex items-center gap-2.5">
-                            <div className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${member.color}`}>
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-[10px] shrink-0 ${member.color}`}>
                               {member.initials}
                             </div>
                             <div className="flex flex-col min-w-0">
-                              <span className="font-label-md text-label-md leading-tight font-medium">
-                                {member.name}
-                              </span>
-                              <span className="font-body-md text-xs text-on-surface-variant">
-                                {member.role}
-                              </span>
+                              <span className="text-xs font-semibold leading-tight truncate">{member.name}</span>
+                              <span className="text-[11px] text-[#56615B] truncate">{member.role}</span>
                             </div>
                           </div>
                           <input
@@ -1477,7 +1403,7 @@ function BookingModalContent({
                                 setSelectedMembers([...safeSelectedMembers, member.name]);
                               }
                             }}
-                            className="w-5 h-5 rounded accent-primary-container cursor-pointer shrink-0 disabled:cursor-not-allowed"
+                            className="w-4 h-4 rounded accent-[#1B4D3E] cursor-pointer shrink-0 disabled:cursor-not-allowed"
                           />
                         </label>
                       );
@@ -1485,18 +1411,10 @@ function BookingModalContent({
                   </div>
                 </div>
 
-                {/* Colonne 2 : Invités extérieurs (Input + Chips) */}
-                <div className="flex flex-col gap-2.5">
-                  <div className="flex flex-col">
-                    <span className="font-label-md text-label-md text-on-surface font-semibold">
-                      Invités extérieurs à la SCI
-                    </span>
-                    <span className="font-body-md text-xs text-on-surface-variant">
-                      Amis, proches ou artisans hors associés
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2">
+                {/* Colonne 2 : Invités extérieurs */}
+                <div className="flex flex-col gap-2">
+                  <span className="text-xs font-semibold text-[#2E3832]">Invités extérieurs (amis, proches)</span>
+                  <div className="flex items-center gap-2 min-w-0">
                     <input
                       type="text"
                       disabled={isReadOnly}
@@ -1508,43 +1426,38 @@ function BookingModalContent({
                           if (!isReadOnly) handleAddGuest();
                         }
                       }}
-                      placeholder="Prénom ou Nom de l'invité..."
-                      className="flex-1 h-11 px-3.5 bg-surface-container-lowest text-on-surface font-body-md text-body-md rounded-DEFAULT border border-border-subtle focus:border-primary-container focus:outline-none transition-colors placeholder:text-on-surface-variant/60 min-w-0 disabled:opacity-75 disabled:cursor-not-allowed"
+                      placeholder="Prénom ou nom…"
+                      className="flex-1 min-w-0 h-9 px-3 bg-[#FFFDF9] text-[#1C2320] text-xs sm:text-sm rounded-lg border border-[#D6CEBE] focus:border-[#1B4D3E] focus:outline-none transition-colors placeholder:text-[#8E968F] disabled:opacity-75"
                     />
                     <button
                       type="button"
                       disabled={isReadOnly}
                       onClick={handleAddGuest}
-                      className="h-11 px-4 rounded-DEFAULT bg-sage-soft hover:bg-primary-container hover:text-white text-primary-container font-label-md text-label-md border border-sage-border flex items-center gap-1 transition-all shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="h-9 px-3 rounded-lg bg-[#E5EFE9] hover:bg-[#1B4D3E] hover:text-white text-[#1B4D3E] text-xs font-semibold border border-[#C5D8CD] inline-flex items-center gap-1 transition-colors shrink-0 cursor-pointer disabled:opacity-50"
                     >
-                      <span className="material-symbols-outlined text-[20px]">add</span>
+                      <span className="material-symbols-outlined text-[16px]">add</span>
                       Ajouter
                     </button>
                   </div>
 
-                  <div className="flex flex-wrap gap-2 pt-1 min-h-[44px] items-center p-2 rounded-DEFAULT bg-surface-container-lowest/80 border border-border-subtle/60">
+                  <div className="flex flex-wrap gap-1.5 min-h-[42px] items-center p-2 rounded-lg bg-[#FFFDF9] border border-[#E3DCCB]">
                     {safeExternalGuests.length === 0 ? (
-                      <span className="text-xs text-on-surface-variant/60 italic">
-                        Aucun invité externe ajouté
-                      </span>
+                      <span className="text-xs text-[#8E968F] italic px-1">Aucun invité extérieur</span>
                     ) : (
                       safeExternalGuests.map((guest, idx) => (
                         <span
                           key={`${guest}-${idx}`}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface-container-lowest border border-border-subtle text-on-surface font-label-sm text-xs sm:text-sm shadow-xs animate-in fade-in zoom-in-95 duration-150"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#E5EFE9] border border-[#C5D8CD] text-[#153C30] text-xs font-medium"
                         >
-                          <span className="material-symbols-outlined text-[16px] text-primary-container">
-                            person
-                          </span>
-                          <span className="truncate max-w-[140px] sm:max-w-[180px]">{guest}</span>
+                          <span className="truncate max-w-[150px]">{guest}</span>
                           {!isReadOnly && (
                             <button
                               type="button"
                               aria-label={`Retirer ${guest}`}
                               onClick={() => handleRemoveGuest(guest)}
-                              className="w-4 h-4 rounded-full inline-flex items-center justify-center text-on-surface-variant hover:text-error hover:bg-error-container transition-colors ml-0.5 cursor-pointer"
+                              className="w-4 h-4 rounded-full inline-flex items-center justify-center text-[#56615B] hover:text-[#A8382B] transition-colors cursor-pointer"
                             >
-                              <span className="material-symbols-outlined text-[14px]">close</span>
+                              <span className="material-symbols-outlined text-[13px]">close</span>
                             </button>
                           )}
                         </span>
@@ -1552,46 +1465,45 @@ function BookingModalContent({
                     )}
                   </div>
                 </div>
-
               </div>
             </div>
           </section>
 
           {/* SECTION 6: Régime de cohabitation & Notes logistiques */}
-          <section className="flex flex-col gap-space-xs">
-            <label className="font-label-lg text-label-lg text-on-surface flex items-center gap-2">
-              <span className="flex items-center justify-center w-6 h-6 rounded-full bg-surface-container-high text-forest-deep text-xs font-bold">6</span>
-              Régime de cohabitation & Notes logistiques
-            </label>
+          <section className="space-y-3">
+            <div className="flex items-center justify-between border-b border-[#E5DEC9] pb-1.5">
+              <span className="text-[11px] font-mono uppercase tracking-[0.14em] font-semibold text-[#1B4D3E]">
+                Cohabitation &amp; Notes
+              </span>
+            </div>
 
-            {/* 3 Options Horizontales de Cohabitation */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
               {/* Option 1 : Cohabitation Totale */}
               <button
                 type="button"
                 disabled={isReadOnly}
                 onClick={() => !isReadOnly && setCohabitationType('total')}
-                className={`flex flex-col items-start p-3.5 rounded-DEFAULT text-left border-2 transition-all ${
+                className={`flex flex-col items-start p-3 rounded-lg text-left border transition-all ${
                   isReadOnly ? 'cursor-default' : 'cursor-pointer'
                 } ${
                   cohabitationType === 'total'
-                    ? 'bg-sage-soft/80 border-primary-container shadow-xs text-forest-deep'
-                    : 'bg-surface-container-lowest border-border-subtle hover:bg-surface-container-low/50 text-on-surface'
+                    ? 'bg-[#E5EFE9] border-[#1B4D3E] text-[#153C30]'
+                    : 'bg-[#FFFDF9] border-[#D6CEBE] hover:border-[#C5D8CD] text-[#1C2320]'
                 }`}
               >
-                <div className="flex items-center justify-between w-full mb-1.5">
-                  <div className="flex items-center gap-2 font-label-md text-label-md font-semibold">
-                    <span className="material-symbols-outlined text-[20px] text-primary-container">groups</span>
-                    <span>Totale</span>
-                  </div>
-                  <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
-                    cohabitationType === 'total' ? 'border-primary-container' : 'border-border-subtle'
+                <div className="flex items-center justify-between w-full mb-1">
+                  <span className="text-xs font-semibold flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[17px] text-[#1B4D3E]">groups</span>
+                    Totale
+                  </span>
+                  <span className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center ${
+                    cohabitationType === 'total' ? 'border-[#1B4D3E]' : 'border-[#C5BEB0]'
                   }`}>
-                    {cohabitationType === 'total' && <div className="w-2 h-2 rounded-full bg-primary-container" />}
-                  </div>
+                    {cohabitationType === 'total' && <span className="w-1.5 h-1.5 rounded-full bg-[#1B4D3E]" />}
+                  </span>
                 </div>
-                <p className="font-body-md text-xs text-on-surface-variant leading-snug">
-                  Rosings & Presbytère ouverts aux autres associés sur les chambres libres.
+                <p className="text-[11px] text-[#56615B] leading-snug">
+                  Autres chambres ouvertes aux associés.
                 </p>
               </button>
 
@@ -1601,76 +1513,65 @@ function BookingModalContent({
                   type="button"
                   disabled={isOtherBuildingDisabled || isReadOnly}
                   onClick={() => !isOtherBuildingDisabled && !isReadOnly && setCohabitationType('other_building')}
-                  className={`flex-1 flex flex-col items-start p-3.5 rounded-DEFAULT text-left border-2 transition-all w-full ${
+                  className={`flex-1 flex flex-col items-start p-3 rounded-lg text-left border transition-all w-full ${
                     isOtherBuildingDisabled || isReadOnly
-                      ? 'bg-surface-container-low/40 border-border-subtle/50 text-on-surface-variant/50 cursor-not-allowed opacity-60'
+                      ? 'bg-[#F2EFE7]/50 border-[#E5DEC9] text-[#8E968F] cursor-not-allowed opacity-65'
                       : cohabitationType === 'other_building'
-                      ? 'bg-sage-soft/80 border-primary-container shadow-xs text-forest-deep cursor-pointer'
-                      : 'bg-surface-container-lowest border-border-subtle hover:bg-surface-container-low/50 text-on-surface cursor-pointer'
+                      ? 'bg-[#E5EFE9] border-[#1B4D3E] text-[#153C30] cursor-pointer'
+                      : 'bg-[#FFFDF9] border-[#D6CEBE] hover:border-[#C5D8CD] text-[#1C2320] cursor-pointer'
                   }`}
                 >
-                  <div className="flex items-center justify-between w-full mb-1.5">
-                    <div className="flex items-center gap-2 font-label-md text-label-md font-semibold">
-                      <span className="material-symbols-outlined text-[20px] text-primary-container">cottage</span>
-                      <span>Autre bâtiment</span>
-                    </div>
-                    <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
-                      cohabitationType === 'other_building' ? 'border-primary-container' : 'border-border-subtle'
-                    }`}>
-                      {cohabitationType === 'other_building' && <div className="w-2 h-2 rounded-full bg-primary-container" />}
-                    </div>
-                  </div>
-                  <p className="font-body-md text-xs text-on-surface-variant leading-snug">
-                    Cohabitation restreinte à l'autre maison uniquement.
-                  </p>
-                  {isOtherBuildingDisabled && (
-                    <span className="mt-1.5 text-[11px] text-amber-700 font-medium">
-                      Indisponible (chambres dans les deux maisons)
+                  <div className="flex items-center justify-between w-full mb-1">
+                    <span className="text-xs font-semibold flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[17px] text-[#1B4D3E]">cottage</span>
+                      Autre bâtiment
                     </span>
-                  )}
-                </button>
-                {isOtherBuildingDisabled && (
-                  <div className="hidden group-hover:block absolute -top-10 left-1/2 -translate-x-1/2 bg-forest-deep text-white text-xs px-2.5 py-1.5 rounded shadow-lg whitespace-nowrap z-20 pointer-events-none">
-                    Indisponible : vous occupez déjà des chambres dans Rosings et le Presbytère.
+                    <span className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center ${
+                      cohabitationType === 'other_building' ? 'border-[#1B4D3E]' : 'border-[#C5BEB0]'
+                    }`}>
+                      {cohabitationType === 'other_building' && <span className="w-1.5 h-1.5 rounded-full bg-[#1B4D3E]" />}
+                    </span>
                   </div>
-                )}
+                  <p className="text-[11px] text-[#56615B] leading-snug">
+                    Restreinte à l’autre demeure uniquement.
+                  </p>
+                </button>
               </div>
 
-              {/* Option 3 : Exclusif (Privatisation) */}
+              {/* Option 3 : Exclusif */}
               <button
                 type="button"
                 disabled={isReadOnly}
                 onClick={() => !isReadOnly && setCohabitationType('exclusive')}
-                className={`flex flex-col items-start p-3.5 rounded-DEFAULT text-left border-2 transition-all ${
+                className={`flex flex-col items-start p-3 rounded-lg text-left border transition-all ${
                   isReadOnly ? 'cursor-default' : 'cursor-pointer'
                 } ${
                   cohabitationType === 'exclusive'
-                    ? 'bg-amber-50 border-amber-600 shadow-xs text-amber-900'
-                    : 'bg-surface-container-lowest border-border-subtle hover:bg-surface-container-low/50 text-on-surface'
+                    ? 'bg-[#FBF4E4] border-[#B47A1E] text-[#6E490D]'
+                    : 'bg-[#FFFDF9] border-[#D6CEBE] hover:border-[#C5D8CD] text-[#1C2320]'
                 }`}
               >
-                <div className="flex items-center justify-between w-full mb-1.5">
-                  <div className="flex items-center gap-2 font-label-md text-label-md font-semibold">
-                    <span className="material-symbols-outlined text-[20px] text-amber-700">lock</span>
-                    <span>Exclusif</span>
-                  </div>
-                  <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
-                    cohabitationType === 'exclusive' ? 'border-amber-600' : 'border-border-subtle'
+                <div className="flex items-center justify-between w-full mb-1">
+                  <span className="text-xs font-semibold flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[17px] text-[#9A6B19]">lock</span>
+                    Exclusif
+                  </span>
+                  <span className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center ${
+                    cohabitationType === 'exclusive' ? 'border-[#B47A1E]' : 'border-[#C5BEB0]'
                   }`}>
-                    {cohabitationType === 'exclusive' && <div className="w-2 h-2 rounded-full bg-amber-600" />}
-                  </div>
+                    {cohabitationType === 'exclusive' && <span className="w-1.5 h-1.5 rounded-full bg-[#B47A1E]" />}
+                  </span>
                 </div>
-                <p className="font-body-md text-xs text-on-surface-variant leading-snug">
-                  Privatisation du domaine entier. Charge corvées calculée sur les 7 chambres.
+                <p className="text-[11px] text-[#56615B] leading-snug">
+                  Privatisation complète du domaine.
                 </p>
               </button>
             </div>
 
-            {/* Champ Notes & Précisions Logistiques (stay-notes) */}
-            <div className="flex flex-col gap-1.5 pt-1">
-              <label className="font-label-md text-label-md text-on-surface font-semibold flex items-center gap-1.5" htmlFor="stay-notes">
-                <span className="material-symbols-outlined text-[18px] text-primary-container">edit_note</span>
-                Précisions logistiques & Besoins spécifiques
+            {/* Champ Notes */}
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-semibold text-[#2E3832]" htmlFor="stay-notes">
+                Précisions logistiques
               </label>
               <textarea
                 id="stay-notes"
@@ -1678,22 +1579,23 @@ function BookingModalContent({
                 disabled={isReadOnly}
                 value={notes || ''}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Heure d'arrivée estimée, besoins spécifiques, présence d'enfants en bas âge, animaux de compagnie..."
-                className="w-full p-3 bg-surface-container-lowest text-on-surface font-body-md text-body-md rounded-DEFAULT border-2 border-border-subtle focus:border-primary-container focus:outline-none transition-colors resize-none placeholder:text-on-surface-variant/60 disabled:opacity-75 disabled:cursor-not-allowed"
+                placeholder="Arrivée tardive, enfants en bas âge, animaux, besoins particuliers…"
+                className="w-full p-3 bg-[#FFFDF9] text-[#1C2320] text-sm rounded-lg border border-[#D6CEBE] focus:border-[#1B4D3E] focus:outline-none transition-colors resize-none placeholder:text-[#8E968F] disabled:opacity-75"
               />
             </div>
           </section>
 
-          {/* Modal Footer / Boutons d'action (Annotation 5 & 7) */}
-          <footer className="flex items-center justify-between gap-3 pt-space-sm border-t border-border-subtle/80 flex-wrap shrink-0">
+          </div>
+
+          {/* Pied de panneau sobre */}
+          <footer className="px-5 sm:px-7 py-4 border-t border-[#D6CEBE] bg-[#F2EFE7]/90 flex items-center justify-between gap-3 flex-wrap shrink-0">
             {isReadOnly ? (
               <div className="w-full flex justify-end">
                 <button
                   type="button"
                   onClick={handleSafeClose}
-                  className="px-6 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-sm font-semibold inline-flex items-center gap-2 transition-all shadow-sm active:scale-95 cursor-pointer"
+                  className="px-5 py-2.5 rounded-lg bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
-                  <span className="material-symbols-outlined text-[18px]">close</span>
                   Fermer
                 </button>
               </div>
@@ -1705,33 +1607,37 @@ function BookingModalContent({
                       type="button"
                       onClick={handleDeleteBooking}
                       disabled={submitting}
-                      className="px-5 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center gap-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 shadow-sm active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+                      className="px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 text-[#A8382B] hover:bg-[#FDF0EC] border border-transparent hover:border-[#E6B8AA] transition-colors cursor-pointer disabled:opacity-50"
                     >
-                      <span className="material-symbols-outlined text-[18px]">delete</span>
+                      <span className="material-symbols-outlined text-[17px]">delete</span>
                       Annuler ce séjour
                     </button>
                   )}
                 </div>
-                <div className="flex items-center gap-3 ml-auto">
+                <div className="flex items-center gap-2.5 ml-auto">
+                  <button
+                    type="button"
+                    onClick={handleSafeClose}
+                    className="px-4 py-2 rounded-lg text-xs sm:text-sm font-medium text-[#56615B] hover:text-[#1C2320] hover:bg-[#E5DEC9]/60 transition-colors cursor-pointer"
+                  >
+                    Annuler
+                  </button>
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="px-5 py-2.5 rounded-xl bg-surface-container-lowest border-2 border-primary-container hover:bg-sage-soft active:bg-primary-fixed text-primary-container text-sm font-semibold inline-flex items-center gap-2 transition-all shadow-sm active:scale-95 cursor-pointer disabled:opacity-50"
+                    className="px-5 py-2.5 rounded-lg bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors shadow-xs cursor-pointer disabled:opacity-50"
                   >
                     {submitting ? (
-                      <span className="inline-block w-4 h-4 border-2 border-primary-container border-t-transparent rounded-full animate-spin"></span>
+                      <span className="inline-block w-4 h-4 border-2 border-[#FAF8F2] border-t-transparent rounded-full animate-spin"></span>
                     ) : (
-                      <span className="material-symbols-outlined text-[18px]" style={{ fontVariationSettings: '"FILL" 1' }}>
-                        check_circle
-                      </span>
+                      <span className="material-symbols-outlined text-[17px]">check</span>
                     )}
-                    {isEditMode ? 'Mettre à jour le séjour' : 'Confirmer la réservation du séjour'}
+                    {isEditMode ? 'Enregistrer les modifications' : 'Confirmer le séjour'}
                   </button>
                 </div>
               </>
             )}
           </footer>
-
         </form>
 
         {/* Modale de confirmation Quitter sans enregistrer si dirty (Annotation 9) */}

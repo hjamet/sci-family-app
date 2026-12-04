@@ -2,13 +2,20 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { FuelInteractiveGraph } from '../pages/VademecumPage';
 import WhatsAppPollView from './common/WhatsAppPollView';
+import TaskCard from './common/TaskCard';
+import ScaleSlider from './common/ScaleSlider';
 import DocumentViewerModal from './DocumentViewerModal';
-import { addTaskComment, addProjectComment, fetchTaskComments, fetchProjectComments } from '../api';
+import { addTaskComment, addProjectComment, fetchTaskComments, fetchProjectComments, claimTask, reviewTask, rejectTask } from '../api';
 import {
   URGENCY_LEVELS,
   DIFFICULTY_LEVELS,
+  DEFAULT_SCALE_SCORE,
   getUrgencyMeta,
   getDifficultyMeta,
+  getTaskDifficultyScore,
+  getTaskUrgencyScore,
+  difficultyScoreToLabel,
+  urgencyScoreToLabel,
   isTaskOnsite,
   isTaskInMarket,
   isTaskInOnsitePool,
@@ -696,7 +703,11 @@ function SharedLeaderboardWidget({ data }) {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
                 <div className="space-y-0.5">
                   <div className="flex justify-between text-slate-600">
-                    <span>Tâches ({m.completed_tasks_count ?? 0} finies + {m.created_bonus_count ?? 0} créées)</span>
+                    <span>
+                      Tâches ({m.completed_tasks_count ?? 0} finies
+                      {(m.created_bonus_count ?? 0) > 0 ? ` + ${m.created_bonus_count} créées` : ''}
+                      {(m.reviewed_bonus_count ?? 0) > 0 ? ` + ${m.reviewed_bonus_count} revues` : ''})
+                    </span>
                     <span className="font-bold text-emerald-800">{m.score_taches ?? 0}</span>
                   </div>
                   <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
@@ -1225,172 +1236,121 @@ function getTaskStatusBadge(statusRaw) {
   };
 }
 
-function SharedTasksWidget({ data, isCoordinator = false, onInspectTask, onOpenSandboxModal }) {
+function SharedTasksWidget({
+  data,
+  activeMemberName = 'Henri Jamet',
+  isCoordinator = false,
+  onInspectTask,
+  onOpenSandboxModal,
+  onTaskUpdated,
+}) {
   const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+  const [busyTaskId, setBusyTaskId] = useState(null);
+  const [actionError, setActionError] = useState(null);
+
+  const currentUserObj = useMemo(
+    () => ({ name: activeMemberName, is_coordinator: isCoordinator }),
+    [activeMemberName, isCoordinator]
+  );
+
+  const handleDirectClaim = async (taskObj, claimMode = 'claim') => {
+    if (!taskObj?.id || busyTaskId) return;
+    setBusyTaskId(taskObj.id);
+    setActionError(null);
+    try {
+      const updated = await claimTask(taskObj.id, { mode: claimMode });
+      if (updated && updated.id) {
+        onTaskUpdated?.(updated);
+      }
+    } catch (err) {
+      setActionError(err?.message || 'Erreur lors de la mise à jour de la tâche.');
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
+
+  const handleDirectReview = async (taskObj) => {
+    if (!taskObj?.id || busyTaskId) return;
+    setBusyTaskId(taskObj.id);
+    setActionError(null);
+    try {
+      const updated = await reviewTask(taskObj.id);
+      if (updated && updated.id) {
+        onTaskUpdated?.(updated);
+      }
+    } catch (err) {
+      setActionError(err?.message || 'Erreur lors de la validation de revue.');
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
+
+  const handleDirectReject = async (taskObj) => {
+    if (!taskObj?.id || busyTaskId) return;
+    const reason = window.prompt('Motif du refus (optionnel) :', '');
+    if (reason === null) return;
+    setBusyTaskId(taskObj.id);
+    setActionError(null);
+    try {
+      const updated = await rejectTask(taskObj.id, reason);
+      onTaskUpdated?.(updated || { ...taskObj, status: 'REJECTED' });
+    } catch (err) {
+      setActionError(err?.message || 'Erreur lors du refus.');
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
 
   return (
-    <div className="mt-2.5 w-full max-w-2xl rounded-2xl bg-white border border-border-subtle p-4 shadow-sm space-y-2.5">
-      <div className="flex items-center justify-between pb-2 border-b border-border-subtle gap-2 flex-wrap">
+    <div className="mt-2.5 w-full max-w-3xl rounded-xl bg-[#FFFDF9] border border-[#D6CEBE] p-4 shadow-[0_2px_10px_-3px_rgba(27,77,62,0.06)] space-y-3">
+      <div className="flex items-center justify-between pb-2.5 border-b border-[#E5DEC9] gap-2 flex-wrap">
         <div className="flex items-center gap-2">
-          <span className="material-symbols-outlined text-primary text-[18px]">task_alt</span>
-          <h4 className="text-sm font-bold text-forest-deep">
-            Tâches du domaine ({tasks.length})
-          </h4>
+          <span className="w-7 h-7 rounded-lg bg-[#E5EFE9] border border-[#C5D8CD] text-[#1B4D3E] inline-flex items-center justify-center shrink-0">
+            <span className="material-symbols-outlined text-[16px]">task_alt</span>
+          </span>
+          <div>
+            <h4 className="font-serif text-base font-semibold text-[#153C30] leading-tight">
+              Tâches du domaine
+            </h4>
+            <span className="text-[11px] font-mono text-[#56615B]">
+              {tasks.length} tâche{tasks.length > 1 ? 's' : ''} · interactions directes
+            </span>
+          </div>
         </div>
         <button
           type="button"
           onClick={() => onOpenSandboxModal?.('task', {})}
-          className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-primary hover:bg-forest-deep text-white text-xs font-bold cursor-pointer"
+          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs font-semibold transition-colors cursor-pointer"
         >
-          <span className="material-symbols-outlined text-[14px]">add</span>
+          <span className="material-symbols-outlined text-[15px]">add</span>
           <span>Nouvelle tâche</span>
         </button>
       </div>
 
+      {actionError && (
+        <div className="px-3 py-2 rounded-lg bg-[#FDF0EC] border border-[#E6B8AA] text-[#8A2F22] text-xs">
+          {actionError}
+        </div>
+      )}
+
       {tasks.length === 0 ? (
-        <p className="text-xs text-slate-500 py-3 text-center">Aucune tâche correspondante.</p>
+        <p className="text-xs text-[#56615B] py-4 text-center">Aucune tâche correspondante.</p>
       ) : (
-        <div className="space-y-2">
-          {tasks.map((t) => {
-            const meta = getTaskStatusBadge(t.status);
-            const assignedList = Array.isArray(t.assigned_members) ? t.assigned_members.filter(Boolean) : [];
-            const needsReview =
-              String(t.status || '').toUpperCase() === 'PROPOSED' ||
-              String(t.status || '').toUpperCase() === 'PENDING_VALIDATION';
-            const ctaLabel = needsReview && !isCoordinator ? 'Consulter' : meta.actionLabel;
-            const ctaCls =
-              needsReview && !isCoordinator
-                ? 'bg-white hover:bg-emerald-50 text-forest-deep border-border-subtle'
-                : meta.actionCls;
-            const ctaIcon = needsReview && !isCoordinator ? 'open_in_new' : meta.actionIcon;
-
-            return (
-              <div
-                key={t.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => onInspectTask?.(t)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onInspectTask?.(t);
-                  }
-                }}
-                className={`group p-3 rounded-xl border transition-all cursor-pointer space-y-2 ${
-                  needsReview
-                    ? 'bg-amber-50/45 border-amber-200 hover:border-amber-400 hover:shadow-xs'
-                    : 'bg-canvas-slate border-border-subtle hover:border-primary/50 hover:bg-emerald-50/25 hover:shadow-xs'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2.5">
-                  <div className="text-left flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {(() => {
-                        const uMeta = getUrgencyMeta(t.urgency || t.priority);
-                        const ptsMeta = getTaskPointsMeta(t);
-                        const collProg = getCollectiveProgress(t);
-                        const onsiteFlag = isTaskOnsite(t);
-                        const inMarketFlag = isTaskInMarket(t);
-                        return (
-                          <>
-                            <span
-                              className={`px-2 py-0.5 rounded-full border text-[10px] font-bold inline-flex items-center gap-0.5 ${
-                                ptsMeta.bonusPoints > 0
-                                  ? 'bg-amber-50 text-amber-900 border-amber-300'
-                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              }`}
-                            >
-                              +{formatPointsFr(ptsMeta.effectivePoints)} pt{ptsMeta.effectivePoints > 1 ? 's' : ''}
-                              {ptsMeta.bonusPoints > 0 ? ` (+${formatPointsFr(ptsMeta.bonusPoints)})` : ''}
-                              {!collProg.isCollective && getTaskPointsShare(t).participantCount > 1
-                                ? ` · ${formatPointsFr(getTaskPointsShare(t).perMemberShare)}/pers.`
-                                : ''}
-                            </span>
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                              onsiteFlag ? 'bg-teal-50 text-teal-900 border-teal-200' : 'bg-indigo-50 text-indigo-800 border-indigo-200'
-                            }`}>
-                              {onsiteFlag ? 'Sur place' : 'À distance'} · {t.subject || 'SCI'}
-                            </span>
-                            {inMarketFlag ? (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300">
-                                Magasin libre
-                              </span>
-                            ) : collProg.isCollective ? (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-200">
-                                Collectif {collProg.doneCount}/{collProg.totalCount}
-                              </span>
-                            ) : needsReview || meta.isDone ? (
-                              <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${meta.cls}`}>
-                                {meta.label}
-                              </span>
-                            ) : null}
-                            {uMeta.value === 'Immédiate' && (
-                              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${uMeta.badgeClass}`}>
-                                {uMeta.shortLabel}
-                              </span>
-                            )}
-                          </>
-                        );
-                      })()}
-                    </div>
-                    <div
-                      className={`text-xs sm:text-[13px] font-bold mt-1 group-hover:text-primary transition-colors break-words ${
-                        meta.isDone ? 'line-through text-slate-400' : 'text-slate-900'
-                      }`}
-                    >
-                      {t.title}
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
-                      <span>
-                        {assignedList.length > 0 ? assignedList.join(', ') : (isTaskInMarket(t) ? 'Libre au Magasin' : 'Non assignée')}
-                      </span>
-                      {t.deadline && (
-                        <>
-                          <span>•</span>
-                          <span>Éch. {String(t.deadline).slice(0, 10)}</span>
-                        </>
-                      )}
-                    </div>
-                    {t.description && (
-                      <p className="text-[11.5px] text-slate-600 mt-1 line-clamp-2 leading-snug">
-                        {t.description}
-                      </p>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onInspectTask?.(t);
-                    }}
-                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full border text-[11px] font-bold transition-colors cursor-pointer shrink-0 ${ctaCls}`}
-                  >
-                    <span className="material-symbols-outlined text-[14px]">{ctaIcon}</span>
-                    <span>{ctaLabel}</span>
-                  </button>
-                </div>
-
-                {Array.isArray(t.documents) && t.documents.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {t.documents.slice(0, 4).map((d) => (
-                      <a
-                        key={d.id}
-                        href={d.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[10.5px] font-medium text-primary hover:border-primary"
-                      >
-                        <span className="material-symbols-outlined text-[13px]">picture_as_pdf</span>
-                        <span className="truncate max-w-[160px]">{d.title}</span>
-                      </a>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {tasks.map((t) => (
+            <TaskCard
+              key={t.id}
+              task={t}
+              currentUser={currentUserObj}
+              compact
+              showSecondaryActions
+              claiming={busyTaskId === t.id}
+              onOpen={(taskToOpen) => onInspectTask?.(taskToOpen)}
+              onClaim={handleDirectClaim}
+              onReview={isCoordinator ? handleDirectReview : undefined}
+              onReject={isCoordinator ? handleDirectReject : undefined}
+            />
+          ))}
         </div>
       )}
     </div>
@@ -1832,6 +1792,7 @@ export function ToasterComponentRenderer({
   onInspectTask,
   onInspectPoll,
   onCommentPosted,
+  onTaskUpdated,
 }) {
   const [viewerDoc, setViewerDoc] = useState(null);
 
@@ -1878,9 +1839,11 @@ export function ToasterComponentRenderer({
               <SharedTasksWidget
                 key={idx}
                 data={comp}
+                activeMemberName={activeMemberName}
                 isCoordinator={isCoordinator}
                 onInspectTask={onInspectTask}
                 onOpenSandboxModal={onOpenSandboxModal}
+                onTaskUpdated={onTaskUpdated}
               />
             );
           }
@@ -2027,9 +1990,11 @@ export function ToasterSandboxFormModal({
   const [activateHeating, setActivateHeating] = useState(true);
   const [activatePool, setActivatePool] = useState(false);
 
-  // Tâche (création ultra-simple : titre + description uniquement ; charge/priorité/devis/attribution gérés par le coordinateur)
+  // Tâche (validation immédiate + curseurs 1–10 Difficulté & Urgence)
   const [taskTitle, setTaskTitle] = useState('');
   const [taskDesc, setTaskDesc] = useState('');
+  const [taskDifficultyScore, setTaskDifficultyScore] = useState(DEFAULT_SCALE_SCORE);
+  const [taskUrgencyScore, setTaskUrgencyScore] = useState(DEFAULT_SCALE_SCORE);
 
   // Scrutin / Vote (miroir VoteRoofModal.jsx : catégorie, priorité, budget, choix multiples, options, statut PROPOSED)
   const [pollTitle, setPollTitle] = useState('');
@@ -2167,6 +2132,11 @@ export function ToasterSandboxFormModal({
           operation: 'create',
           title: taskTitle.trim(),
           description: taskDesc.trim() || taskTitle.trim(),
+          difficulty_score: taskDifficultyScore,
+          urgency_score: taskUrgencyScore,
+          complexity: difficultyScoreToLabel(taskDifficultyScore),
+          priority: urgencyScoreToLabel(taskUrgencyScore),
+          charge_points: taskDifficultyScore,
           checklist: [],
         });
       } else if (type === 'poll') {
@@ -2461,31 +2431,43 @@ export function ToasterSandboxFormModal({
 
           {type === 'task' && (
             <>
-              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-[11px] flex items-start gap-1.5">
-                <span className="material-symbols-outlined text-[15px] text-amber-700 shrink-0 mt-0.5">info</span>
-                <span>
-                  Cette tâche sera enregistrée comme <strong>proposition à arbitrer</strong>. Décrivez simplement la tâche : la charge, la priorité, le devis, l’emplacement et l’attribution sont gérés par les coordinateurs lors de la validation.
-                </span>
+              <div className="space-y-3 p-3 rounded-xl bg-[#F2EFE7]/75 border border-[#D6CEBE]">
+                <ScaleSlider
+                  id="sandbox-task-difficulty"
+                  label="Difficulté / Pénibilité"
+                  value={taskDifficultyScore}
+                  onChange={setTaskDifficultyScore}
+                  kind="difficulty"
+                  compact
+                />
+                <ScaleSlider
+                  id="sandbox-task-urgency"
+                  label="Urgence de la situation"
+                  value={taskUrgencyScore}
+                  onChange={setTaskUrgencyScore}
+                  kind="urgency"
+                  compact
+                />
               </div>
               <div>
-                <label className="font-bold text-slate-700 block mb-1">Titre de la tâche *</label>
+                <label className="font-semibold text-[#2E3832] block mb-1">Titre de la tâche *</label>
                 <input
                   type="text"
                   required
                   placeholder="Titre clair de la tâche..."
                   value={taskTitle}
                   onChange={(e) => setTaskTitle(e.target.value)}
-                  className="w-full h-9 px-3 rounded-xl border border-slate-200"
+                  className="w-full h-9 px-3 rounded-lg bg-[#FFFDF9] border border-[#D6CEBE] focus:border-[#1B4D3E] focus:outline-none"
                 />
               </div>
               <div>
-                <label className="font-bold text-slate-700 block mb-1">Description</label>
+                <label className="font-semibold text-[#2E3832] block mb-1">Description</label>
                 <textarea
                   rows={4}
                   value={taskDesc}
                   onChange={(e) => setTaskDesc(e.target.value)}
                   placeholder="Décrivez le besoin, le problème constaté ou les détails utiles..."
-                  className="w-full p-2.5 rounded-xl border border-slate-200"
+                  className="w-full p-2.5 rounded-lg bg-[#FFFDF9] border border-[#D6CEBE] focus:border-[#1B4D3E] focus:outline-none"
                 />
               </div>
             </>

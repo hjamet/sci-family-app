@@ -16,6 +16,13 @@ import { uploadUniversalDocument, compressImageIfApplicable, readFileToMemory } 
 import { reportClientError } from '../utils/errorLogger';
 import TaskDetailModal from '../components/TaskDetailModal';
 import VoteRoofModal from '../components/VoteRoofModal';
+import ScaleSlider from '../components/common/ScaleSlider';
+import {
+  getTaskDifficultyScore,
+  getTaskUrgencyScore,
+  difficultyScoreToLabel,
+  urgencyScoreToLabel,
+} from '../utils/taskTaxonomy';
 import { useAuth } from '../context/AuthContext';
 
 const STATUTORY_MEMBERS_FALLBACK = [
@@ -2835,6 +2842,7 @@ export default function ToasterPage({ currentUser }) {
                       onInspectTask={(taskObj) => setInspectingTask(taskObj)}
                       onInspectPoll={(pollObj) => setInspectingPoll(pollObj)}
                       onCommentPosted={() => loadPortalState(selectedMemberId)}
+                      onTaskUpdated={handleModalTaskUpdated}
                     />
                   )}
 
@@ -3433,18 +3441,53 @@ export default function ToasterPage({ currentUser }) {
                           </div>
                         )}
 
-                        {/* TÂCHES (CRÉATION) — Annotations 5 & 6 : Titre + Description uniquement (tout le reste est géré par les coordinateurs) */}
+                        {/* TÂCHES (CRÉATION) — Validation immédiate + Curseurs 1–10 Difficulté & Urgence */}
                         {isTaskCreateCard && (
                           <div className="space-y-3 text-xs">
-                            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-[11.5px] flex items-start gap-2">
-                              <span className="material-symbols-outlined text-[16px] text-amber-700 shrink-0 mt-0.5">info</span>
-                              <span>
-                                Statut initial automatique : <strong>Proposition à arbitrer</strong>. Décrivez simplement la tâche (titre et description) : l’emplacement, la difficulté, l’urgence, le devis et l’attribution sont estimés et gérés ensuite par les coordinateurs.
-                              </span>
+                            <div className="space-y-2.5 p-3 rounded-xl bg-[#F2EFE7]/75 border border-[#D6CEBE]">
+                              <ScaleSlider
+                                id={`card-create-diff-${msg.id}`}
+                                label="Difficulté / Pénibilité"
+                                value={getTaskDifficultyScore(card.payload || {})}
+                                disabled={card.executed}
+                                kind="difficulty"
+                                compact
+                                onChange={(val) =>
+                                  updateCardInMessage(msg.id, (c) => ({
+                                    ...c,
+                                    payload: {
+                                      ...(c.payload || {}),
+                                      difficulty_score: val,
+                                      charge_points: val,
+                                      difficulty: difficultyScoreToLabel(val),
+                                      complexity: difficultyScoreToLabel(val),
+                                    },
+                                  }))
+                                }
+                              />
+                              <ScaleSlider
+                                id={`card-create-urg-${msg.id}`}
+                                label="Urgence de la situation"
+                                value={getTaskUrgencyScore(card.payload || {})}
+                                disabled={card.executed}
+                                kind="urgency"
+                                compact
+                                onChange={(val) =>
+                                  updateCardInMessage(msg.id, (c) => ({
+                                    ...c,
+                                    payload: {
+                                      ...(c.payload || {}),
+                                      urgency_score: val,
+                                      urgency: urgencyScoreToLabel(val),
+                                      priority: urgencyScoreToLabel(val),
+                                    },
+                                  }))
+                                }
+                              />
                             </div>
 
                             <div className="space-y-1">
-                              <label className="text-[11px] font-bold uppercase tracking-wider text-sky-900 block">
+                              <label className="text-[11px] font-bold uppercase tracking-wider text-[#153C30] block">
                                 Titre de la tâche *
                               </label>
                               <input
@@ -3458,12 +3501,12 @@ export default function ToasterPage({ currentUser }) {
                                   }))
                                 }
                                 placeholder="Ex : Vérifier le goutte-à-goutte du jardin"
-                                className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 focus:border-primary text-xs font-semibold text-slate-900 focus:outline-none"
+                                className="w-full h-9 px-3 rounded-lg bg-[#FFFDF9] border border-[#D6CEBE] focus:border-[#1B4D3E] text-xs font-semibold text-[#1C2320] focus:outline-none"
                               />
                             </div>
 
                             <div className="space-y-1">
-                              <label className="text-[11px] font-bold text-slate-600 block">
+                              <label className="text-[11px] font-semibold text-[#4A554F] block">
                                 Description
                               </label>
                               <textarea
@@ -3477,7 +3520,7 @@ export default function ToasterPage({ currentUser }) {
                                   }))
                                 }
                                 placeholder="Décrivez le besoin ou le problème constaté..."
-                                className="w-full p-2.5 rounded-xl bg-sky-50/35 border border-sky-200 text-xs text-slate-800 focus:outline-none focus:border-primary"
+                                className="w-full p-2.5 rounded-lg bg-[#FFFDF9] border border-[#D6CEBE] text-xs text-[#1C2320] focus:outline-none focus:border-[#1B4D3E]"
                               />
                             </div>
 
@@ -3590,62 +3633,66 @@ export default function ToasterPage({ currentUser }) {
                               />
                             </div>
 
+                            <div className="space-y-2.5 p-3 rounded-xl bg-[#F2EFE7]/75 border border-[#D6CEBE]">
+                              <ScaleSlider
+                                id={`card-edit-diff-${msg.id}`}
+                                label="Difficulté / Pénibilité"
+                                value={getTaskDifficultyScore(card.payload || {})}
+                                disabled={card.executed}
+                                kind="difficulty"
+                                compact
+                                onChange={(val) =>
+                                  updateCardInMessage(msg.id, (c) => ({
+                                    ...c,
+                                    payload: {
+                                      ...(c.payload || {}),
+                                      difficulty_score: val,
+                                      charge_points: val,
+                                      difficulty: difficultyScoreToLabel(val),
+                                      complexity: difficultyScoreToLabel(val),
+                                    },
+                                  }))
+                                }
+                              />
+                              <ScaleSlider
+                                id={`card-edit-urg-${msg.id}`}
+                                label="Urgence de la situation"
+                                value={getTaskUrgencyScore(card.payload || {})}
+                                disabled={card.executed}
+                                kind="urgency"
+                                compact
+                                onChange={(val) =>
+                                  updateCardInMessage(msg.id, (c) => ({
+                                    ...c,
+                                    payload: {
+                                      ...(c.payload || {}),
+                                      urgency_score: val,
+                                      urgency: urgencyScoreToLabel(val),
+                                      priority: urgencyScoreToLabel(val),
+                                    },
+                                  }))
+                                }
+                              />
+                            </div>
+
                             {isCoordinator && (
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-                                <div className="space-y-1">
-                                  <label className="text-[11px] font-bold text-slate-600 block">Emplacement</label>
-                                  <select
-                                    disabled={card.executed}
-                                    value={card.payload?.subject || 'Presbytère'}
-                                    onChange={(e) =>
-                                      updateCardInMessage(msg.id, (c) => ({
-                                        ...c,
-                                        payload: { ...(c.payload || {}), subject: e.target.value },
-                                      }))
-                                    }
-                                    className="w-full h-9 px-2 rounded-xl bg-white border border-slate-200 text-xs text-slate-900"
-                                  >
-                                    {TASK_SUBJECTS.map((s) => (
-                                      <option key={s} value={s}>{s}</option>
-                                    ))}
-                                  </select>
-                                </div>
-                                <div className="space-y-1">
-                                  <label className="text-[11px] font-bold text-slate-600 block">Difficulté (points)</label>
-                                  <select
-                                    disabled={card.executed}
-                                    value={card.payload?.difficulty || card.payload?.complexity || 'Moyenne'}
-                                    onChange={(e) =>
-                                      updateCardInMessage(msg.id, (c) => ({
-                                        ...c,
-                                        payload: { ...(c.payload || {}), difficulty: e.target.value, complexity: e.target.value },
-                                      }))
-                                    }
-                                    className="w-full h-9 px-2 rounded-xl bg-white border border-slate-200 text-xs text-slate-900"
-                                  >
-                                    {TASK_COMPLEXITIES.map((cx) => (
-                                      <option key={cx} value={cx}>{cx}</option>
-                                    ))}
-                                  </select>
-                                </div>
-                                <div className="space-y-1">
-                                  <label className="text-[11px] font-bold text-slate-600 block">Urgence</label>
-                                  <select
-                                    disabled={card.executed}
-                                    value={card.payload?.urgency || card.payload?.priority || 'Normale'}
-                                    onChange={(e) =>
-                                      updateCardInMessage(msg.id, (c) => ({
-                                        ...c,
-                                        payload: { ...(c.payload || {}), urgency: e.target.value, priority: e.target.value },
-                                      }))
-                                    }
-                                    className="w-full h-9 px-2 rounded-xl bg-white border border-slate-200 text-xs text-slate-900"
-                                  >
-                                    {TASK_PRIORITIES.map((pr) => (
-                                      <option key={pr} value={pr}>{pr}</option>
-                                    ))}
-                                  </select>
-                                </div>
+                              <div className="space-y-1 pt-1">
+                                <label className="text-[11px] font-semibold text-[#4A554F] block">Emplacement</label>
+                                <select
+                                  disabled={card.executed}
+                                  value={card.payload?.subject || 'Presbytère'}
+                                  onChange={(e) =>
+                                    updateCardInMessage(msg.id, (c) => ({
+                                      ...c,
+                                      payload: { ...(c.payload || {}), subject: e.target.value },
+                                    }))
+                                  }
+                                  className="w-full h-9 px-2.5 rounded-lg bg-[#FFFDF9] border border-[#D6CEBE] text-xs text-[#1C2320]"
+                                >
+                                  {TASK_SUBJECTS.map((s) => (
+                                    <option key={s} value={s}>{s}</option>
+                                  ))}
+                                </select>
                               </div>
                             )}
                           </div>

@@ -938,7 +938,11 @@ class TaskBase(BaseModel):
     category: Optional[str] = None
     priority: Optional[str] = "Normale"
     urgency: Optional[str] = None
-    status: Optional[str] = "PROPOSED"
+    urgency_score: Optional[int] = 5
+    status: Optional[str] = "EN_COURS"
+    needs_review: Optional[bool] = False
+    reviewed_by: Optional[str] = None
+    reviewed_at: Optional[datetime] = None
     onsite_presence: Optional[bool] = True
     assigned_reservation_id: Optional[int] = None
     taken_over_from_id: Optional[int] = None
@@ -950,7 +954,8 @@ class TaskBase(BaseModel):
     last_completed_at: Optional[datetime] = None
     complexity: Optional[str] = "Moyenne"
     difficulty: Optional[str] = None
-    charge_points: Optional[int] = 3
+    difficulty_score: Optional[int] = None
+    charge_points: Optional[int] = 5
     budget: Optional[float] = None
     budget_notes: Optional[str] = None
     assignee_id: Optional[int] = None
@@ -983,7 +988,11 @@ class TaskUpdate(BaseModel):
     category: Optional[str] = None
     priority: Optional[str] = None
     urgency: Optional[str] = None
+    urgency_score: Optional[int] = None
     status: Optional[str] = None
+    needs_review: Optional[bool] = None
+    reviewed_by: Optional[str] = None
+    reviewed_at: Optional[datetime] = None
     onsite_presence: Optional[bool] = None
     assigned_reservation_id: Optional[int] = None
     taken_over_from_id: Optional[int] = None
@@ -994,6 +1003,7 @@ class TaskUpdate(BaseModel):
     last_completed_at: Optional[datetime] = None
     complexity: Optional[str] = None
     difficulty: Optional[str] = None
+    difficulty_score: Optional[int] = None
     charge_points: Optional[int] = None
     budget: Optional[float] = None
     budget_notes: Optional[str] = None

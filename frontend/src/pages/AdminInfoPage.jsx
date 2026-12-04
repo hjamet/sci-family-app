@@ -1650,27 +1650,27 @@ export default function AdminInfoPage({ currentUser }) {
       {/* ========================================================================= */}
       {/* SECTION 2 : TABLEAU DES DERNIÈRES FACTURES & RÈGLEMENTS                   */}
       {/* ========================================================================= */}
-      <div className="mt-space-md bg-surface-container-lowest rounded-lg border border-border-subtle p-space-md shadow-[0_2px_8px_-2px_rgba(6,95,70,0.04),0_6px_20px_-4px_rgba(15,23,42,0.05)]">
+      <div className="mt-space-md bg-surface-container-lowest rounded-xl border border-border-subtle p-4 sm:p-space-md shadow-[0_2px_10px_-3px_rgba(27,77,62,0.06)]">
         
         {/* Table Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-space-xs pb-space-sm border-b border-border-subtle">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-full bg-sage-soft flex items-center justify-center text-primary">
+            <div className="w-9 h-9 rounded-lg bg-sage-soft border border-sage-border flex items-center justify-center text-primary shrink-0">
               <span className="material-symbols-outlined text-[20px]">receipt_long</span>
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="font-headline-sm text-headline-sm text-forest-deep font-semibold">
+                <h2 className="font-serif text-lg sm:text-xl text-forest-deep font-semibold tracking-tight">
                   Historique des Factures &amp; Règlements de Tous les Membres
                 </h2>
               </div>
               <p className="font-body-md text-xs text-on-surface-variant mt-0.5">
-                Vue coordinateur globale • Historique consolidé des factures directes SCI, avances de frais et remboursements
+                Vue coordinateur globale · Factures directes SCI, avances de frais et remboursements
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               id="btn-open-upload-invoice-global"
               type="button"
@@ -1678,32 +1678,32 @@ export default function AdminInfoPage({ currentUser }) {
                 setUploadModalMode('invoice');
                 setIsUploadModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-DEFAULT bg-primary text-on-primary hover:bg-forest-deep text-xs font-semibold shadow-sm transition-all cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary hover:bg-forest-deep text-xs font-semibold shadow-xs transition-all cursor-pointer"
             >
               <span className="material-symbols-outlined text-[16px]">receipt_long</span>
               <span>+ Déposer une facture</span>
             </button>
-            <span className="text-xs font-semibold text-on-surface-variant bg-surface-container-low px-3 py-1.5 rounded-full">
-              {manualMemberExpenses.length} {manualMemberExpenses.length <= 1 ? 'facture manuelle' : 'factures manuelles'}
+            <span className="text-xs font-semibold text-on-surface-variant bg-surface-container-low border border-border-subtle px-2.5 py-1.5 rounded-full font-tabular">
+              {manualMemberExpenses.length} {manualMemberExpenses.length <= 1 ? 'facture' : 'factures'}
             </span>
           </div>
         </div>
 
-        {/* Invoices Table Body — Limité à maximum 5 éléments visibles par défaut avec conteneur défilable verticalement (Annotation 2) */}
-        <div className="mt-3 overflow-x-auto max-h-[320px] overflow-y-auto">
-          <table className="w-full text-left border-collapse">
-            <thead className="text-xs uppercase text-on-surface-variant bg-surface-container-low/70 border-b border-border-subtle font-semibold sticky top-0 z-10">
+        {/* Invoices Table Body — Zéro défilement horizontal, scroll vertical sur ~5 lignes visibles */}
+        <div className="mt-3 overflow-x-hidden max-h-[460px] overflow-y-auto rounded-lg border border-border-subtle/70">
+          <table className="w-full table-fixed text-left border-collapse">
+            <thead className="text-[11px] uppercase tracking-wider text-on-surface-variant bg-surface-container-low border-b border-border-subtle font-semibold sticky top-0 z-10">
               <tr>
-                <th className="py-3 px-4" scope="col">Date &amp; Échéance</th>
-                <th className="py-3 px-4" scope="col">Membre Associé</th>
-                <th className="py-3 px-4" scope="col">Réf. Facture &amp; Prestataire</th>
-                <th className="py-3 px-4" scope="col">Montant TTC</th>
-                <th className="py-3 px-4" scope="col">Statut de paiement</th>
-                <th className="py-3 px-4" scope="col">Justificatif</th>
-                <th className="py-3 px-4 text-right" scope="col">Actions</th>
+                <th className="py-2.5 px-2.5 w-[11%]" scope="col">Date</th>
+                <th className="py-2.5 px-2.5 w-[13%]" scope="col">Associé</th>
+                <th className="py-2.5 px-2.5 w-[24%]" scope="col">Prestataire &amp; Réf.</th>
+                <th className="py-2.5 px-2.5 w-[12%]" scope="col">Montant</th>
+                <th className="py-2.5 px-2.5 w-[14%]" scope="col">Statut</th>
+                <th className="py-2.5 px-2.5 w-[12%]" scope="col">Justificatif</th>
+                <th className="py-2.5 px-2.5 w-[14%] text-right" scope="col">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border-subtle font-body-md text-sm text-on-surface">
+            <tbody className="divide-y divide-border-subtle/80 font-body-md text-xs sm:text-sm text-on-surface bg-surface-container-lowest">
               {manualMemberExpenses.length === 0 ? (
                 <tr>
                   <td colSpan="7" className="py-12 px-4 text-center text-on-surface-variant font-body-md text-xs">
@@ -1718,68 +1718,77 @@ export default function AdminInfoPage({ currentUser }) {
                 </tr>
               ) : (
                 manualMemberExpenses.map((inv) => (
-                <tr key={inv.id} className="hover:bg-canvas-slate/80 transition-colors">
+                <tr key={inv.id} className="hover:bg-sage-soft/35 transition-colors align-middle">
                   
                   {/* Date & Échéance */}
-                  <td className="py-3.5 px-4 whitespace-nowrap">
-                    <div className="font-semibold text-forest-deep">{inv.date}</div>
-                    <div className={`text-xs ${inv.dueWarning ? 'text-amber-rich font-semibold' : 'text-on-surface-variant'}`}>
+                  <td className="py-3 px-2.5">
+                    <div className="font-semibold text-forest-deep text-xs font-tabular leading-tight">{inv.date}</div>
+                    <div className={`text-[11px] leading-tight mt-0.5 break-words ${inv.dueWarning ? 'text-amber-rich font-semibold' : 'text-on-surface-variant'}`}>
                       {inv.dueDate}
                     </div>
                   </td>
 
                   {/* Membre Associé */}
-                  <td className="py-3.5 px-4 whitespace-nowrap">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-900 border border-emerald-200">
-                      <span className="material-symbols-outlined text-[14px]">person</span>
-                      <span>{inv.memberName || 'Associé'}</span>
+                  <td className="py-3 px-2.5">
+                    <span
+                      className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sage-soft text-forest-deep border border-sage-border"
+                      title={inv.memberName || 'Associé'}
+                    >
+                      <span className="material-symbols-outlined text-[13px] shrink-0">person</span>
+                      <span className="truncate">{inv.memberName || 'Associé'}</span>
                     </span>
                   </td>
 
                   {/* Réf & Prestataire */}
-                  <td className="py-3.5 px-4">
-                    <div className="font-semibold text-on-surface">{inv.supplier}</div>
-                    <div className="text-xs text-on-surface-variant font-mono">{inv.reference}</div>
+                  <td className="py-3 px-2.5 min-w-0">
+                    <div className="font-semibold text-on-surface text-xs sm:text-[13px] leading-snug break-words" title={inv.supplier}>
+                      {inv.supplier}
+                    </div>
+                    <div className="text-[11px] text-on-surface-variant font-mono truncate mt-0.5" title={inv.reference}>
+                      {inv.reference}
+                    </div>
                   </td>
 
                   {/* Montant TTC */}
-                  <td className="py-3.5 px-4 whitespace-nowrap">
-                    <div className="font-headline-sm text-sm font-bold text-forest-deep tabular-nums">
+                  <td className="py-3 px-2.5">
+                    <div className="font-mono text-xs sm:text-[13px] font-bold text-forest-deep tabular-nums leading-tight">
                       {inv.amount}
                     </div>
-                    <div className="text-[11px] text-on-surface-variant">{inv.taxInfo}</div>
+                    <div className="text-[11px] text-on-surface-variant leading-tight mt-0.5 truncate" title={inv.taxInfo}>
+                      {inv.taxInfo}
+                    </div>
                   </td>
 
                   {/* Statut de paiement */}
-                  <td className="py-3.5 px-4 whitespace-nowrap">
+                  <td className="py-3 px-2.5">
                     {inv.statusType === 'paid' && (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-sage-soft text-forest-deep">
-                        <span className="material-symbols-outlined text-[14px]">check_circle</span>
-                        <span>{inv.status}</span>
+                      <span className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sage-soft text-forest-deep border border-sage-border">
+                        <span className="material-symbols-outlined text-[13px] shrink-0">check_circle</span>
+                        <span className="truncate">{inv.status}</span>
                       </span>
                     )}
                     {inv.statusType === 'pending' && (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-soft text-amber-rich">
-                        <span className="material-symbols-outlined text-[14px]">pending</span>
-                        <span>{inv.status}</span>
+                      <span className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-soft text-amber-rich border border-amber-200">
+                        <span className="material-symbols-outlined text-[13px] shrink-0">pending</span>
+                        <span className="truncate">{inv.status}</span>
                       </span>
                     )}
                     {inv.statusType === 'verified' && (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-sage-soft text-forest-deep">
-                        <span className="material-symbols-outlined text-[14px]">verified</span>
-                        <span>{inv.status}</span>
+                      <span className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sage-soft text-forest-deep border border-sage-border">
+                        <span className="material-symbols-outlined text-[13px] shrink-0">verified</span>
+                        <span className="truncate">{inv.status}</span>
                       </span>
                     )}
                     {inv.statusType === 'refund' && (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-surface-container-low text-primary border border-sage-border">
-                        <span className="material-symbols-outlined text-[14px]">currency_exchange</span>
-                        <span>{inv.status}</span>
+                      <span className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full text-[11px] font-semibold bg-surface-container-low text-primary border border-sage-border">
+                        <span className="material-symbols-outlined text-[13px] shrink-0">currency_exchange</span>
+                        <span className="truncate">{inv.status}</span>
                       </span>
                     )}
                   </td>
 
                   {/* Justificatif */}
-                  <td className="py-3.5 px-4 whitespace-nowrap">
+                  <td className="py-3 px-2.5 min-w-0">
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1787,17 +1796,17 @@ export default function AdminInfoPage({ currentUser }) {
                         e.stopPropagation();
                         handleInvoiceAction(inv, 'view');
                       }}
-                      className="btn-download inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface-container-low text-forest-deep hover:bg-sage-soft border border-border-subtle transition-all text-xs font-semibold cursor-pointer"
-                      title="Consulter le justificatif dans la visionneuse"
+                      className="btn-download inline-flex items-center gap-1 max-w-full px-2 py-1 rounded-md bg-surface-container-low text-forest-deep hover:bg-sage-soft border border-border-subtle transition-all text-[11px] font-semibold cursor-pointer"
+                      title={`Consulter : ${inv.filename}`}
                     >
-                      <span className="material-symbols-outlined text-error text-[16px]">picture_as_pdf</span>
-                      <span>{inv.filename}</span>
+                      <span className="material-symbols-outlined text-error text-[15px] shrink-0">picture_as_pdf</span>
+                      <span className="truncate">{inv.filename}</span>
                     </button>
                   </td>
 
                   {/* Actions */}
-                  <td className="py-3.5 px-4 whitespace-nowrap text-right">
-                    <div className="inline-flex items-center justify-end gap-1.5">
+                  <td className="py-3 px-2.5 text-right">
+                    <div className="inline-flex flex-wrap items-center justify-end gap-1">
                       <button
                         type="button"
                         onClick={(e) => {
@@ -1805,40 +1814,41 @@ export default function AdminInfoPage({ currentUser }) {
                           e.stopPropagation();
                           handleInvoiceAction(inv, 'view');
                         }}
-                        className="btn-view px-2.5 h-8 rounded-DEFAULT bg-surface-container-lowest border border-primary text-primary hover:bg-sage-soft transition-all text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        className="btn-view w-7 h-7 rounded-md bg-surface-container-lowest border border-primary/60 text-primary hover:bg-sage-soft transition-all inline-flex items-center justify-center cursor-pointer"
                         title="Consulter dans la visionneuse"
+                        aria-label="Consulter"
                       >
                         <span className="material-symbols-outlined text-[15px]">visibility</span>
-                        <span>Consulter</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => handleInvoiceAction(inv, 'download')}
-                        className="btn-download px-2.5 h-8 rounded-DEFAULT bg-surface-container-lowest border border-border-subtle text-on-surface-variant hover:text-primary hover:border-primary transition-all text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        className="btn-download w-7 h-7 rounded-md bg-surface-container-lowest border border-border-subtle text-on-surface-variant hover:text-primary hover:border-primary transition-all inline-flex items-center justify-center cursor-pointer"
                         title="Télécharger une copie du fichier"
+                        aria-label="Télécharger"
                       >
                         <span className="material-symbols-outlined text-[15px]">download</span>
-                        <span>Télécharger</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => openEditExpenseOperation(inv)}
-                        className="btn-edit px-2.5 h-8 rounded-DEFAULT bg-surface-container-lowest border border-border-subtle text-on-surface-variant hover:text-emerald-700 hover:border-emerald-600 transition-all text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        className="btn-edit w-7 h-7 rounded-md bg-surface-container-lowest border border-border-subtle text-on-surface-variant hover:text-primary hover:border-primary transition-all inline-flex items-center justify-center cursor-pointer"
                         title="Modifier cette dépense / avance"
+                        aria-label="Modifier"
                       >
                         <span className="material-symbols-outlined text-[15px]">edit</span>
-                        <span>Modifier</span>
                       </button>
 
                       {inv.statusType === 'pending' && (
                         <button
                           type="button"
                           onClick={() => openPayInvoiceOperation(inv)}
-                          className="px-3 h-8 rounded-DEFAULT bg-primary text-on-primary hover:bg-forest-deep transition-all text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ml-1"
+                          className="px-2 h-7 rounded-md bg-primary text-on-primary hover:bg-forest-deep transition-all text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          title="Marquer comme réglée"
                         >
-                          <span className="material-symbols-outlined text-[15px]">payments</span>
+                          <span className="material-symbols-outlined text-[14px]">payments</span>
                           <span>Régler</span>
                         </button>
                       )}

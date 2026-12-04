@@ -198,6 +198,15 @@ export function isTaskProposed(task) {
 }
 
 /**
+ * Vérifie si une tâche est marquée en attente de revue coordinateur (post-validation immédiate)
+ * ou en ancien statut PROPOSED / PENDING_VALIDATION.
+ */
+export function isTaskNeedsReview(task) {
+  if (!task) return false;
+  return Boolean(task.needs_review) || isTaskProposed(task) || isTaskPendingValidation(task);
+}
+
+/**
  * Détermine la catégorie trichromatique d'une tâche :
  * - 'orange' : proposée en attente d'approbation initiale (PROPOSED, A_REVOIR)
  * - 'green' : terminée demandant validation finale du coordinateur (PENDING_VALIDATION, A_VALIDER)

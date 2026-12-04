@@ -427,7 +427,7 @@ export default function KeyValueAttachmentList({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-            <div className="sm:col-span-5">
+            <div className="sm:col-span-5 min-w-0">
               <input
                 type="text"
                 value={newKey}
@@ -441,11 +441,11 @@ export default function KeyValueAttachmentList({
                     handleAdd();
                   }
                 }}
-                placeholder="Nom de la clé (ex: Entreprise, Téléphone, Email...)"
-                className="w-full h-9 px-3 text-xs bg-white dark:bg-slate-900 text-on-surface rounded-lg border border-slate-300 dark:border-slate-700 focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary placeholder:text-slate-400 font-medium"
+                placeholder="Nom de la clé (ex: Site, Entreprise, Téléphone...)"
+                className="w-full h-9 px-3 text-xs bg-surface-container-lowest text-on-surface rounded-[7px] border border-border-subtle focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary placeholder:text-outline font-medium"
               />
             </div>
-            <div className="sm:col-span-7 flex items-center gap-1.5">
+            <div className="sm:col-span-7 flex items-center gap-1.5 min-w-0">
               <input
                 type="text"
                 value={newValue}
@@ -459,13 +459,13 @@ export default function KeyValueAttachmentList({
                     handleAdd();
                   }
                 }}
-                placeholder="Valeur associée (ex: EURL Bompais, 02 32 34 47 55...)"
-                className="w-full h-9 px-3 text-xs bg-white dark:bg-slate-900 text-on-surface rounded-lg border border-slate-300 dark:border-slate-700 focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary placeholder:text-slate-400 font-medium"
+                placeholder="Valeur (ex: https://..., EURL Bompais, 02 32...)"
+                className="flex-1 min-w-0 h-9 px-3 text-xs bg-surface-container-lowest text-on-surface rounded-[7px] border border-border-subtle focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary placeholder:text-outline font-medium"
               />
               <button
                 type="button"
                 onClick={handleAdd}
-                className="h-9 px-3 shrink-0 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer shadow-xs active:scale-95"
+                className="h-9 px-3 shrink-0 rounded-[7px] bg-primary hover:bg-forest-deep text-on-primary text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer shadow-2xs active:scale-95"
                 title="Ajouter cette paire clé-valeur"
               >
                 <span className="material-symbols-outlined text-[16px]">add</span>

@@ -159,7 +159,7 @@ export default function Header({
   };
 
   return (
-    <header className="sticky top-0 inset-x-0 z-[60] bg-surface-container-lowest/90 backdrop-blur-xl border-b border-border-subtle shadow-[0_1px_8px_rgba(6,95,70,0.06)] transition-colors print:hidden">
+    <header className="sticky top-0 inset-x-0 z-[60] bg-[#FAF8F2]/95 backdrop-blur-md border-b border-[#D6CEBE] shadow-[0_1px_10px_rgba(27,77,62,0.06)] transition-colors print:hidden">
       <div className="h-16 sm:h-18 max-w-[1360px] mx-auto px-4 lg:px-6 xl:px-10 flex items-center justify-between gap-3 xl:gap-5">
         
         {/* Brand Logo & Title */}
@@ -169,16 +169,16 @@ export default function Header({
         >
           <HouseHLogo className="w-9 h-9" />
           <div className="hidden sm:flex flex-col">
-            <span className="hidden sm:block font-headline-sm text-sm xl:text-base font-bold text-primary leading-tight tracking-tight whitespace-nowrap">
-              Domaine d'Hellenvilliers
+            <span className="hidden sm:block font-serif text-base xl:text-lg font-semibold text-[#153C30] leading-tight tracking-tight whitespace-nowrap">
+              Domaine d’Hellenvilliers
             </span>
           </div>
         </div>
 
-        {/* Center Nav Items (Stitch Canonical Pill Navigation) */}
+        {/* Center Nav Items (Carnet de Domaine Pill Navigation) */}
         <nav
-          className="hidden lg:flex items-center gap-0.5 xl:gap-1 bg-surface-container-low/70 p-1 rounded-full shadow-[0_1px_4px_rgba(6,95,70,0.03)]"
-          data-active-classes="bg-sage-soft text-primary font-bold rounded-full"
+          className="hidden lg:flex items-center gap-0.5 xl:gap-1 bg-[#F2EFE7] border border-[#DFD8C8] p-1 rounded-full"
+          data-active-classes="bg-[#1B4D3E] text-[#FAF8F2] font-semibold rounded-full"
         >
           {NAV_ITEMS.map((item) => {
             const isActive = isItemActive(item);
@@ -188,10 +188,10 @@ export default function Header({
                 key={item.id}
                 type="button"
                 onClick={() => handleTabClick(item)}
-                className={`px-2.5 xl:px-3.5 py-1.5 rounded-full text-xs xl:text-sm whitespace-nowrap transition-all cursor-pointer ${
+                className={`px-3 xl:px-3.5 py-1.5 rounded-full text-xs xl:text-sm whitespace-nowrap transition-all cursor-pointer ${
                   isActive
-                    ? 'bg-sage-soft text-primary font-bold shadow-2xs'
-                    : 'text-on-surface-variant hover:text-on-surface font-medium'
+                    ? 'bg-[#1B4D3E] text-[#FAF8F2] font-semibold shadow-2xs'
+                    : 'text-[#4A554F] hover:text-[#153C30] hover:bg-[#E5EFE9]/70 font-medium'
                 }`}
               >
                 {item.label}

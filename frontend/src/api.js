@@ -543,6 +543,7 @@ export async function fetchReservations(params = {}, options = {}) {
   if (params.property_id) query.append('property_id', params.property_id);
   if (params.year) query.append('year', params.year);
   if (params.status && params.status !== 'Tous') query.append('status', params.status);
+  if (params.include_past) query.append('include_past', 'true');
   const qStr = query.toString();
   const cacheKey = `reservations${qStr ? `?${qStr}` : ''}`;
 
@@ -1364,6 +1365,22 @@ export async function requestTaskValidation(taskId, data = {}) {
   return res.json();
 }
 
+
+export async function reviewTask(taskId) {
+  const res = await fetch(`${API_BASE}/tasks/${taskId}/review`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Erreur lors de la revue coordinateur');
+  }
+  invalidateApiCache('tasks');
+  invalidateApiCache('/api/tasks');
+  invalidateApiCache(`tasks/${taskId}`);
+  invalidateApiCache('workload');
+  return res.json();
+}
 
 export async function validateTask(taskId, data = null) {
   const hasBody = data && typeof data === 'object' && Object.keys(data).length > 0;

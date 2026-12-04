@@ -13,6 +13,7 @@ import {
   acceptTask,
   rejectTask,
   claimTask,
+  reviewTask,
   getCachedData,
 } from '../api';
 import { isTaskInMarket } from '../utils/taskTaxonomy';
@@ -28,6 +29,7 @@ import {
   isTaskOpen,
   isTaskPendingValidation,
   isTaskProposed,
+  isTaskNeedsReview,
   getTaskColorCategory,
 } from '../utils/taskAssignment';
 
@@ -207,10 +209,12 @@ export default function DashboardPage({
       description: '',
       subject: 'Presbytère',
       complexity: 'Modérée',
+      difficulty_score: 5,
+      urgency_score: 5,
       budget: 0,
       assigned_members: [],
       assignee: null,
-      status: 'PROPOSED',
+      status: 'EN_COURS',
       checklist: []
     });
     setIsTaskEditingDirect(true);
@@ -473,10 +477,10 @@ export default function DashboardPage({
     }
   };
 
-  // Filtrage synchronisé avec /taches : Tâches ouvertes assignées + (si coordinateur) tâches en attente de validation ou proposées
+  // Filtrage synchronisé avec /taches : Tâches ouvertes assignées + (si coordinateur) tâches à revoir
   const myTasks = tasks.filter((t) => {
+    if (isCoordinator && isTaskNeedsReview(t)) return true;
     if (!isTaskOpen(t)) return false;
-    if (isCoordinator && (isTaskPendingValidation(t) || isTaskProposed(t))) return true;
     return isTaskAssignedToUser(t, currentUser);
   });
 
@@ -496,26 +500,33 @@ export default function DashboardPage({
     }
   };
 
+  const handleDashboardQuickReview = async (taskObj) => {
+    if (!taskObj?.id) return;
+    try {
+      await reviewTask(taskObj.id);
+      await loadDashboardData({ forceRefresh: true });
+    } catch (err) {
+      console.error('Erreur revue coordinateur:', err);
+      alert(err.message || 'Erreur lors de la validation de revue');
+    }
+  };
+
   return (
     <div className="flex flex-col w-full space-y-space-lg sm:space-y-space-xl pb-16">
       
-      {/* ==================== BANNIÈRE D'ACCUEIL CHALEUREUSE ==================== */}
-      <section className="relative overflow-hidden rounded-2xl bg-surface-container-lowest p-6 sm:p-space-lg lg:p-margin shadow-sm border border-border-subtle">
-        {/* Subtle decorative glow */}
-        <div className="absolute -right-24 -top-24 w-96 h-96 rounded-full bg-sage-soft/40 blur-3xl pointer-events-none"></div>
-        <div className="absolute -left-12 -bottom-12 w-64 h-64 rounded-full bg-amber-soft/30 blur-2xl pointer-events-none"></div>
-
+      {/* ==================== BANNIÈRE D'ACCUEIL CARNET DE DOMAINE ==================== */}
+      <section className="relative overflow-hidden rounded-xl bg-gradient-to-br from-[#F4F8F4] via-[#FAF8F2] to-[#F3ECDC] p-6 sm:p-space-lg lg:p-8 shadow-[0_2px_12px_-3px_rgba(27,77,62,0.08)] border border-[#D2DDCE]">
         <div className="relative z-10 flex flex-col xl:flex-row xl:items-center justify-between gap-space-lg">
-          <div className="space-y-space-xs max-w-3xl">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sage-soft text-primary font-label-sm text-xs font-semibold">
-              <span className="w-2 h-2 rounded-full bg-primary animate-pulse"></span>
-              Domaine d'Hellenvilliers • SCI Familiale
+          <div className="space-y-2 max-w-3xl">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#E5EFE9] border border-[#C5D8CD] text-[#1B4D3E] font-mono text-[11px] uppercase tracking-[0.12em] font-semibold">
+              <span className="material-symbols-outlined text-[14px]">forest</span>
+              Domaine d’Hellenvilliers · SCI Familiale
             </span>
-            <h1 className="font-display-lg text-2xl sm:text-3xl lg:text-display-lg text-forest-deep tracking-tight mt-2">
+            <h1 className="font-serif text-2xl sm:text-3xl lg:text-4xl text-[#153C30] tracking-tight font-semibold pt-1">
               {userPrenom ? `Bonjour ${userPrenom},` : 'Bonjour,'}
             </h1>
-            <p className="font-body-md text-sm sm:text-base text-on-surface-variant leading-relaxed">
-              Bienvenue sur le portail des 7 associés. Consultez les plannings de passage, les arbitrages budgétaires et le registre des chantiers.
+            <p className="text-sm sm:text-base text-[#4A554F] leading-relaxed">
+              Retrouvez les prochains séjours, les tâches actives du domaine, le suivi énergétique et les scrutins familiaux.
             </p>
           </div>
 
@@ -527,12 +538,12 @@ export default function DashboardPage({
                 if (onOpenBooking) onOpenBooking();
                 else navigateTo('/calendrier');
               }}
-              className="group rounded-2xl p-3 flex items-center gap-2.5 text-left transition-all hover:scale-[1.02] shadow-sm cursor-pointer bg-amber-500/10 hover:bg-amber-500/20 text-amber-900 dark:text-amber-200 border border-amber-500/20"
+              className="group rounded-xl p-3.5 flex items-center gap-2.5 text-left transition-all hover:-translate-y-0.5 hover:shadow-sm cursor-pointer bg-[#FBF4E4] hover:bg-[#F5E8C7] text-[#6E490D] border border-[#E5D09D]"
             >
-              <span className="material-symbols-outlined text-[22px] shrink-0 group-hover:scale-110 transition-transform">
+              <span className="material-symbols-outlined text-[21px] shrink-0 text-[#9A6B19]">
                 event_available
               </span>
-              <span className="font-label-lg text-xs sm:text-sm font-semibold leading-tight">
+              <span className="text-xs sm:text-sm font-semibold leading-tight">
                 Réserver un séjour
               </span>
             </button>
@@ -540,25 +551,25 @@ export default function DashboardPage({
             <button
               type="button"
               onClick={handleOpenCreateTask}
-              className="group rounded-2xl p-3 flex items-center gap-2.5 text-left transition-all hover:scale-[1.02] shadow-sm cursor-pointer bg-sky-500/10 hover:bg-sky-500/20 text-sky-900 dark:text-sky-200 border border-sky-500/20"
+              className="group rounded-xl p-3.5 flex items-center gap-2.5 text-left transition-all hover:-translate-y-0.5 hover:shadow-sm cursor-pointer bg-[#E5EFE9] hover:bg-[#D4E6DC] text-[#153C30] border border-[#BBD2C5]"
             >
-              <span className="material-symbols-outlined text-[22px] shrink-0 group-hover:scale-110 transition-transform">
+              <span className="material-symbols-outlined text-[21px] shrink-0 text-[#1B4D3E]">
                 add_task
               </span>
-              <span className="font-label-lg text-xs sm:text-sm font-semibold leading-tight">
-                Proposer une tâche
+              <span className="text-xs sm:text-sm font-semibold leading-tight">
+                Nouvelle tâche
               </span>
             </button>
 
             <button
               type="button"
               onClick={() => navigateTo('/sejour#vademecum')}
-              className="group rounded-2xl p-3 flex items-center gap-2.5 text-left transition-all hover:scale-[1.02] shadow-sm cursor-pointer bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-900 dark:text-emerald-200 border border-emerald-500/20"
+              className="group rounded-xl p-3.5 flex items-center gap-2.5 text-left transition-all hover:-translate-y-0.5 hover:shadow-sm cursor-pointer bg-[#EDF4EE] hover:bg-[#DDECE0] text-[#1E4B39] border border-[#C3D8C8]"
             >
-              <span className="material-symbols-outlined text-[22px] shrink-0 group-hover:scale-110 transition-transform">
+              <span className="material-symbols-outlined text-[21px] shrink-0 text-[#2E6B52]">
                 key
               </span>
-              <span className="font-label-lg text-xs sm:text-sm font-semibold leading-tight">
+              <span className="text-xs sm:text-sm font-semibold leading-tight">
                 Voir le Vadémécum
               </span>
             </button>
@@ -566,12 +577,12 @@ export default function DashboardPage({
             <button
               type="button"
               onClick={handleOpenCreateVote}
-              className="group rounded-2xl p-3 flex items-center gap-2.5 text-left transition-all hover:scale-[1.02] shadow-sm cursor-pointer bg-purple-500/10 hover:bg-purple-500/20 text-purple-900 dark:text-purple-200 border border-purple-500/20"
+              className="group rounded-xl p-3.5 flex items-center gap-2.5 text-left transition-all hover:-translate-y-0.5 hover:shadow-sm cursor-pointer bg-[#F5EFE6] hover:bg-[#ECE1D1] text-[#4C3B28] border border-[#DACBB5]"
             >
-              <span className="material-symbols-outlined text-[22px] shrink-0 group-hover:scale-110 transition-transform">
+              <span className="material-symbols-outlined text-[21px] shrink-0 text-[#7A5934]">
                 how_to_vote
               </span>
-              <span className="font-label-lg text-xs sm:text-sm font-semibold leading-tight">
+              <span className="text-xs sm:text-sm font-semibold leading-tight">
                 Proposer un vote
               </span>
             </button>
@@ -919,6 +930,7 @@ export default function DashboardPage({
                     setIsTaskModalOpen(true);
                   }}
                   onClaim={handleDashboardQuickClaim}
+                  onReview={isCoordinator ? handleDashboardQuickReview : undefined}
                 />
               ))}
             </div>

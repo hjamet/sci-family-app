@@ -78,12 +78,10 @@ def is_test_mode() -> bool:
 
 
 # ==============================================================================
-# MODE PRÉVISUALISATION / DRY-RUN AVANT LANCEMENT DES TÂCHES (ZÉRO SPAM FAMILLE)
+# MODE LIVE E-MAILS TÂCHES & RELANCES (ACTIVÉ PAR DÉFAUT)
 # ==============================================================================
-# Tant que TASK_EMAILS_LIVE_ENABLED != 'true' (par défaut 'false' pendant les tests d'Henri),
-# 100 % des e-mails liés aux tâches, au Magasin, aux rappels séjour J-1 et au classement
-# sont interceptés AVANT Resend (0 appel réseau, 0 mail envoyé à la famille) et enregistrés
-# dans la table `email_preview_logs` pour inspection visuelle dans l'application.
+# Par défaut TASK_EMAILS_LIVE_ENABLED='true' (mode live actif).
+# Peut être basculé en prévisualisation ('false'/'0'/'no') pour des tests locaux sans envoi.
 TASK_PREVIEW_ONLY_TRIGGER_PREFIXES = (
     "task_",
     "stay_24h_reminder",
@@ -93,8 +91,8 @@ TASK_PREVIEW_ONLY_TRIGGER_PREFIXES = (
 
 
 def is_task_emails_preview_only() -> bool:
-    """Retourne True tant que TASK_EMAILS_LIVE_ENABLED n'est pas explicitement activé ('true'/'1'/'yes')."""
-    return os.getenv("TASK_EMAILS_LIVE_ENABLED", "false").strip().lower() not in ("true", "1", "yes")
+    """Retourne True uniquement si TASK_EMAILS_LIVE_ENABLED est explicitement désactivé ('false'/'0'/'no')."""
+    return os.getenv("TASK_EMAILS_LIVE_ENABLED", "true").strip().lower() not in ("true", "1", "yes")
 
 
 def is_preview_only_trigger(trigger_action: Optional[str]) -> bool:

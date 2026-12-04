@@ -314,8 +314,12 @@ class Task(Base):
     description = Column(Text, nullable=False)
     subject = Column(String(100), nullable=False, default="SCI")  # Rosings, Presbytère, Piscine, Jardin & Espaces Verts, Petites cabanes, Hangar à meuble, SCI & Administratif
     category = Column(String(100), nullable=True)
-    priority = Column(String(50), nullable=False, default="Normale")  # Urgence : Immédiate, Rapide, Normale, Sans urgence (ex: Critique, Haute, Normale, Planifié)
-    status = Column(String(50), nullable=False, default="PROPOSED")  # PROPOSED, A_FAIRE, EN_COURS, TODO, TERMINE, ARCHIVEE, SOUMIS, PENDING_VALIDATION, REJECTED
+    priority = Column(String(50), nullable=False, default="Normale")  # Urgence : Immédiate, Rapide, Normale, Sans urgence (synchronisé avec urgency_score 1–10)
+    urgency_score = Column(Integer, default=5, nullable=True)  # Échelle continue 1..10 (1 = calme, 10 = critique)
+    status = Column(String(50), nullable=False, default="EN_COURS")  # EN_COURS, A_FAIRE, TODO, TERMINEE, ARCHIVEE, REJECTED (legacy: PROPOSED, PENDING_VALIDATION)
+    needs_review = Column(Boolean, default=False, nullable=False, server_default="0")  # Revue coordinateur post-validation immédiate
+    reviewed_by = Column(String(100), nullable=True)  # Coordinateur ayant validé la revue (+TASK_MICRO_ACTION_POINTS)
+    reviewed_at = Column(DateTime, nullable=True)  # Horodatage de la revue coordinateur
     onsite_presence = Column(Boolean, default=True, nullable=False, server_default="1")  # Présence physique sur place requise (domaine) vs tâche à distance
     assigned_reservation_id = Column(Integer, ForeignKey("reservations.id", ondelete="SET NULL"), nullable=True)
     taken_over_from_id = Column(Integer, ForeignKey("members.id", ondelete="SET NULL"), nullable=True)

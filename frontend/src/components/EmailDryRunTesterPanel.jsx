@@ -135,10 +135,14 @@ export default function EmailDryRunTesterPanel({ compact = false, onViewEmail = 
             )}
           </div>
           <h3 className="text-lg font-semibold tracking-tight text-[#1C2320]" style={{ fontFamily: 'Fraunces, Georgia, serif' }}>
-            Centre de test &amp; aperçu des e-mails (Dry-Run)
+            {data?.preview_only_mode === false
+              ? 'Supervision & Aperçu des E-mails (Mode Live Actif)'
+              : 'Centre de test & aperçu des e-mails (Dry-Run)'}
           </h3>
           <p className="text-xs text-[#535B55] leading-relaxed max-w-2xl">
-            Vérifiez ici quels e-mails seraient envoyés (relance du dernier au classement, rappel séjour 24 h avant, actions en direct sur les tâches) sans jamais spammer la famille.
+            {data?.preview_only_mode === false
+              ? 'Les notifications e-mail automatiques sont actives en production. Vous pouvez toujours prévisualiser les règles d’éligibilité ici sans déclencher d’envoi.'
+              : 'Vérifiez ici quels e-mails seraient envoyés (relance du dernier au classement, rappel séjour 24 h avant, actions en direct sur les tâches) sans jamais spammer la famille.'}
           </p>
         </div>
 

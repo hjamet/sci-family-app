@@ -15,7 +15,7 @@ import {
 import TaskDetailModal from './TaskDetailModal';
 import { fetchTasks, fetchReservations, fetchMembersList } from '../api';
 import { resolveUserMeta, isTaskAssignedToUser } from '../utils/taskAssignment';
-import { hasUserDoneCollectivePart, getTaskPointsMeta, getTaskPointsShare, formatPointsFr } from '../utils/taskTaxonomy';
+import { hasUserDoneCollectivePart, getTaskPointsMeta, getTaskPointsShare, formatPointsFr, TASK_MICRO_ACTION_POINTS } from '../utils/taskTaxonomy';
 import ErrorBoundary from './common/ErrorBoundary';
 
 const ALL_7_MEMBERS = [
@@ -108,7 +108,7 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
 
       const [tasksRes, resDataRes, membersRes] = await Promise.allSettled([
         fetchTasks(),
-        fetchReservations(),
+        fetchReservations({ include_past: true }),
         fetchMembersList(),
       ]);
 
@@ -168,9 +168,15 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
       const d2 = new Date(r.end_date || r.start_date);
       const diffDays = Math.max(1, Math.round((d2 - d1) / (1000 * 60 * 60 * 24)) + 1);
       const rUser = (r.user_name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const notesRaw = String(r.notes || '');
+      const membersMatch = notesRaw.match(/\[Membres\s*:\s*([^\]]+)\]/i);
+      const rMembersBlob = membersMatch
+        ? membersMatch[1].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        : '';
+      const combined = `${rUser} ${rMembersBlob}`;
       ALL_7_MEMBERS.forEach((m) => {
         const pNorm = m.prenom.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-        if (rUser.includes(pNorm) || (m.aliases && m.aliases.some((al) => rUser.includes(al.toLowerCase())))) {
+        if (combined.includes(pNorm) || (m.aliases && m.aliases.some((al) => combined.includes(al.toLowerCase())))) {
           daysByMember[m.prenom] += diffDays;
         }
       });
@@ -221,22 +227,31 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
       );
       const completedTasks = [...completedIndividualTasks, ...completedCollectiveTasks];
 
-      // Points décimaux réels réalisés (partage uniforme sur co-validation + barème fixe collectif)
-      const indivPts = completedIndividualTasks.reduce((acc, t) => acc + Number(getTaskPointsShare(t).perMemberShare || 0), 0);
-      const collPts = completedCollectiveTasks.reduce((acc, t) => acc + Number(getTaskPointsMeta(t).basePoints || 0), 0);
-      const charge_points_completed = Math.round((indivPts + collPts) * 100) / 100;
-
-      // Tâches réelles créées par le membre et validées par un superviseur
+      // Tâches réelles créées par le membre + revues coordinateur (même barème TASK_MICRO_ACTION_POINTS = 0,5 pt)
       const createdApprovedTasks = realTasks.filter(
         (t) => isTaskCreatedByUser(t, member) && isTaskApprovedBySupervisor(t)
       );
+      const reviewedTasks = realTasks.filter((t) => {
+        const reviewer = String(t.reviewed_by || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        if (!reviewer) return false;
+        const pNorm = normToken(member.prenom);
+        return reviewer === pNorm || reviewer.includes(pNorm);
+      });
+
+      // Points décimaux réels réalisés (tâches complétées + 0,5 pt/création + 0,5 pt/revue coordinateur)
+      const indivPts = completedIndividualTasks.reduce((acc, t) => acc + Number(getTaskPointsShare(t).perMemberShare || 0), 0);
+      const collPts = completedCollectiveTasks.reduce((acc, t) => acc + Number(getTaskPointsMeta(t).basePoints || 0), 0);
+      const createdPts = createdApprovedTasks.length * TASK_MICRO_ACTION_POINTS;
+      const reviewedPts = reviewedTasks.length * TASK_MICRO_ACTION_POINTS;
+      const charge_points_completed = Math.round((indivPts + collPts + createdPts + reviewedPts) * 100) / 100;
 
       // 1. Score d'utilisation / occupation (jours réels passés au domaine)
       const score_usage = daysByMember[member.prenom] || 0;
 
-      // 2. Score de missions / tâches encaissées (réalisées + bonus création de tâches validées)
+      // 2. Score de missions / tâches encaissées (aligné sur les points réels)
       const created_bonus_count = createdApprovedTasks.length;
-      const score_taches = completedTasks.length + created_bonus_count;
+      const reviewed_bonus_count = reviewedTasks.length;
+      const score_taches = charge_points_completed;
 
       // 3. Algorithme d'équilibre participatif :
       // ratio = (score_taches + 0.5) / (score_usage + 0.5)
@@ -254,6 +269,7 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
         completedTasks,
         createdApprovedTasks,
         created_bonus_count,
+        reviewed_bonus_count,
       };
     });
 

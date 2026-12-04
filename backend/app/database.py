@@ -390,7 +390,18 @@ def ensure_tasks_shop_schema_once(target_engine=None) -> bool:
 
     eng = target_engine or engine
     from sqlalchemy import text
-    required_task_cols = {"published_at", "locked_points", "is_collective", "collective_completions", "labels", "contributors"}
+    required_task_cols = {
+        "published_at",
+        "locked_points",
+        "is_collective",
+        "collective_completions",
+        "labels",
+        "contributors",
+        "urgency_score",
+        "needs_review",
+        "reviewed_by",
+        "reviewed_at",
+    }
     required_member_cols = {"include_in_leaderboard", "last_rank_reminder_at", "was_last_in_leaderboard"}
     required_res_cols = {"stay_reminder_24h_sent_at"}
     with eng.connect() as conn:
@@ -413,6 +424,23 @@ def ensure_tasks_shop_schema_once(target_engine=None) -> bool:
                     conn.execute(text("ALTER TABLE tasks ADD COLUMN labels TEXT;"))
                 if "contributors" in missing:
                     conn.execute(text("ALTER TABLE tasks ADD COLUMN contributors TEXT;"))
+                if "urgency_score" in missing:
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN urgency_score INTEGER DEFAULT 5;"))
+                    conn.execute(text("""
+                        UPDATE tasks
+                        SET urgency_score = CASE
+                            WHEN LOWER(COALESCE(priority, '')) IN ('immédiate', 'immediate', 'critique', 'urgent', 'urgente') THEN 9
+                            WHEN LOWER(COALESCE(priority, '')) IN ('rapide', 'haute', 'high', 'élevée', 'elevee') THEN 7
+                            WHEN LOWER(COALESCE(priority, '')) IN ('sans urgence', 'planifié', 'planifie', 'basse', 'low', 'faible') THEN 2
+                            ELSE 5
+                        END;
+                    """))
+                if "needs_review" in missing:
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN needs_review BOOLEAN DEFAULT 0 NOT NULL;"))
+                if "reviewed_by" in missing:
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN reviewed_by VARCHAR(100);"))
+                if "reviewed_at" in missing:
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN reviewed_at DATETIME;"))
                 conn.execute(text("""
                     UPDATE tasks
                     SET published_at = created_at
@@ -457,7 +485,7 @@ def ensure_tasks_shop_schema_once(target_engine=None) -> bool:
                 FROM information_schema.columns
                 WHERE table_schema = current_schema()
                   AND (
-                    (table_name = 'tasks' AND column_name IN ('published_at', 'locked_points', 'is_collective', 'collective_completions', 'labels', 'contributors'))
+                    (table_name = 'tasks' AND column_name IN ('published_at', 'locked_points', 'is_collective', 'collective_completions', 'labels', 'contributors', 'urgency_score', 'needs_review', 'reviewed_by', 'reviewed_at'))
                     OR (table_name = 'members' AND column_name IN ('include_in_leaderboard', 'last_rank_reminder_at', 'was_last_in_leaderboard'))
                     OR (table_name = 'reservations' AND column_name IN ('stay_reminder_24h_sent_at'))
                   )
@@ -481,6 +509,20 @@ def ensure_tasks_shop_schema_once(target_engine=None) -> bool:
                     conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS collective_completions TEXT;"))
                     conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS labels TEXT;"))
                     conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS contributors TEXT;"))
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS urgency_score INTEGER DEFAULT 5;"))
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS needs_review BOOLEAN DEFAULT FALSE NOT NULL;"))
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS reviewed_by VARCHAR(100);"))
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMP;"))
+                    if "urgency_score" in missing_t:
+                        conn.execute(text("""
+                            UPDATE tasks
+                            SET urgency_score = CASE
+                                WHEN LOWER(COALESCE(priority, '')) IN ('immédiate', 'immediate', 'critique', 'urgent', 'urgente') THEN 9
+                                WHEN LOWER(COALESCE(priority, '')) IN ('rapide', 'haute', 'high', 'élevée', 'elevee') THEN 7
+                                WHEN LOWER(COALESCE(priority, '')) IN ('sans urgence', 'planifié', 'planifie', 'basse', 'low', 'faible') THEN 2
+                                ELSE 5
+                            END;
+                        """))
                     conn.execute(text("""
                         UPDATE tasks
                         SET published_at = created_at

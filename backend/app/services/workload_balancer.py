@@ -54,8 +54,16 @@ def calculate_reservation_score(
 
 
 # ==============================================================================
-# AXES ORTHOGONAUX OFFICIELS : URGENCE (rapidité d'action) vs DIFFICULTÉ (points)
+# AXES ORTHOGONAUX OFFICIELS (ÉCHELLES 1–10) : DIFFICULTÉ (points) vs URGENCE
 # ==============================================================================
+
+MIN_SCALE_SCORE: int = 1
+MAX_SCALE_SCORE: int = 10
+DEFAULT_SCALE_SCORE: int = 5
+
+# Constante unique partagée (moitié du minimum d'une tâche 1 pt) pour les micro-actions
+# récompensées de façon identique : création d'une tâche ET revue coordinateur.
+TASK_MICRO_ACTION_POINTS: float = MIN_SCALE_SCORE / 2.0
 
 TASK_URGENCY_LEVELS: Tuple[str, ...] = (
     "Immédiate",
@@ -72,19 +80,25 @@ TASK_DIFFICULTY_LEVELS: Tuple[str, ...] = (
     "Très difficile",
 )
 
-# Barème pondéré officiel Henri - Difficulté / Charge de la tâche (1, 2, 3, 5, 8 pts)
-# Accepte les libellés canoniques (Très facile..Très difficile) et les alias historiques (Négligeable..Très élevée)
+# Barème rétrocompatible libellé -> score 1..10 (pour anciennes tâches / entrées textuelles)
 TASK_CHARGE_WEIGHTS: Dict[str, int] = {
     "Très facile": 1,
-    "Facile": 2,
-    "Moyenne": 3,
-    "Difficile": 5,
-    "Très difficile": 8,
+    "Facile": 3,
+    "Moyenne": 5,
+    "Difficile": 7,
+    "Très difficile": 9,
     "Négligeable": 1,
-    "Faible": 2,
-    "Modérée": 3,
-    "Élevée": 5,
-    "Très élevée": 8,
+    "Faible": 3,
+    "Modérée": 5,
+    "Élevée": 7,
+    "Très élevée": 9,
+}
+
+TASK_URGENCY_SCORE_MAP: Dict[str, int] = {
+    "Sans urgence": 2,
+    "Normale": 5,
+    "Rapide": 7,
+    "Immédiate": 9,
 }
 
 CANCELLED_STAY_STATUSES = {
@@ -148,15 +162,107 @@ def canonicalize_member_display(member: Any) -> Tuple[str, str]:
     return (clean_p, clean_n)
 
 
-def normalize_urgency(raw: Optional[str]) -> str:
+def clamp_scale_score(raw: Any, default: int = DEFAULT_SCALE_SCORE) -> int:
+    """Normalise un entier sur l'échelle canonique [1, 10]."""
+    if raw is None or isinstance(raw, bool):
+        return default
+    try:
+        val = int(round(float(str(raw).strip().replace(",", "."))))
+        return max(MIN_SCALE_SCORE, min(MAX_SCALE_SCORE, val))
+    except (ValueError, TypeError):
+        return default
+
+
+def urgency_score_to_label(score: int) -> str:
+    s = clamp_scale_score(score)
+    if s >= 9:
+        return "Immédiate"
+    if s >= 6:
+        return "Rapide"
+    if s >= 3:
+        return "Normale"
+    return "Sans urgence"
+
+
+def difficulty_score_to_label(score: int) -> str:
+    s = clamp_scale_score(score)
+    if s <= 2:
+        return "Très facile"
+    if s <= 4:
+        return "Facile"
+    if s <= 6:
+        return "Moyenne"
+    if s <= 8:
+        return "Difficile"
+    return "Très difficile"
+
+
+def normalize_urgency_score(raw_score: Any = None, fallback_priority: Optional[str] = None) -> int:
+    """Résout le score d'urgence 1..10 depuis un entier ou un libellé historique."""
+    if raw_score is not None and not isinstance(raw_score, bool):
+        if isinstance(raw_score, (int, float)):
+            return clamp_scale_score(raw_score)
+        s_raw = str(raw_score).strip()
+        if s_raw:
+            try:
+                return clamp_scale_score(float(s_raw.replace(",", ".")))
+            except ValueError:
+                lbl = normalize_urgency(s_raw)
+                return TASK_URGENCY_SCORE_MAP.get(lbl, DEFAULT_SCALE_SCORE)
+    if fallback_priority is not None:
+        lbl = normalize_urgency(fallback_priority)
+        return TASK_URGENCY_SCORE_MAP.get(lbl, DEFAULT_SCALE_SCORE)
+    return DEFAULT_SCALE_SCORE
+
+
+def normalize_difficulty_score(raw_score: Any = None, fallback_complexity: Optional[str] = None) -> int:
+    """Résout le score de difficulté / points de base 1..10 depuis un entier ou un libellé historique."""
+    if raw_score is not None and not isinstance(raw_score, bool):
+        if isinstance(raw_score, (int, float)) and raw_score > 0:
+            return clamp_scale_score(raw_score)
+        s_raw = str(raw_score).strip()
+        if s_raw:
+            try:
+                v = float(s_raw.replace(",", "."))
+                if v > 0:
+                    return clamp_scale_score(v)
+            except ValueError:
+                return TASK_CHARGE_WEIGHTS.get(normalize_difficulty(s_raw), DEFAULT_SCALE_SCORE)
+    if fallback_complexity is not None:
+        return TASK_CHARGE_WEIGHTS.get(normalize_difficulty(fallback_complexity), DEFAULT_SCALE_SCORE)
+    return DEFAULT_SCALE_SCORE
+
+
+def compute_urgency_escalation_step_days(urgency_score: int) -> int:
+    """
+    Cadence fluide d'escalade temporelle (+1 pt tous les N jours sans preneur au Magasin),
+    dérivée directement du score d'urgence u ∈ [1, 10] (sans compteur de boudage n_pass) :
+    - u <= 2 (Sans urgence) : 0 (pas d'escalade automatique)
+    - u >= 3 : max(2, round(20 / u)) -> u=10: 2j, u=9: 2j, u=7..8: 3j, u=5: 4j, u=4: 5j, u=3: 7j.
+    """
+    u = clamp_scale_score(urgency_score)
+    if u <= 2:
+        return 0
+    return max(2, int(round((MAX_SCALE_SCORE * 2.0) / float(u))))
+
+
+def normalize_urgency(raw: Any) -> str:
     """
     Normalise l'axe URGENCE (« à quel point faut-il agir vite ? ») :
-    Immédiate | Rapide | Normale | Sans urgence.
-    Indépendant de la difficulté et des points d'équité.
+    accepte un score numérique 1..10 ou un libellé (Immédiate | Rapide | Normale | Sans urgence).
     """
-    if not raw:
+    if raw is None:
         return "Normale"
-    clean = _strip_accents_lower(raw)
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return urgency_score_to_label(int(round(raw)))
+    s_raw = str(raw).strip()
+    if not s_raw:
+        return "Normale"
+    try:
+        return urgency_score_to_label(int(round(float(s_raw.replace(",", ".")))))
+    except ValueError:
+        pass
+    clean = _strip_accents_lower(s_raw)
     if clean in ("immediate", "critique", "urgent", "urgente", "tres urgente", "immédiate"):
         return "Immédiate"
     if clean in ("rapide", "haute", "high", "elevee", "importante", "prioritaire"):
@@ -166,40 +272,41 @@ def normalize_urgency(raw: Optional[str]) -> str:
     return "Normale"
 
 
-def normalize_difficulty(raw: Optional[str]) -> str:
+def normalize_difficulty(raw: Any) -> str:
     """
-    Normalise l'axe DIFFICULTÉ (« à quel point la tâche est pesante pour celui qui s'en charge ? ») :
-    Très facile (1 pt) | Facile (2 pts) | Moyenne (3 pts) | Difficile (5 pts) | Très difficile (8 pts).
+    Normalise l'axe DIFFICULTÉ (« à quel point la tâche est pesante ? ») :
+    accepte un score numérique 1..10 ou un libellé (Très facile..Très difficile).
     """
-    if not raw:
+    if raw is None:
         return "Moyenne"
-    clean = _strip_accents_lower(raw)
-    if "tres facile" in clean or "neglig" in clean or clean == "1":
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return difficulty_score_to_label(int(round(raw)))
+    s_raw = str(raw).strip()
+    if not s_raw:
+        return "Moyenne"
+    try:
+        return difficulty_score_to_label(int(round(float(s_raw.replace(",", ".")))))
+    except ValueError:
+        pass
+    clean = _strip_accents_lower(s_raw)
+    if "tres facile" in clean or "neglig" in clean:
         return "Très facile"
-    if "tres difficile" in clean or "tres elev" in clean or clean == "8":
+    if "tres difficile" in clean or "tres elev" in clean:
         return "Très difficile"
-    if "facile" in clean or "faible" in clean or clean == "2":
+    if "facile" in clean or "faible" in clean:
         return "Facile"
-    if "difficile" in clean or "elev" in clean or "expertise" in clean or clean == "5":
+    if "difficile" in clean or "elev" in clean or "expertise" in clean:
         return "Difficile"
-    if "moyen" in clean or "moder" in clean or clean == "3":
+    if "moyen" in clean or "moder" in clean:
         return "Moyenne"
     return "Moyenne"
 
 
-def get_task_charge_points(complexity: Optional[str]) -> int:
+def get_task_charge_points(complexity: Any) -> int:
     """
-    Retourne les points d'équité d'une tâche selon sa Difficulté (strictement découplée de l'Urgence) :
-    Très facile / Négligeable -> 1 pt, Facile / Faible -> 2 pts, Moyenne / Modérée -> 3 pts,
-    Difficile / Élevée -> 5 pts, Très difficile / Très élevée -> 8 pts.
+    Retourne les points d'équité de base (1..10) d'une tâche selon sa Difficulté (entier 1..10 ou libellé).
     """
-    if not complexity:
-        return 3
-    comp = str(complexity).strip()
-    if comp in TASK_CHARGE_WEIGHTS:
-        return TASK_CHARGE_WEIGHTS[comp]
-    canonical = normalize_difficulty(comp)
-    return TASK_CHARGE_WEIGHTS.get(canonical, 3)
+    return normalize_difficulty_score(complexity, fallback_complexity=str(complexity) if complexity is not None else None)
 
 
 ACTIVE_STATUSES = {"EN_COURS", "A_FAIRE", "TODO"}
@@ -369,18 +476,16 @@ def compute_task_market_value(task: Any, now: Optional[datetime] = None) -> Dict
     is_dict = isinstance(task, dict)
 
     raw_complexity = (task.get("complexity") or task.get("difficulty")) if is_dict else getattr(task, "complexity", "Moyenne")
-    raw_charge = task.get("charge_points") if is_dict else getattr(task, "charge_points", None)
-    try:
-        base_points = int(raw_charge) if raw_charge is not None and int(raw_charge) > 0 else get_task_charge_points(raw_complexity)
-    except (ValueError, TypeError):
-        base_points = get_task_charge_points(raw_complexity)
+    raw_charge = (task.get("difficulty_score") if task.get("difficulty_score") is not None else task.get("charge_points")) if is_dict else getattr(task, "charge_points", None)
+    base_points = normalize_difficulty_score(raw_charge, fallback_complexity=raw_complexity)
 
     raw_status = task.get("status") if is_dict else getattr(task, "status", "")
     st_norm = normalize_status(raw_status)
+    raw_urgency_score = task.get("urgency_score") if is_dict else getattr(task, "urgency_score", None)
     raw_urgency = (task.get("urgency") or task.get("priority")) if is_dict else getattr(task, "priority", "Normale")
-    canonical_urgency = normalize_urgency(raw_urgency)
-    step_days = MARKET_ESCALATION_STEP_DAYS.get(canonical_urgency, 7)
-    max_bonus = max(2, base_points * 2)
+    urgency_score = normalize_urgency_score(raw_urgency_score, fallback_priority=raw_urgency)
+    step_days = compute_urgency_escalation_step_days(urgency_score)
+    max_bonus = min(base_points * 2, MAX_SCALE_SCORE)
 
     is_collective = bool(task.get("is_collective") if is_dict else getattr(task, "is_collective", False))
     assignee_id = task.get("assignee_id") if is_dict else getattr(task, "assignee_id", None)
@@ -410,9 +515,13 @@ def compute_task_market_value(task: Any, now: Optional[datetime] = None) -> Dict
             days_waiting = max(0, (ref_now - pub_dt).days)
         else:
             days_waiting = 0
-        bonus_points = min(max_bonus, days_waiting // step_days)
+        if step_days > 0:
+            bonus_points = min(max_bonus, days_waiting // step_days)
+            next_increase_in_days = (step_days - (days_waiting % step_days)) if bonus_points < max_bonus else None
+        else:
+            bonus_points = 0
+            next_increase_in_days = None
         effective_points = base_points + bonus_points
-        next_increase_in_days = (step_days - (days_waiting % step_days)) if bonus_points < max_bonus else None
     elif locked_val is not None:
         effective_points = round(max(float(base_points), locked_val), 2)
         bonus_points = round(max(0.0, effective_points - float(base_points)), 2)
@@ -425,6 +534,8 @@ def compute_task_market_value(task: Any, now: Optional[datetime] = None) -> Dict
         next_increase_in_days = None
 
     return {
+        "difficulty_score": base_points,
+        "urgency_score": urgency_score,
         "base_points": base_points,
         "bonus_points": bonus_points,
         "effective_points": effective_points,
@@ -836,6 +947,24 @@ def is_member_creator_of_task(member: Any, task: Any) -> bool:
     return False
 
 
+def is_member_reviewer_of_task(member: Any, task: Any) -> bool:
+    reviewer = getattr(task, "reviewed_by", None) if not isinstance(task, dict) else task.get("reviewed_by")
+    if not reviewer:
+        return False
+    r_str = str(reviewer).strip()
+    m_prenom, m_name = canonicalize_member_display(member)
+    if _member_matches_key(m_name, r_str) or _member_matches_key(m_prenom, r_str):
+        return True
+    r_clean = _strip_accents_lower(r_str)
+    clean_prenom = _strip_accents_lower(m_prenom)
+    clean_name = _strip_accents_lower(m_name)
+    if clean_name and (clean_name in r_clean or r_clean in clean_name):
+        return True
+    if clean_prenom and (clean_prenom in r_clean or r_clean in clean_prenom):
+        return True
+    return False
+
+
 def calculate_workload_distribution(
     reservations: List[Any],
     total_charge_points: float = 100.0,
@@ -899,12 +1028,16 @@ def calculate_workload_distribution(
                     for contrib_name, m_pts in share_info["shares"].items():
                         user_performed_charge[contrib_name] = round(user_performed_charge.get(contrib_name, 0.0) + float(m_pts), 2)
 
-            # Bonus de création (+1 pt) pour toute tâche créée et approuvée
+            # Bonus micro-action identique (+TASK_MICRO_ACTION_POINTS) pour création ET pour revue coordinateur
             if st_norm not in UNAPPROVED_STATUSES:
                 creator = getattr(t, "created_by", None) if not isinstance(t, dict) else t.get("created_by")
                 if creator:
                     _, c_str = canonicalize_member_display(str(creator).strip())
-                    user_performed_charge[c_str] = round(user_performed_charge.get(c_str, 0.0) + 1.0, 2)
+                    user_performed_charge[c_str] = round(user_performed_charge.get(c_str, 0.0) + TASK_MICRO_ACTION_POINTS, 2)
+                reviewer = getattr(t, "reviewed_by", None) if not isinstance(t, dict) else t.get("reviewed_by")
+                if reviewer:
+                    _, r_str = canonicalize_member_display(str(reviewer).strip())
+                    user_performed_charge[r_str] = round(user_performed_charge.get(r_str, 0.0) + TASK_MICRO_ACTION_POINTS, 2)
 
     user_stats = []
     for user_name, o_u in user_scores.items():
@@ -1241,7 +1374,9 @@ def get_task_recommendations(
                     m_completed_tasks_count[m_name] += 1
 
                 if is_approved and is_member_creator_of_task(m, t):
-                    m_creation_bonus[m_name] += 1.0
+                    m_creation_bonus[m_name] = round(m_creation_bonus[m_name] + TASK_MICRO_ACTION_POINTS, 2)
+                if is_approved and is_member_reviewer_of_task(m, t):
+                    m_creation_bonus[m_name] = round(m_creation_bonus[m_name] + TASK_MICRO_ACTION_POINTS, 2)
 
     # 3. Présence physique & expertise thématique réelle
     upcoming_stays = extract_upcoming_member_stays(eligible_members, reservations, today=today)

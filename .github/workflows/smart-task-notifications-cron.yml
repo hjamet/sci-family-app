@@ -1,24 +1,26 @@
 name: Smart Task Notifications Cron (24h Stay & Last-Place Reminders)
 
 on:
-  # DÉSACTIVÉ PENDANT LA PHASE DE TEST / PRÉVISUALISATION D'HENRI (0 e-mail automatique).
-  # Réactiver uniquement après validation du mode prévisualisation et activation de TASK_EMAILS_LIVE_ENABLED=true :
-  # schedule:
-  #   - cron: '10 * * * *'
+  schedule:
+    - cron: '10 * * * *'
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Simulation lecture seule sans envoi d'e-mail (true recommandé)"
+        description: "Simulation lecture seule sans envoi d'e-mail (false par défaut en mode live)"
         required: false
-        default: 'true'
+        default: 'false'
 
 jobs:
   smart-task-notifications:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger Smart Task Notifications Endpoint (Dry-Run Safe)
+      - name: Trigger Smart Task Notifications Endpoint
         run: |
-          DRY_RUN="${{ github.event.inputs.dry_run || 'true' }}"
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            DRY_RUN="false"
+          else
+            DRY_RUN="${{ github.event.inputs.dry_run || 'false' }}"
+          fi
           if [ "$DRY_RUN" = "true" ]; then
             curl -fsS -X GET "https://hellenvilliers.henri-jamet.com/api/cron/smart-task-notifications" \
               -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}"

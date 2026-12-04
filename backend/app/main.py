@@ -99,6 +99,11 @@ from .services.workload_balancer import (
     get_task_charge_points,
     normalize_urgency,
     normalize_difficulty,
+    normalize_urgency_score,
+    normalize_difficulty_score,
+    urgency_score_to_label,
+    difficulty_score_to_label,
+    TASK_MICRO_ACTION_POINTS,
     extract_upcoming_member_stays,
     evaluate_presence_task_assignment,
     compute_anticipation_horizon_days,
@@ -2655,21 +2660,15 @@ def list_reservations(
     property_id: Optional[int] = Query(None),
     year: Optional[int] = Query(None),
     status_filter: Optional[str] = Query(None, alias="status"),
+    include_past: bool = Query(False),
     db: Session = Depends(get_db)
 ):
-    # Purge automatique des séjours passés (directive Henri)
+    # Conservation permanente de l'historique des séjours (équité & statistiques) :
+    # ne jamais supprimer les séjours passés en base ; filtrer simplement par défaut les séjours à venir.
     today_str = datetime.utcnow().strftime('%Y-%m-%d')
-    try:
-        past_reservations = db.query(Reservation).filter(Reservation.end_date < today_str).all()
-        if past_reservations:
-            for p_res in past_reservations:
-                db.delete(p_res)
-            db.commit()
-    except Exception as purge_err:
-        logger.warning(f"[PURGE RESERVATIONS] Erreur purge des réservations passées: {purge_err}")
-        db.rollback()
-
     query = db.query(Reservation)
+    if not include_past:
+        query = query.filter(Reservation.end_date >= today_str)
     if property_id:
         query = query.filter(Reservation.property_id == property_id)
     if year:
@@ -5003,13 +5002,13 @@ def format_task_response(
                     pass
                 break
 
-    raw_complexity = getattr(task, "complexity", "Moyenne") or "Moyenne"
-    canonical_difficulty = normalize_difficulty(raw_complexity)
-    canonical_urgency = normalize_urgency(getattr(task, "priority", "Normale") or "Normale")
+    market_val = compute_task_market_value(task)
+    canonical_difficulty = difficulty_score_to_label(market_val["difficulty_score"])
+    canonical_urgency = urgency_score_to_label(market_val["urgency_score"])
     raw_onsite = getattr(task, "onsite_presence", None)
     onsite_presence = True if raw_onsite is None else bool(raw_onsite)
-    task_status_str = getattr(task, "status", "PROPOSED") or "PROPOSED"
-    market_val = compute_task_market_value(task)
+    task_status_str = getattr(task, "status", "EN_COURS") or "EN_COURS"
+    needs_review_val = bool(getattr(task, "needs_review", False)) or task_status_str.strip().upper() in ("PROPOSED", "PENDING_VALIDATION")
     collective_prog = compute_collective_progress(task)
     points_share = compute_task_member_points_share(task)
     task_labels = parse_task_labels(getattr(task, "labels", None))
@@ -5034,7 +5033,11 @@ def format_task_response(
         "labels": task_labels,
         "priority": canonical_urgency,
         "urgency": canonical_urgency,
+        "urgency_score": market_val["urgency_score"],
         "status": task_status_str,
+        "needs_review": needs_review_val,
+        "reviewed_by": getattr(task, "reviewed_by", None),
+        "reviewed_at": getattr(task, "reviewed_at", None),
         "onsite_presence": onsite_presence,
         "assigned_reservation_id": getattr(task, "assigned_reservation_id", None),
         "taken_over_from_id": getattr(task, "taken_over_from_id", None),
@@ -5063,6 +5066,7 @@ def format_task_response(
         "last_completed_at": getattr(task, "last_completed_at", None),
         "complexity": canonical_difficulty,
         "difficulty": canonical_difficulty,
+        "difficulty_score": market_val["difficulty_score"],
         "charge_points": market_val["base_points"],
         "budget": float(getattr(task, "budget", 0.0) or 0.0),
         "budget_notes": getattr(task, "budget_notes", None),
@@ -5229,22 +5233,18 @@ def create_task(
     description = payload.get("description", "")
     subject = payload.get("subject", "SCI")
     category = payload.get("category", "Général")
+    raw_urgency_score = payload.get("urgency_score")
     raw_urgency = payload.get("urgency") if payload.get("urgency") is not None else payload.get("priority", "Normale")
-    priority = normalize_urgency(raw_urgency)
+    urgency_score = normalize_urgency_score(raw_urgency_score, fallback_priority=raw_urgency)
+    priority = urgency_score_to_label(urgency_score)
     is_recurring = bool(payload.get("is_recurring", False))
     recurrence_interval = int(payload.get("recurrence_interval", 1)) if payload.get("recurrence_interval") else 1
     recurrence_unit = str(payload.get("recurrence_unit", "semaines") or "semaines")
     auto_assign_by_workload = bool(payload.get("auto_assign_by_workload", False))
+    raw_diff_score = payload.get("difficulty_score") if payload.get("difficulty_score") is not None else payload.get("charge_points")
     raw_difficulty = payload.get("difficulty") if payload.get("difficulty") is not None else payload.get("complexity", "Moyenne")
-    complexity = normalize_difficulty(raw_difficulty)
-    raw_charge_pts = payload.get("charge_points")
-    if raw_charge_pts is not None:
-        try:
-            charge_points = int(raw_charge_pts)
-        except Exception:
-            charge_points = get_task_charge_points(complexity)
-    else:
-        charge_points = get_task_charge_points(complexity)
+    charge_points = normalize_difficulty_score(raw_diff_score, fallback_complexity=raw_difficulty)
+    complexity = difficulty_score_to_label(charge_points)
 
     is_bug_report_hint = bool(payload.get("is_bug_report", False))
     if "onsite_presence" in payload and payload["onsite_presence"] is not None:
@@ -5294,10 +5294,10 @@ def create_task(
         elif cb_clean.lower() in ["henri", "henri jamet", "joséphine", "josephine", "joséphine jamet", "josephine jamet"]:
             is_coord = True
 
-    # Règle Magasin de tâches :
-    # - Signalement de bug (`is_bug_report=True`) : directement attribué à Henri en EN_COURS.
-    # - Coordinateur publiant au Magasin (`publish_to_market=True` ou `assignment_mode='market'`) ou passant un statut explicite : actif immédiatement en EN_COURS.
-    # - Autre associé : proposition (`PROPOSED`) soumise à l'arbitrage coordinateur.
+    # Validation immédiate (Arbitrage 2 d'Henri) :
+    # - Toute tâche créée entre IMMÉDIATEMENT en statut actif (EN_COURS) dans le Magasin (ou assignée/collective)
+    #   et crédite immédiatement les micro-points de création (+TASK_MICRO_ACTION_POINTS).
+    # - Si le créateur n'est pas coordinateur, `needs_review=True` laisse un indicateur discret de revue pour Henri/Joséphine.
     ensure_tasks_shop_schema_once(engine)
     is_bug_report = bool(payload.get("is_bug_report", False))
     is_collective = bool(payload.get("is_collective", False))
@@ -5306,6 +5306,7 @@ def create_task(
         or str(payload.get("assignment_mode") or "").strip().lower() == "market"
     )
     explicit_status = payload.get("status")
+    needs_review_on_create = not is_coord
     if is_bug_report:
         henri_member = db.query(Member).filter(func.lower(Member.prenom) == "henri").first()
         assignee_id = henri_member.id if henri_member else 1
@@ -5315,10 +5316,10 @@ def create_task(
         auto_assign_by_workload = False
         is_collective = False
         publish_to_market = False
-    elif is_coord and (explicit_status or publish_to_market):
-        task_status = explicit_status or "EN_COURS"
+    elif explicit_status and str(explicit_status).strip().upper() not in ("PROPOSED", "PROPOSEE"):
+        task_status = str(explicit_status).strip()
     else:
-        task_status = "PROPOSED"
+        task_status = "EN_COURS"
 
     if is_collective:
         publish_to_market = False
@@ -5427,7 +5428,9 @@ def create_task(
         subject=subject,
         category=category,
         priority=priority,
+        urgency_score=urgency_score,
         status=task_status,
+        needs_review=needs_review_on_create,
         onsite_presence=onsite_presence,
         assigned_reservation_id=assigned_reservation_id,
         is_recurring=is_recurring,
@@ -5506,58 +5509,29 @@ def create_task(
         except Exception as e:
             logger.error(f"[EMAIL ERROR] Failed to send task assignment notification: {e}")
 
-    # Email & In-App Notification Trigger 2: Notify coordinators & subscribed members on new task proposal (Annotation 2 & Annotation 1)
-    if db_task.status == "PROPOSED":
+    # Notification discrète en cloche pour la revue coordinateur si tâche créée par un non-coordinateur (0 blocage, 0 spam mail)
+    if db_task.needs_review:
         try:
-            # 1. Coordinateurs opérationnels obligatoires (Henri & Joséphine / is_coordinator)
             coordinators = db.query(Member).filter(
                 or_(
                     Member.is_coordinator == True,
                     func.lower(Member.prenom).in_(["henri", "joséphine", "josephine"])
                 )
             ).all()
-
-            # 2. Membres ayant activé l'option e-mail de proposition de tâche
-            subscribed_members = db.query(Member).filter(
-                Member.notify_task_creation == True
-            ).all()
-
-            # 3. Union dédupliquée : TOUS reçoivent la notification in-app dans la cloche
-            target_members_dict = {m.id: m for m in (coordinators + subscribed_members)}
-
-            for member in target_members_dict.values():
-                m_email = member.email or f"{member.prenom.lower()}@sci-familiale.fr"
-                actually_send_mail = bool(getattr(member, "notify_task_creation", False) and member.email)
-                send_coord_res = send_task_creation_pending_email(
-                    to_email=m_email,
-                    task_title=db_task.title,
-                    created_by=created_by or "Un associé",
-                    domain=domain_lbl,
-                    location=location_lbl,
-                    priority=db_task.priority or "Normale",
-                    complexity=charge_lbl,
-                    task_id=db_task.id,
-                    coordinator_name=member.prenom,
-                    description=db_task.description,
-                    actually_send=actually_send_mail
-                )
-                m_dispatched = send_coord_res.get("_email_dispatched") if isinstance(send_coord_res, dict) else None
-                if not dispatched_email and m_dispatched:
-                    dispatched_email = m_dispatched
-
-                # Notification interne obligatoire dans la cloche (Annotation 2)
+            for member in coordinators:
+                if current_user and member.id == current_user.id:
+                    continue
                 create_internal_notification(
                     db=db,
                     member_id=member.id,
-                    title=f"Proposition de tâche : {db_task.title}",
-                    description=f"« {db_task.title} » soumise par {created_by or 'un associé'} et en attente d'arbitrage par la coordination.",
+                    title=f"Nouvelle tâche à revoir : {db_task.title}",
+                    description=f"« {db_task.title} » publiée par {created_by or 'un associé'} (active immédiatement, en attente de revue coordinateur).",
                     notif_type="task",
                     link_path=f"/taches?task_id={db_task.id}",
                     link_id=str(db_task.id),
-                    email_entry=m_dispatched
                 )
         except Exception as coord_err:
-            logger.error(f"[EMAIL ERROR] Failed to send task proposal notification to coordinators and subscribed members: {coord_err}")
+            logger.error(f"[NOTIF ERROR] Failed to notify coordinators for task review: {coord_err}")
 
     task_res_data = format_task_response(db_task, include_comments=True)
     if dispatched_email:
@@ -5761,10 +5735,18 @@ def update_task(
         raw_c = parse_assigned_members_list(payload["contributors"])
         canon_c = [canonicalize_member_display(c)[1] for c in raw_c]
         task.contributors = json.dumps(list(dict.fromkeys(canon_c)), ensure_ascii=False) if canon_c else None
-    if "urgency" in payload and payload["urgency"] is not None:
-        task.priority = normalize_urgency(payload["urgency"])
+    if "urgency_score" in payload and payload["urgency_score"] is not None:
+        u_sc = normalize_urgency_score(payload["urgency_score"])
+        task.urgency_score = u_sc
+        task.priority = urgency_score_to_label(u_sc)
+    elif "urgency" in payload and payload["urgency"] is not None:
+        u_sc = normalize_urgency_score(payload["urgency"], fallback_priority=str(payload["urgency"]))
+        task.urgency_score = u_sc
+        task.priority = urgency_score_to_label(u_sc)
     elif "priority" in payload and payload["priority"] is not None:
-        task.priority = normalize_urgency(payload["priority"])
+        u_sc = normalize_urgency_score(payload["priority"], fallback_priority=str(payload["priority"]))
+        task.urgency_score = u_sc
+        task.priority = urgency_score_to_label(u_sc)
     if "onsite_presence" in payload and payload["onsite_presence"] is not None:
         task.onsite_presence = bool(payload["onsite_presence"])
         if not task.onsite_presence:
@@ -5773,12 +5755,24 @@ def update_task(
         task.assigned_reservation_id = payload["assigned_reservation_id"]
     if "deadline" in payload:
         task.deadline = payload["deadline"] or None
-    if "difficulty" in payload and payload["difficulty"] is not None:
-        task.complexity = normalize_difficulty(payload["difficulty"])
-        task.charge_points = get_task_charge_points(task.complexity)
+    if "difficulty_score" in payload and payload["difficulty_score"] is not None:
+        d_sc = normalize_difficulty_score(payload["difficulty_score"])
+        task.charge_points = d_sc
+        task.complexity = difficulty_score_to_label(d_sc)
+    elif "charge_points" in payload and payload["charge_points"] is not None:
+        d_sc = normalize_difficulty_score(payload["charge_points"])
+        task.charge_points = d_sc
+        task.complexity = difficulty_score_to_label(d_sc)
+    elif "difficulty" in payload and payload["difficulty"] is not None:
+        d_sc = normalize_difficulty_score(payload["difficulty"], fallback_complexity=str(payload["difficulty"]))
+        task.charge_points = d_sc
+        task.complexity = difficulty_score_to_label(d_sc)
     elif "complexity" in payload and payload["complexity"] is not None:
-        task.complexity = normalize_difficulty(payload["complexity"])
-        task.charge_points = get_task_charge_points(task.complexity)
+        d_sc = normalize_difficulty_score(payload["complexity"], fallback_complexity=str(payload["complexity"]))
+        task.charge_points = d_sc
+        task.complexity = difficulty_score_to_label(d_sc)
+    if "needs_review" in payload and payload["needs_review"] is not None and is_coord:
+        task.needs_review = bool(payload["needs_review"])
     if "status" in payload and payload["status"] is not None:
         new_st = str(payload["status"]).strip()
         # Seul un coordinateur peut faire passer directement une tâche PROPOSED en statut actif via PUT/PATCH
@@ -5912,11 +5906,6 @@ def update_task(
 
     if "last_completed_at" in payload and payload["last_completed_at"] is not None:
         task.last_completed_at = payload["last_completed_at"]
-    if "charge_points" in payload and payload["charge_points"] is not None:
-        try:
-            task.charge_points = int(payload["charge_points"])
-        except Exception:
-            task.charge_points = get_task_charge_points(task.complexity)
     if "budget" in payload:
         raw_budget = payload["budget"]
         try:
@@ -6149,6 +6138,10 @@ def validate_task_unified(
         task.status = "A_FAIRE"
     else:
         task.status = "TERMINEE"
+    task.needs_review = False
+    if not task.reviewed_by:
+        task.reviewed_by = canonicalize_member_display(current_user)[1]
+        task.reviewed_at = datetime.utcnow()
     task.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(task)
@@ -6235,6 +6228,50 @@ def validate_task_unified(
     return format_task_response(task, include_comments=True)
 
 
+@app.post("/api/tasks/{task_id}/review")
+def review_task_by_coordinator(
+    task_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Revue coordinateur en 1 clic (Arbitrage 2 d'Henri) :
+    - Les tâches créées et terminées sont déjà validées immédiatement et leurs points crédités.
+    - Cette revue confirme le contrôle coordinateur, lève l'indicateur `needs_review`, et crédite
+      au coordinateur le même micro-bonus que la création d'une tâche (+TASK_MICRO_ACTION_POINTS).
+    """
+    ensure_tasks_shop_schema_once(engine)
+    if not getattr(current_user, "is_coordinator", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Action réservée aux coordinateurs (is_coordinator requis)."
+        )
+    task = resolve_task_by_id_or_ref(task_id, db)
+    st_up = str(task.status or "").strip().upper()
+    if st_up in ("PROPOSED", "PROPOSEE"):
+        task.status = "EN_COURS"
+        if not task.published_at:
+            task.published_at = datetime.utcnow()
+    elif st_up in ("PENDING_VALIDATION", "EN_ATTENTE_VALIDATION"):
+        if task.locked_points is None and not bool(getattr(task, "is_collective", False)):
+            task.locked_points = float(compute_task_market_value(task)["effective_points"])
+        task.status = "A_FAIRE" if getattr(task, "is_recurring", False) else "TERMINEE"
+        if getattr(task, "is_recurring", False):
+            task.last_completed_at = datetime.utcnow()
+
+    _, coord_name = canonicalize_member_display(current_user)
+    task.needs_review = False
+    task.reviewed_by = coord_name
+    task.reviewed_at = datetime.utcnow()
+    task.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(task)
+
+    res_data = format_task_response(task, include_comments=True)
+    res_data["review_bonus_points"] = TASK_MICRO_ACTION_POINTS
+    return res_data
+
+
 @app.post("/api/tasks/{task_id}/invalidate")
 def invalidate_task_unified(
     task_id: str,
@@ -6248,7 +6285,8 @@ def invalidate_task_unified(
             detail="Action réservée aux coordinateurs (is_coordinator requis)."
         )
     task = resolve_task_by_id_or_ref(task_id, db)
-    task.status = "REJECTED" if "Validation avance" in (task.title or "") else "A_FAIRE"
+    task.status = "REJECTED" if "Validation avance" in (task.title or "") else "EN_COURS"
+    task.needs_review = False
     task.updated_at = datetime.utcnow()
 
     # Si message explicatif fourni, ajout au chat FamilyChat via TaskComment
@@ -6573,7 +6611,15 @@ def submit_task_done(
 ):
     ensure_tasks_shop_schema_once(engine)
     task = resolve_task_by_id_or_ref(task_id, db)
-    task.status = "PENDING_VALIDATION"
+    is_coord_sub = bool(getattr(current_user, "is_coordinator", False)) if current_user else False
+    if task.locked_points is None and not bool(getattr(task, "is_collective", False)):
+        task.locked_points = float(compute_task_market_value(task)["effective_points"])
+    if getattr(task, "is_recurring", False):
+        task.last_completed_at = datetime.utcnow()
+        task.status = "A_FAIRE"
+    else:
+        task.status = "TERMINEE"
+    task.needs_review = not is_coord_sub
     task.updated_at = datetime.utcnow()
     if payload and payload.get("completion_notes"):
         task.completion_notes = payload["completion_notes"]
@@ -6612,7 +6658,7 @@ def submit_task_done(
     db.commit()
     db.refresh(task)
 
-    # Notifier les coordinateurs qu'une tâche est terminée et attend leur validation finale
+    # Notifier discrètement les coordinateurs en cloche qu'une tâche terminée est en revue (points déjà crédités immédiatement !)
     dispatched_email = None
     try:
         submitter_name = (
@@ -6620,39 +6666,25 @@ def submit_task_done(
             or (payload.get("submitted_by") if isinstance(payload, dict) else None)
             or "Un associé"
         )
-        coordinators = db.query(Member).filter(
-            or_(
-                Member.is_coordinator == True,
-                func.lower(Member.prenom).in_(["henri", "joséphine", "josephine"])
-            )
-        ).all()
-        for coord in coordinators:
-            if current_user and coord.id == current_user.id:
-                continue
-            m_email = coord.email or f"{coord.prenom.lower()}@sci-familiale.fr"
-            actually_send_mail = bool(getattr(coord, "notify_task_creation", False) and coord.email)
-            send_res = send_task_completion_pending_email(
-                to_email=m_email,
-                task_title=task.title,
-                submitted_by=submitter_name,
-                coordinator_name=coord.prenom,
-                completion_notes=task.completion_notes,
-                task_id=task.id,
-                actually_send=actually_send_mail
-            )
-            m_dispatched = send_res.get("_email_dispatched") if isinstance(send_res, dict) else None
-            if not dispatched_email and m_dispatched:
-                dispatched_email = m_dispatched
-            create_internal_notification(
-                db=db,
-                member_id=coord.id,
-                title=f"Validation finale requise : {task.title}",
-                description=f"{submitter_name} a marqué « {task.title} » comme terminée (en attente de validation coordination).",
-                notif_type="task",
-                link_path=f"/taches?task_id={task.id}",
-                link_id=str(task.id),
-                email_entry=m_dispatched
-            )
+        if task.needs_review:
+            coordinators = db.query(Member).filter(
+                or_(
+                    Member.is_coordinator == True,
+                    func.lower(Member.prenom).in_(["henri", "joséphine", "josephine"])
+                )
+            ).all()
+            for coord in coordinators:
+                if current_user and coord.id == current_user.id:
+                    continue
+                create_internal_notification(
+                    db=db,
+                    member_id=coord.id,
+                    title=f"Tâche terminée à revoir : {task.title}",
+                    description=f"{submitter_name} a marqué « {task.title} » comme terminée (points crédités immédiatement, revue coordinateur disponible).",
+                    notif_type="task",
+                    link_path=f"/taches?task_id={task.id}",
+                    link_id=str(task.id),
+                )
 
         # Si la tâche avait été reprise sur place à un ancien titulaire, le prévenir qu'elle vient d'être gérée !
         prev_owner_id = getattr(task, "taken_over_from_id", None)
@@ -6683,7 +6715,17 @@ def submit_task_done(
                     email_entry=prev_mail_res.get("_email_dispatched") if isinstance(prev_mail_res, dict) else None,
                 )
     except Exception as comp_err:
-        logger.error(f"[EMAIL ERROR] Failed to send completion pending notification: {comp_err}")
+        logger.error(f"[EMAIL ERROR] Failed to send completion notification: {comp_err}")
+
+    try:
+        evaluate_last_place_reminders(
+            db,
+            dry_run=is_task_emails_preview_only(),
+            trigger_source="task_submit_completion",
+            log_intercepted=True,
+        )
+    except Exception as lp_err:
+        logger.warning(f"[SMART REMINDER] Erreur évaluation post-completion: {lp_err}")
 
     task_res_data = format_task_response(task, include_comments=True)
     if dispatched_email:
@@ -6762,7 +6804,8 @@ def _handle_unified_task_claim(
             if completion_notes:
                 comment_text += f"\nNote : {completion_notes}"
             if total_c > 0 and done_c >= total_c:
-                task.status = "ARCHIVEE" if is_coord else "PENDING_VALIDATION"
+                task.status = "TERMINEE"
+                task.needs_review = not is_coord
                 comment_text += " Tous les associés concernés ont terminé leur part !"
         else:
             comment_text = f"↩️ {current_user.prenom} a décoché sa part ({done_c}/{total_c})."
@@ -6935,8 +6978,12 @@ def _handle_unified_task_claim(
         task.taken_over_from_id = primary_previous.id
 
     if mode == "complete":
-        direct_close = bool((payload or {}).get("direct_close", False))
-        task.status = "ARCHIVEE" if (is_coord and direct_close) else "PENDING_VALIDATION"
+        if getattr(task, "is_recurring", False):
+            task.last_completed_at = datetime.utcnow()
+            task.status = "A_FAIRE"
+        else:
+            task.status = "TERMINEE"
+        task.needs_review = not is_coord
         if completion_notes:
             task.completion_notes = completion_notes
 
@@ -7026,8 +7073,8 @@ def _handle_unified_task_claim(
         except Exception as prev_err:
             logger.error(f"[CLAIM NOTIF ERROR] Échec notif ancien titulaire {prev_m.prenom}: {prev_err}")
 
-    # 3. En mode 'complete' (en attente de validation), cloche interne uniquement pour coordinateurs (e-mail seulement si opt-in explicite)
-    if mode == "complete" and task.status == "PENDING_VALIDATION":
+    # 3. En mode 'complete' par un non-coordinateur, cloche interne discrète pour revue coordinateur (points déjà crédités immédiatement !)
+    if mode == "complete" and task.needs_review:
         try:
             coordinators = db.query(Member).filter(
                 or_(
@@ -7038,31 +7085,19 @@ def _handle_unified_task_claim(
             for coord in coordinators:
                 if coord.id == current_user.id:
                     continue
-                c_email = coord.email or f"{coord.prenom.lower()}@sci-familiale.fr"
-                should_mail_c = bool(getattr(coord, "notify_task_creation", False) and coord.email)
-                c_res = send_task_completion_pending_email(
-                    to_email=c_email,
-                    task_title=task.title,
-                    submitted_by=current_user.prenom,
-                    coordinator_name=coord.prenom,
-                    completion_notes=completion_notes,
-                    task_id=task.id,
-                    actually_send=should_mail_c,
-                )
                 create_internal_notification(
                     db=db,
                     member_id=coord.id,
-                    title=f"Validation finale requise : {task.title}",
-                    description=f"{current_user.prenom} a terminé « {task.title} » ({locked_str} pts) et demande la validation finale.",
+                    title=f"Tâche terminée à revoir : {task.title}",
+                    description=f"{current_user.prenom} a terminé « {task.title} » ({locked_str} pts crédités immédiatement, en attente de revue coordinateur).",
                     notif_type="task",
                     link_path=f"/taches?task_id={task.id}",
                     link_id=str(task.id),
-                    email_entry=c_res.get("_email_dispatched") if isinstance(c_res, dict) else None,
                 )
         except Exception as coord_err:
             logger.error(f"[CLAIM COORD ERROR] {coord_err}")
 
-    if mode == "complete" and task.status == "ARCHIVEE":
+    if mode == "complete" and task.status in ("TERMINEE", "ARCHIVEE", "A_FAIRE"):
         try:
             evaluate_last_place_reminders(
                 db,
@@ -13382,7 +13417,7 @@ def get_email_preview_status_and_simulation(
     return {
         "preview_only_mode": preview_only,
         "task_emails_live_enabled": not preview_only,
-        "cron_schedule_active": False,
+        "cron_schedule_active": not preview_only,
         "parents_policy": {
             "all_parents_optional": all(p["is_optional_no_reminders"] for p in parents_status),
             "parents": parents_status,

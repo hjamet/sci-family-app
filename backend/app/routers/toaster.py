@@ -469,39 +469,39 @@ TOASTER_FUNCTION_DECLARATIONS: List[Dict[str, Any]] = [
     {
         "name": "propose_task_action",
         "description": (
-            "Propose de créer une nouvelle tâche ('create', toujours en statut PROPOSED, avec UNIQUEMENT titre + description + document joint éventuel — "
-            "JAMAIS de difficulté, urgence, devis, échéance, récurrence, responsable ni sous-tâches d'exemple car tout cela est géré par le coordinateur lors de la validation !), "
-            "de modifier une tâche existante ('update' : titre, description — et si coordinateur : emplacement, labels, urgence, difficulté, présence sur place, budget ou échéance, toujours après validation utilisateur sur la carte), "
-            "de prendre/reprendre une tâche du Magasin ('claim_onsite' ou 'claim', avec claim_mode='claim', 'join' pour rejoindre à plusieurs, 'complete' avec co-contributeurs `contributors`, ou 'complete_part' pour valider sa part sur une tâche collective), "
-            "de soumettre une tâche existante pour co-validation ('complete', avec optionnel `contributors` pour partager les points uniformément avec décimales), ou de modifier l'attribution d'une tâche existante ('assign', coordinateur uniquement)."
+            "Propose de créer une nouvelle tâche ('create', validée immédiatement au Magasin avec curseurs Difficulté 1–10 et Urgence 1–10 + document joint éventuel, sans échéance), "
+            "de modifier une tâche existante ('update' : titre, description, emplacement, labels, difficulté 1–10, urgence 1–10, présence sur place ou budget), "
+            "de prendre/reprendre une tâche du Magasin ('claim_onsite' ou 'claim', avec claim_mode='claim', 'join' pour rejoindre à plusieurs, 'complete' pour valider immédiatement avec co-contributeurs `contributors`, ou 'complete_part' pour valider sa part sur une tâche collective), "
+            "de marquer une tâche comme terminée avec crédit immédiat des points ('complete'), de valider la revue coordinateur ('review'), ou de modifier l'attribution ('assign', coordinateur uniquement)."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "operation": {"type": "STRING", "description": "'create', 'update', 'claim_onsite', 'claim', 'join', 'complete_part', 'complete' ou 'assign'."},
-                "task_id": {"type": "INTEGER", "description": "ID exact de la tâche existante (pour 'update', 'claim_onsite', 'claim', 'join', 'complete_part', 'complete' ou 'assign')."},
+                "operation": {"type": "STRING", "description": "'create', 'update', 'claim_onsite', 'claim', 'join', 'complete_part', 'complete', 'review' ou 'assign'."},
+                "task_id": {"type": "INTEGER", "description": "ID exact de la tâche existante (pour 'update', 'claim_onsite', 'claim', 'join', 'complete_part', 'complete', 'review' ou 'assign')."},
                 "title": {"type": "STRING", "description": "Titre clair et actionnable de la tâche."},
                 "description": {"type": "STRING", "description": "Description concrète, utile et chaleureuse pour la famille."},
-                "subject": {"type": "STRING", "description": "UNIQUEMENT pour operation='update' par un coordinateur : emplacement."},
+                "subject": {"type": "STRING", "description": "Emplacement / bâtiment concerné."},
                 "labels": {
                     "type": "ARRAY",
                     "items": {"type": "STRING"},
-                    "description": "UNIQUEMENT pour operation='update' par un coordinateur : labels de domaine/compétences (ex: ['Bricolage', 'Artisan & Devis']).",
+                    "description": "Labels de domaine/compétences (ex: ['Bricolage', 'Artisan & Devis']).",
                 },
-                "urgency": {"type": "STRING", "description": "UNIQUEMENT pour operation='update' par un coordinateur : urgence ('Immédiate', 'Rapide', 'Normale', 'Sans urgence')."},
-                "priority": {"type": "STRING", "description": "Alias d'urgence (préférer 'urgency')."},
-                "difficulty": {"type": "STRING", "description": "UNIQUEMENT pour operation='update' par un coordinateur : difficulté/pénibilité ('Très facile', 'Facile', 'Moyenne', 'Difficile', 'Très difficile')."},
-                "complexity": {"type": "STRING", "description": "Alias de difficulté (préférer 'difficulty')."},
-                "onsite_presence": {"type": "BOOLEAN", "description": "UNIQUEMENT pour operation='update' par un coordinateur : True si présence physique sur place requise, False si à distance."},
-                "claim_mode": {"type": "STRING", "description": "Pour operation='claim_onsite'/'claim'/'join'/'complete_part' : 'claim' (prendre), 'join' (rejoindre à plusieurs), 'complete' (déclarer gérée), 'complete_part' (ma part collective)."},
+                "difficulty_score": {"type": "INTEGER", "description": "Score de difficulté / points de base de 1 (très facile) à 10 (très difficile)."},
+                "urgency_score": {"type": "INTEGER", "description": "Score d'urgence de 1 (aucune urgence) à 10 (urgence immédiate)."},
+                "urgency": {"type": "STRING", "description": "Alias textuel d'urgence (préférer 'urgency_score' 1–10)."},
+                "priority": {"type": "STRING", "description": "Alias d'urgence (préférer 'urgency_score' 1–10)."},
+                "difficulty": {"type": "STRING", "description": "Alias textuel de difficulté (préférer 'difficulty_score' 1–10)."},
+                "complexity": {"type": "STRING", "description": "Alias de difficulté (préférer 'difficulty_score' 1–10)."},
+                "onsite_presence": {"type": "BOOLEAN", "description": "True si présence physique sur place requise, False si à distance."},
+                "claim_mode": {"type": "STRING", "description": "Pour operation='claim_onsite'/'claim'/'join'/'complete_part' : 'claim' (prendre), 'join' (rejoindre à plusieurs), 'complete' (déclarer gérée immédiatement), 'complete_part' (ma part collective)."},
                 "contributors": {
                     "type": "ARRAY",
                     "items": {"type": "STRING"},
                     "description": "Liste des membres ayant contribué à la tâche lors de la co-validation ('complete' ou claim_mode='complete') pour répartir les points uniformément avec décimales.",
                 },
                 "completion_notes": {"type": "STRING", "description": "Note optionnelle de réalisation pour 'complete' ou 'claim_onsite'."},
-                "budget": {"type": "NUMBER", "description": "UNIQUEMENT pour operation='update' par un coordinateur : budget estimé (€)."},
-                "deadline": {"type": "STRING", "description": "UNIQUEMENT pour operation='update' par un coordinateur : échéance YYYY-MM-DD."},
+                "budget": {"type": "NUMBER", "description": "Budget estimé (€), optionnel."},
                 "assigned_to": {"type": "STRING", "description": "UNIQUEMENT pour operation='assign' : nom de l'associé responsable."},
                 "attach_uploaded_file": {"type": "BOOLEAN", "description": "True si le document joint par l'utilisateur doit être archivé et rattaché à cette nouvelle tâche."},
                 "document_organisme": {"type": "STRING", "description": "Organisme du document joint si attach_uploaded_file=True."},
@@ -1243,12 +1243,27 @@ def _build_action_card(
         attach_doc_ids = [int(x) for x in raw_attach_ids if str(x).isdigit()] if isinstance(raw_attach_ids, list) else []
 
         if operation == "create":
-            # Annotations 5 & 6 : Le créateur décrit UNIQUEMENT la tâche (titre + description + éventuel doc joint) ;
-            # Zéro sous-tâches d'exemple, zéro charge/priorité/devis/échéance (tout est géré par le coordinateur) !
+            from ..services.workload_balancer import normalize_difficulty_score, normalize_urgency_score, difficulty_score_to_label, urgency_score_to_label
+            d_sc = normalize_difficulty_score(
+                args.get("difficulty_score") if args.get("difficulty_score") is not None else args.get("charge_points"),
+                fallback_complexity=args.get("difficulty") or args.get("complexity") or "Moyenne",
+            )
+            u_sc = normalize_urgency_score(
+                args.get("urgency_score"),
+                fallback_priority=args.get("urgency") or args.get("priority") or "Normale",
+            )
             payload = {
                 "operation": "create",
                 "title": title,
                 "description": str(args.get("description") or "").strip(),
+                "subject": str(args.get("subject") or "Presbytère").strip(),
+                "difficulty_score": d_sc,
+                "charge_points": d_sc,
+                "difficulty": difficulty_score_to_label(d_sc),
+                "complexity": difficulty_score_to_label(d_sc),
+                "urgency_score": u_sc,
+                "urgency": urgency_score_to_label(u_sc),
+                "priority": urgency_score_to_label(u_sc),
                 "checklist": [],
                 "attach_uploaded_file": attach_uploaded_file and bool(attachment_name),
                 "document_organisme": str(args.get("document_organisme") or "SCI").strip(),
@@ -1259,7 +1274,7 @@ def _build_action_card(
             }
             return {
                 "action_type": "task",
-                "title": f"Proposer une nouvelle tâche : « {title} »",
+                "title": f"Publier une nouvelle tâche : « {title} »",
                 "deduced_fields": [],
                 "missing_fields": missing,
                 "ready_to_execute": bool(title),
@@ -1267,6 +1282,7 @@ def _build_action_card(
             }
 
         if operation == "update":
+            from ..services.workload_balancer import normalize_difficulty_score, normalize_urgency_score, difficulty_score_to_label, urgency_score_to_label
             tid_int = int(task_id) if task_id is not None and str(task_id).isdigit() else None
             existing_t = next((t for t in (state.get("tasks") or []) if tid_int and int(t.get("id") or 0) == tid_int), None)
             if not existing_t and title:
@@ -1280,23 +1296,33 @@ def _build_action_card(
                 if args.get("description") is not None
                 else (existing_t.get("description", "") if existing_t else "")
             )
+            d_sc = normalize_difficulty_score(
+                args.get("difficulty_score") if args.get("difficulty_score") is not None else (args.get("charge_points") if args.get("charge_points") is not None else (existing_t.get("difficulty_score") or existing_t.get("charge_points") if existing_t else None)),
+                fallback_complexity=args.get("difficulty") or args.get("complexity") or (existing_t.get("difficulty") or existing_t.get("complexity") if existing_t else "Moyenne"),
+            )
+            u_sc = normalize_urgency_score(
+                args.get("urgency_score") if args.get("urgency_score") is not None else (existing_t.get("urgency_score") if existing_t else None),
+                fallback_priority=args.get("urgency") or args.get("priority") or (existing_t.get("urgency") or existing_t.get("priority") if existing_t else "Normale"),
+            )
             payload = {
                 "operation": "update",
                 "task_id": tid_int,
                 "title": final_title,
                 "description": final_desc,
                 "subject": str(args.get("subject") or (existing_t.get("subject") if existing_t else "Presbytère")).strip(),
-                "urgency": str(args.get("urgency") or args.get("priority") or (existing_t.get("urgency") or existing_t.get("priority") if existing_t else "Normale")).strip(),
-                "priority": str(args.get("urgency") or args.get("priority") or (existing_t.get("urgency") or existing_t.get("priority") if existing_t else "Normale")).strip(),
-                "difficulty": str(args.get("difficulty") or args.get("complexity") or (existing_t.get("difficulty") or existing_t.get("complexity") if existing_t else "Moyenne")).strip(),
-                "complexity": str(args.get("difficulty") or args.get("complexity") or (existing_t.get("difficulty") or existing_t.get("complexity") if existing_t else "Moyenne")).strip(),
+                "urgency_score": u_sc,
+                "urgency": urgency_score_to_label(u_sc),
+                "priority": urgency_score_to_label(u_sc),
+                "difficulty_score": d_sc,
+                "charge_points": d_sc,
+                "difficulty": difficulty_score_to_label(d_sc),
+                "complexity": difficulty_score_to_label(d_sc),
                 "onsite_presence": (
                     bool(args.get("onsite_presence"))
                     if args.get("onsite_presence") is not None
                     else bool(existing_t.get("onsite_presence", True) if existing_t else True)
                 ),
                 "budget": args.get("budget") if args.get("budget") is not None else (existing_t.get("budget", 0) if existing_t else 0),
-                "deadline": str(args.get("deadline") if args.get("deadline") is not None else (existing_t.get("deadline") or "")).strip()[:10],
             }
             return {
                 "action_type": "task",

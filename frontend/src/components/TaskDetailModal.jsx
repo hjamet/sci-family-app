@@ -12,6 +12,7 @@ import {
   invalidateTask,
   acceptTask,
   rejectTask,
+  reviewTask,
   requestTaskValidation,
   fetchTaskComments,
   addTaskComment,
@@ -32,11 +33,14 @@ import {
   DIFFICULTY_LEVELS,
   DEFAULT_COLLECTIVE_MEMBERS,
   TASK_DOMAIN_LABELS,
+  TASK_MICRO_ACTION_POINTS,
   normalizeUrgency,
   normalizeDifficulty,
-  getUrgencyMeta,
-  getDifficultyMeta,
-  getDifficultyPoints,
+  getTaskDifficultyScore,
+  getTaskUrgencyScore,
+  difficultyScoreToLabel,
+  urgencyScoreToLabel,
+  getScaleColor,
   isTaskOnsite,
   isTaskInMarket,
   isTaskInOnsitePool,
@@ -49,6 +53,7 @@ import {
 import {
   isTaskPendingValidation,
   isTaskProposed,
+  isTaskNeedsReview,
   getTaskColorCategory,
   getTaskStatusMeta,
   isTaskAssignedToUser,
@@ -66,7 +71,8 @@ import KeyValueAttachmentList, { parseKeyValues } from './common/KeyValueAttachm
 import { parseTaskMarkdown } from '../utils/taskMarkdownParser';
 import DiscardChangesModal from './common/DiscardChangesModal';
 import TaskEquityAssignmentSelector from './common/TaskEquityAssignmentSelector';
-import { KeyValuesEditor, ExternalLinksEditor } from './common/ModalSharedEditors';
+import ScaleSlider from './common/ScaleSlider';
+import { KeyValuesEditor } from './common/ModalSharedEditors';
 
 const SUBJECTS = [
   'Presbytère',
@@ -238,10 +244,13 @@ export default function TaskDetailModal({
   const [editTitle, setEditTitle] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editSubject, setEditSubject] = useState('Presbytère');
-  const [editComplexity, setEditComplexity] = useState('Modérée');
+  const [editDifficultyScore, setEditDifficultyScore] = useState(() => getTaskDifficultyScore(initialTask));
+  const [editUrgencyScore, setEditUrgencyScore] = useState(() => getTaskUrgencyScore(initialTask));
+  const [editComplexity, setEditComplexity] = useState('Moyenne');
   const [editPriority, setEditPriority] = useState(initialTask?.priority || 'Normale');
-  const [editDeadline, setEditDeadline] = useState(initialTask?.deadline ? initialTask.deadline.slice(0, 10) : '');
-  const [editStatus, setEditStatus] = useState(initialTask?.status || 'A_FAIRE');
+  const [editDeadline, setEditDeadline] = useState('');
+  const [editStatus, setEditStatus] = useState(initialTask?.status || 'EN_COURS');
+  const [reviewingTask, setReviewingTask] = useState(false);
   const [editMembers, setEditMembers] = useState([]);
   const [editChecklist, setEditChecklist] = useState([]);
   const [editVoteOptions, setEditVoteOptions] = useState([]);
@@ -403,11 +412,10 @@ export default function TaskDetailModal({
     const origTitle = (task?.title || '').trim();
     const origDesc = (task?.description || '').trim();
     const origSub = (task?.subject || (isVoteInitiative ? 'Presbytère' : 'Presbytère')).trim();
-    const origComp = normalizeDifficulty(task?.difficulty || task?.complexity || (isVoteInitiative ? 'Difficile' : 'Moyenne'));
-    const origPriority = normalizeUrgency(task?.urgency || task?.priority || 'Normale');
+    const origDiffScore = getTaskDifficultyScore(task);
+    const origUrgScore = getTaskUrgencyScore(task);
     const origOnsite = isTaskOnsite(task);
-    const origDeadline = task?.deadline ? task.deadline.slice(0, 10) : '';
-    const origStatus = (task?.status || 'A_FAIRE').trim();
+    const origStatus = (task?.status || 'EN_COURS').trim();
     const origMembers = (Array.isArray(task?.assigned_members)
       ? task.assigned_members
       : (task?.assignee ? [task.assignee] : []))
@@ -422,10 +430,9 @@ export default function TaskDetailModal({
     if (editTitle.trim() !== origTitle) return true;
     if (editDescription.trim() !== origDesc) return true;
     if (editSubject.trim() !== origSub) return true;
-    if (!isVoteInitiative && normalizeDifficulty(editComplexity) !== origComp) return true;
-    if (!isVoteInitiative && normalizeUrgency(editPriority) !== origPriority) return true;
+    if (!isVoteInitiative && Number(editDifficultyScore) !== Number(origDiffScore)) return true;
+    if (!isVoteInitiative && Number(editUrgencyScore) !== Number(origUrgScore)) return true;
     if (!isVoteInitiative && Boolean(editOnsitePresence) !== Boolean(origOnsite)) return true;
-    if (!isVoteInitiative && editDeadline !== origDeadline) return true;
     if (!isNewTask && isCoordinator && editStatus.trim() !== origStatus) return true;
     if (!isVoteInitiative && currentMembers !== origMembers) return true;
     if (editChecklist.length !== parseChecklistItems(task?.checklist).length) return true;
@@ -499,10 +506,14 @@ export default function TaskDetailModal({
     setEditTitle(t.title || '');
     setEditDescription(t.description || '');
     setEditSubject(t.subject || 'Presbytère');
-    setEditComplexity(normalizeDifficulty(t.difficulty || t.complexity || (isVoteInitiative ? 'Difficile' : 'Moyenne')));
-    setEditPriority(normalizeUrgency(t.urgency || t.priority || 'Normale'));
-    setEditDeadline(t.deadline ? t.deadline.slice(0, 10) : '');
-    setEditStatus(t.status || 'A_FAIRE');
+    const diffSc = isNew && !t.charge_points && !t.difficulty_score ? 5 : getTaskDifficultyScore(t);
+    const urgSc = isNew && !t.urgency_score && !t.priority ? 5 : getTaskUrgencyScore(t);
+    setEditDifficultyScore(diffSc);
+    setEditUrgencyScore(urgSc);
+    setEditComplexity(difficultyScoreToLabel(diffSc));
+    setEditPriority(urgencyScoreToLabel(urgSc));
+    setEditDeadline('');
+    setEditStatus(t.status || 'EN_COURS');
     const normMembers = (arr) => arr.map((m) => resolveMemberDisplayName(m) || m).filter(Boolean);
     const rawAssigned = Array.isArray(t.assigned_members) && t.assigned_members.length > 0
       ? t.assigned_members
@@ -1201,9 +1212,10 @@ export default function TaskDetailModal({
         ? 'PROPOSED'
         : !isNewTask && isCoordinator
           ? editStatus
-          : isNewTask && isCoordinator && (isMarketPublish || editIsCollective || effectiveEditMembers.length > 0)
-            ? 'EN_COURS'
-            : (task?.id ? (task?.status || 'PROPOSED') : 'PROPOSED');
+          : 'EN_COURS';
+
+      const diffLabel = difficultyScoreToLabel(editDifficultyScore);
+      const urgLabel = urgencyScoreToLabel(editUrgencyScore);
 
       const payload = {
         title: editTitle.trim(),
@@ -1218,12 +1230,14 @@ export default function TaskDetailModal({
         subject: editSubject,
         category: editSubject,
         labels: editLabels,
-        difficulty: isVoteInitiative ? 'Moyenne' : normalizeDifficulty(editComplexity),
-        complexity: isVoteInitiative ? 'Moyenne' : normalizeDifficulty(editComplexity),
-        charge_points: isVoteInitiative ? 3 : getDifficultyPoints(editComplexity),
-        urgency: normalizeUrgency(editPriority),
-        priority: normalizeUrgency(editPriority),
-        deadline: editDeadline ? editDeadline : null,
+        difficulty: isVoteInitiative ? 'Moyenne' : diffLabel,
+        complexity: isVoteInitiative ? 'Moyenne' : diffLabel,
+        difficulty_score: isVoteInitiative ? 5 : editDifficultyScore,
+        charge_points: isVoteInitiative ? 5 : editDifficultyScore,
+        urgency: urgLabel,
+        priority: urgLabel,
+        urgency_score: editUrgencyScore,
+        deadline: null,
         budget: editBudget !== '' && !isNaN(parseFloat(String(editBudget).replace(',', '.')))
           ? Math.max(0, parseFloat(String(editBudget).replace(',', '.')))
           : 0,
@@ -1465,6 +1479,24 @@ export default function TaskDetailModal({
   // Validation de la mission par l'associé en charge (Annotation 12 -> Co-Validation)
   const handleRequestValidation = () => {
     openCoValidationModal('submit');
+  };
+
+  const handleReviewModalTask = async () => {
+    if (!task?.id || reviewingTask) return;
+    setReviewingTask(true);
+    try {
+      const reviewed = await reviewTask(task.id);
+      if (reviewed && reviewed.id) {
+        setTask(reviewed);
+        syncEditFields(reviewed);
+        if (onTaskUpdated) onTaskUpdated(reviewed);
+      }
+    } catch (err) {
+      console.error('Erreur revue coordinateur:', err);
+      alert(err.message || 'Erreur lors de la revue coordinateur.');
+    } finally {
+      setReviewingTask(false);
+    }
   };
 
   // Validation / Invalidation directes depuis la modale (Annotation 8 & 6)
@@ -1795,6 +1827,9 @@ export default function TaskDetailModal({
   const collectiveProgress = getCollectiveProgress(task);
   const inMarket = isTaskInMarket(task);
   const userDoneCollective = hasUserDoneCollectivePart(task, currentUser);
+  const taskNeedsReview = isTaskNeedsReview(task);
+  const taskUrgencyScore = getTaskUrgencyScore(task);
+  const taskUrgencyColor = getScaleColor(taskUrgencyScore);
 
   const modalContent = (
     <div
@@ -1802,106 +1837,73 @@ export default function TaskDetailModal({
       aria-modal="true"
       role="dialog"
       onClick={(e) => {
-        // Annotation 9 : Désactiver la fermeture au clic en dehors (backdrop click désactivé)
         e.stopPropagation();
       }}
-      className="fixed inset-0 z-[90] bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-6 overflow-hidden"
+      className="fixed inset-0 z-[90] bg-[#14201B]/45 backdrop-blur-[2px] flex items-end sm:items-stretch sm:justify-end p-0 overflow-hidden"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-full sm:max-w-5xl h-[92dvh] sm:h-auto sm:max-h-[88dvh] min-w-0 bg-surface-container-lowest rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden border border-border-subtle animate-in fade-in duration-200"
+        className="w-full max-w-full sm:max-w-[1040px] h-[94dvh] sm:h-full min-w-0 bg-surface-container-lowest rounded-t-[16px] sm:rounded-none sm:rounded-l-[14px] shadow-[-16px_0_48px_-12px_rgba(19,58,46,0.28)] flex flex-col overflow-hidden border-t sm:border-t-0 sm:border-l border-border-subtle animate-in fade-in duration-200"
       >
         
         {/* ========================================== */}
-        {/* 1. MODAL HEADER (Mobile-first, zero overflow) */}
+        {/* 1. EN-TÊTE ÉDITORIAL « CARNET DE DOMAINE » */}
         {/* ========================================== */}
-        <header className="bg-surface-container-low/90 px-3.5 sm:px-6 py-3 flex items-center justify-between gap-2 shrink-0 border-b border-border-subtle min-w-0">
+        <header className="bg-surface-container-lowest px-4 sm:px-7 py-3.5 flex items-center justify-between gap-2 shrink-0 border-b border-border-subtle min-w-0">
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
-            <div className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-xs font-semibold max-w-full ${
-              isVoteInitiative
-                ? 'bg-sage-soft text-forest-deep'
-                : inMarket
-                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                  : 'bg-slate-100 text-slate-800 border border-slate-200'
-            }`}>
-              <span className="material-symbols-outlined text-[16px] shrink-0">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] text-xs font-semibold bg-sage-soft text-forest-deep border border-sage-border">
+              <span className="material-symbols-outlined text-[15px] shrink-0">
                 {isVoteInitiative ? 'how_to_vote' : (isNewTask ? 'add_task' : (inMarket ? 'storefront' : 'task_alt'))}
               </span>
               <span className="truncate">
                 {isNewTask
-                  ? (isVoteInitiative ? 'Nouveau vote' : 'Nouvelle tâche')
+                  ? (isVoteInitiative ? 'Nouveau scrutin' : 'Nouvelle tâche')
                   : (isVoteInitiative
                     ? `Scrutin · ${task.status || 'En cours'}`
                     : inMarket
                       ? 'Magasin libre'
                       : getTaskStatusMeta(task).label)}
               </span>
-            </div>
+            </span>
 
             {!isNewTask && !isVoteInitiative && (
               <span
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border ${
-                  pointsMeta.bonusPoints > 0
-                    ? 'bg-amber-50 text-amber-900 border-amber-300'
-                    : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                }`}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] font-tabular text-xs font-bold bg-[#E6EFEA] text-primary border border-sage-border"
                 title={pointsMeta.bonusPoints > 0 ? `Base ${pointsMeta.basePoints} pts + ${pointsMeta.bonusPoints} bonus d'attente` : `${pointsMeta.basePoints} points d'équité`}
               >
                 <span className="material-symbols-outlined text-[14px]">
                   {pointsMeta.bonusPoints > 0 ? 'trending_up' : 'stars'}
                 </span>
-                <span>+{pointsMeta.effectivePoints} pt{pointsMeta.effectivePoints > 1 ? 's' : ''}</span>
+                <span>+{formatPointsFr(pointsMeta.effectivePoints)} pt{pointsMeta.effectivePoints > 1 ? 's' : ''}</span>
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap justify-end">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+            {!isNewTask && isCoordinator && taskNeedsReview && !isExpenseValidationTask && (
+              <button
+                type="button"
+                disabled={reviewingTask}
+                onClick={handleReviewModalTask}
+                title="Confirmer la revue coordinateur (+0,5 pt)"
+                className="inline-flex items-center gap-1 h-8 px-3 rounded-[7px] font-bold text-xs bg-[#F4E8CD] hover:bg-[#EBDAAD] text-[#694711] border border-[#D9BC82] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-[15px]">verified</span>
+                <span>{reviewingTask ? '...' : `Valider revue (+${formatPointsFr(TASK_MICRO_ACTION_POINTS)} pt)`}</span>
+              </button>
+            )}
+
             {!isNewTask && (
               <button
                 type="button"
                 onClick={() => setMode(mode === 'view' ? 'edit' : 'view')}
-                className="bg-white border border-slate-300 text-slate-800 font-semibold px-2.5 sm:px-3.5 h-9 rounded-xl inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors cursor-pointer text-xs"
+                className="bg-surface-container-low hover:bg-sage-soft border border-border-subtle text-forest-deep font-semibold px-3 h-8 rounded-[7px] inline-flex items-center gap-1.5 transition-colors cursor-pointer text-xs"
                 title={mode === 'view' ? 'Modifier cette tâche' : 'Revenir en lecture'}
               >
-                <span className="material-symbols-outlined text-[17px] text-emerald-700">
+                <span className="material-symbols-outlined text-[16px] text-primary">
                   {mode === 'view' ? 'edit' : 'visibility'}
                 </span>
-                <span className="hidden sm:inline">{mode === 'view' ? 'Éditer' : 'Consulter'}</span>
-              </button>
-            )}
-
-            {!isNewTask && isPendingValidation && isCoordinator && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleValidateModalTask}
-                  title="Confirmer la réalisation et clôturer"
-                  className="inline-flex items-center gap-1 h-9 px-2.5 sm:px-3.5 rounded-xl font-bold text-xs bg-emerald-700 hover:bg-emerald-800 text-white transition-colors cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[16px]">check_circle</span>
-                  <span>Clôturer</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleInvalidateModalTask}
-                  title="Renvoyer en cours pour corrections"
-                  className="inline-flex items-center gap-1 h-9 px-2.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold text-xs transition-colors cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[16px]">undo</span>
-                  <span className="hidden sm:inline">Renvoyer</span>
-                </button>
-              </>
-            )}
-
-            {!isNewTask && !isProposed && !isPendingValidation && isOpenTask && isAssignedToCurrentUser && !task.is_collective && !isExpenseValidationTask && (
-              <button
-                type="button"
-                onClick={handleRequestValidation}
-                title="Déclarer cette mission terminée"
-                className="inline-flex items-center gap-1 h-9 px-2.5 sm:px-3.5 rounded-xl font-bold text-xs bg-emerald-600 hover:bg-emerald-700 text-white transition-colors cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[16px]">check_circle</span>
-                <span>Terminée</span>
+                <span className="hidden sm:inline">{mode === 'view' ? 'Modifier' : 'Consulter'}</span>
               </button>
             )}
 
@@ -1909,10 +1911,10 @@ export default function TaskDetailModal({
               <button
                 type="button"
                 onClick={handleDeleteTask}
-                className="h-9 px-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                className="h-8 px-2.5 rounded-[7px] border border-[#E0B1A4] bg-[#F8E5E0] hover:bg-[#F2D5CD] text-[#8E351F] text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
                 title="Supprimer la tâche"
               >
-                <span className="material-symbols-outlined text-[17px]">delete</span>
+                <span className="material-symbols-outlined text-[16px]">delete</span>
                 <span className="hidden md:inline">Supprimer</span>
               </button>
             )}
@@ -1920,11 +1922,12 @@ export default function TaskDetailModal({
             <button
               type="button"
               onClick={handleSafeClose}
-              className="w-9 h-9 flex items-center justify-center rounded-full bg-white text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer border border-slate-200 shrink-0"
-              title="Fermer la fenêtre"
+              className="h-8 px-2.5 inline-flex items-center gap-1 rounded-[7px] text-on-surface-variant hover:text-forest-deep hover:bg-surface-container-low transition-colors cursor-pointer text-xs font-medium shrink-0"
+              title="Fermer (Échap)"
               aria-label="Fermer la fenêtre"
             >
-              <span className="material-symbols-outlined text-[20px]">close</span>
+              <span>Fermer</span>
+              <span className="hidden sm:inline font-tabular text-[10px] opacity-65">· Échap</span>
             </button>
           </div>
         </header>
@@ -1943,55 +1946,58 @@ export default function TaskDetailModal({
             {mode === 'view' && (
               <div className="space-y-5 min-w-0 animate-in fade-in duration-150">
                 
-                {/* Title & Clean High-Signal Meta */}
-                <div className="space-y-2 min-w-0">
+                {/* Title & Clean High-Signal Meta (Consultation ultra-sobre : Ann. 2, 7, 8) */}
+                <div className="space-y-2.5 min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {!isVoteInitiative ? (() => {
-                      const uMeta = getUrgencyMeta(task.urgency || task.priority);
                       const onsiteFlag = isTaskOnsite(task);
                       const placeLabel = task.subject || task.category || 'SCI';
+                      const owners = Array.isArray(task?.assigned_members) && task.assigned_members.length > 0
+                        ? task.assigned_members
+                        : (task?.assignee ? [task.assignee] : []);
                       return (
                         <>
-                          <span className={`px-2.5 py-0.5 text-xs rounded-full inline-flex items-center gap-1 font-semibold border ${
-                            onsiteFlag
-                              ? 'bg-teal-50 text-teal-900 border-teal-200'
-                              : 'bg-indigo-50 text-indigo-800 border-indigo-200'
-                          }`}>
-                            <span className="material-symbols-outlined text-[14px]">{onsiteFlag ? 'location_on' : 'laptop_mac'}</span>
+                          <span className="px-2.5 py-0.5 text-xs rounded-[6px] inline-flex items-center gap-1 font-semibold border bg-surface-container-low text-forest-deep border-border-subtle">
+                            <span className="material-symbols-outlined text-[14px] text-primary">{onsiteFlag ? 'location_on' : 'laptop_mac'}</span>
                             {onsiteFlag ? `Sur place · ${placeLabel}` : `À distance · ${placeLabel}`}
                           </span>
-                          {(uMeta.value === 'Immédiate' || uMeta.value === 'Rapide') && (
-                            <span className={`px-2.5 py-0.5 text-xs rounded-full inline-flex items-center gap-1 font-semibold ${uMeta.badgeClass}`}>
-                              <span className="material-symbols-outlined text-[13px]">{uMeta.icon}</span>
-                              {uMeta.shortLabel}
+                          <span
+                            style={{
+                              backgroundColor: taskUrgencyColor.softBg,
+                              color: taskUrgencyColor.text,
+                              borderColor: taskUrgencyColor.border,
+                            }}
+                            className="px-2.5 py-0.5 text-xs rounded-[6px] font-tabular inline-flex items-center gap-1 font-bold border"
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: taskUrgencyColor.hex }} />
+                            Urgence {taskUrgencyScore}/10
+                          </span>
+                          {!task.is_collective && owners.length > 0 && (
+                            <span className="px-2.5 py-0.5 text-xs rounded-[6px] inline-flex items-center gap-1 font-semibold bg-sage-soft text-forest-deep border border-sage-border">
+                              <span className="material-symbols-outlined text-[13px]">person</span>
+                              {owners.map((m) => String(m).split(' ')[0]).join(', ')}
                             </span>
                           )}
                           {task.is_collective && (
-                            <span className="px-2.5 py-0.5 bg-indigo-50 text-indigo-900 border border-indigo-200 text-xs rounded-full inline-flex items-center gap-1 font-semibold">
+                            <span className="px-2.5 py-0.5 bg-[#E3ECF1] text-[#28485A] border border-[#B8CEDB] text-xs rounded-[6px] font-tabular inline-flex items-center gap-1 font-semibold">
                               <span className="material-symbols-outlined text-[14px]">groups</span>
                               Collectif · {collectiveProgress.doneCount}/{collectiveProgress.totalCount}
                             </span>
                           )}
-                          {task.deadline && (
-                            <span className="px-2.5 py-0.5 bg-amber-50 text-amber-900 border border-amber-200 text-xs rounded-full inline-flex items-center gap-1 font-semibold">
-                              <span className="material-symbols-outlined text-[13px]">event</span>
-                              {formatFrenchDate(task.deadline)}
-                            </span>
-                          )}
                           {Number(task.budget) > 0 && (
-                            <span className="px-2.5 py-0.5 bg-slate-50 text-slate-700 border border-slate-200 text-xs rounded-full inline-flex items-center gap-1 font-semibold">
+                            <span className="px-2.5 py-0.5 bg-surface-container-low text-on-surface-variant border border-border-subtle text-xs rounded-[6px] font-tabular inline-flex items-center gap-1 font-semibold">
                               ~{Number(task.budget).toLocaleString('fr-FR')} €
                             </span>
                           )}
                         </>
                       );
                     })() : (
-                      <span className="px-2.5 py-0.5 bg-surface-container text-on-surface text-xs rounded-full font-semibold">
+                      <span className="px-2.5 py-0.5 bg-surface-container text-on-surface text-xs rounded-[6px] font-semibold">
                         {task.subject || task.category || 'Projet & Scrutin SCI'}
                       </span>
                     )}
                     {task.is_recurring && (
-                      <span className="px-2.5 py-0.5 bg-slate-50 text-slate-700 border border-slate-200 text-xs rounded-full inline-flex items-center gap-1 font-medium">
+                      <span className="px-2.5 py-0.5 bg-surface-container-low text-on-surface-variant border border-border-subtle text-xs rounded-[6px] inline-flex items-center gap-1 font-medium">
                         <span className="material-symbols-outlined text-[13px]">update</span>
                         /{task.recurrence_interval || 1} {task.recurrence_unit || 'sem.'}
                       </span>
@@ -2000,294 +2006,166 @@ export default function TaskDetailModal({
 
                   <h1
                     id="modal-task-title"
-                    className="font-headline-lg text-lg sm:text-2xl text-forest-deep tracking-tight font-bold break-words"
+                    className="font-serif text-xl sm:text-2xl text-forest-deep tracking-tight font-semibold break-words leading-snug"
                   >
                     {task.title || (isVoteInitiative ? "Nouvelle initiative au vote" : "Nouvelle tâche")}
                   </h1>
-                  <p className="font-body-md text-xs text-on-surface-variant">
-                    #{task.id || task.ref || '—'} · Difficulté {getDifficultyMeta(task.difficulty || task.complexity, task.charge_points).shortLabel} ({formatPointsFr(pointsMeta.basePoints)} pt{pointsMeta.basePoints > 1 ? 's' : ''})
-                    {pointsMeta.bonusPoints > 0 ? ` + ${formatPointsFr(pointsMeta.bonusPoints)} pt${pointsMeta.bonusPoints > 1 ? 's' : ''} d'attente` : ''}
-                    {!task.is_collective && getTaskPointsShare(task).participantCount > 1
-                      ? ` · Partagé : ${formatPointsFr(getTaskPointsShare(task).perMemberShare)} pts/pers.`
-                      : ''}
-                  </p>
+
                   {Array.isArray(task.labels) && task.labels.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {task.labels.map((lbl) => (
-                        <span key={lbl} className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-medium border border-slate-200/80">
+                        <span key={lbl} className="px-2 py-0.5 rounded-[5px] bg-surface-container-low text-on-surface-variant text-[11px] font-medium border border-border-subtle">
                           {lbl}
                         </span>
                       ))}
                     </div>
                   )}
-                  {inMarket && Array.isArray(task.suggested_members) && task.suggested_members.length > 0 && (
-                    <p className="text-[11px] text-emerald-800/85 flex items-center gap-1 pt-0.5">
-                      <span className="material-symbols-outlined text-[14px]">auto_awesome</span>
-                      <span>
-                        Suggestion discrète (libre à tous) :{' '}
-                        <strong>{task.suggested_members.map((s) => s.prenom).join(', ')}</strong>
-                        {task.suggested_members[0]?.reason ? ` — ${task.suggested_members[0].reason}` : ''}
-                      </span>
-                    </p>
-                  )}
                 </div>
 
                 {/* ========================================================= */}
-                {/* CARTE MAGASIN DE TÂCHES / COLLECTIF / ATTRIBUTION UNIFIÉE */}
+                {/* BARRE D'ACTION SOBRE EN MODE CONSULTATION (Ann. 6, 7, 11) */}
                 {/* ========================================================= */}
                 {!isVoteInitiative && !isNewTask && !isExpenseValidationTask && (
-                  <div className={`p-4 rounded-2xl border space-y-3 ${
-                    inMarket
-                      ? 'bg-emerald-50/50 border-emerald-200'
-                      : task.is_collective
-                        ? 'bg-indigo-50/40 border-indigo-200'
-                        : 'bg-slate-50/80 border-slate-200'
-                  }`}>
-                    {/* Cas A : Tâche collective (chacun coche sa propre part) */}
-                    {task.is_collective ? (
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between flex-wrap gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="material-symbols-outlined text-[20px] text-indigo-700">groups</span>
-                            <div>
-                              <h3 className="font-bold text-xs sm:text-sm text-slate-900">
-                                Tâche collective · {collectiveProgress.doneCount}/{collectiveProgress.totalCount} associé{collectiveProgress.totalCount > 1 ? 's' : ''}
-                              </h3>
-                              <p className="text-[11px] text-slate-600">
-                                Chacun valide sa propre part (+{pointsMeta.basePoints} pts) ; la tâche se clôture quand tout le monde a terminé.
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="w-full h-2 rounded-full bg-indigo-100 overflow-hidden">
-                          <div
-                            className="h-full bg-indigo-600 rounded-full transition-all duration-300"
-                            style={{ width: `${collectiveProgress.percent}%` }}
-                          />
-                        </div>
-
-                        <div className="flex flex-wrap gap-1.5">
-                          {collectiveProgress.participants.map((p) => (
-                            <span
-                              key={p.name}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border ${
-                                p.done
-                                  ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                                  : 'bg-white text-slate-600 border-slate-200'
-                              }`}
-                            >
-                              <span className="material-symbols-outlined text-[14px]">
-                                {p.done ? 'check_circle' : 'radio_button_unchecked'}
-                              </span>
-                              <span>{p.prenom || p.name}</span>
-                            </span>
-                          ))}
-                        </div>
-
-                        {isOpenTask && !isProposed && !isPendingValidation && (
-                          <div className="flex flex-wrap items-center gap-2 pt-1">
-                            {!userDoneCollective ? (
-                              <button
-                                type="button"
-                                disabled={claimingOnsite}
-                                onClick={() => handleMarketAction('complete_part')}
-                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
-                              >
-                                <span className="material-symbols-outlined text-[16px]">check_circle</span>
-                                <span>J'ai fait ma part (+{pointsMeta.basePoints} pts)</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={claimingOnsite}
-                                onClick={() => handleMarketAction('uncomplete_part')}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
-                              >
-                                <span className="material-symbols-outlined text-[15px]">undo</span>
-                                <span>Annuler ma part</span>
-                              </button>
-                            )}
-                          </div>
-                        )}
+                  task.is_collective ? (
+                    <div className="p-4 rounded-[10px] border border-[#B8CEDB] bg-[#EEF4F7] space-y-3">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <span className="font-semibold text-xs text-[#28485A]">
+                          Tâche collective · {collectiveProgress.doneCount}/{collectiveProgress.totalCount} parts terminées
+                        </span>
+                        <span className="font-tabular text-xs font-bold text-[#28485A]">{collectiveProgress.percent}%</span>
                       </div>
-                    ) : (
-                      /* Cas B : Tâche standard (Magasin libre-service OU attribuée) */
-                      <>
-                        <div className="flex items-center justify-between flex-wrap gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className={`material-symbols-outlined text-[20px] shrink-0 ${inMarket ? 'text-emerald-700' : 'text-slate-600'}`}>
-                              {inMarket ? 'storefront' : 'person'}
+                      <div className="w-full h-1.5 rounded-full bg-[#D3E1EA] overflow-hidden">
+                        <div className="h-full bg-[#35586C] rounded-full transition-all duration-300" style={{ width: `${collectiveProgress.percent}%` }} />
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {collectiveProgress.participants.map((p) => (
+                          <span
+                            key={p.name}
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[6px] text-xs font-semibold border ${
+                              p.done
+                                ? 'bg-sage-soft text-forest-deep border-sage-border'
+                                : 'bg-surface-container-lowest text-on-surface-variant border-border-subtle'
+                            }`}
+                          >
+                            <span className="material-symbols-outlined text-[13px]">
+                              {p.done ? 'check_circle' : 'radio_button_unchecked'}
                             </span>
-                            <div className="min-w-0">
-                              <h3 className="font-bold text-xs sm:text-sm text-slate-900">
-                                {inMarket
-                                  ? 'Disponible au Magasin de tâches'
-                                  : isAssignedToCurrentUser
-                                    ? 'Mission prise en charge par vous'
-                                    : 'Associé en charge'}
-                              </h3>
-                              {inMarket && (
-                                <p className="text-[11px] text-emerald-800/80">
-                                  {pointsMeta.bonusPoints > 0
-                                    ? `Valeur montée à ${pointsMeta.effectivePoints} pts (+${pointsMeta.bonusPoints} attente)`
-                                    : `Valeur actuelle : ${pointsMeta.effectivePoints} pt${pointsMeta.effectivePoints > 1 ? 's' : ''}`}
-                                  {pointsMeta.nextIncreaseInDays != null ? ` · +1 pt dans ${pointsMeta.nextIncreaseInDays} j sans preneur` : ''}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-
-                          {!isEditingAssignment && isCoordinator && (
+                            <span>{p.prenom || p.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                      {isOpenTask && (
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          {!userDoneCollective ? (
                             <button
                               type="button"
-                              onClick={() => {
-                                setViewAssignedMembers(
-                                  Array.isArray(task?.assigned_members) && task.assigned_members.length > 0
-                                    ? task.assigned_members
-                                    : (task?.assignee ? [task.assignee] : [])
-                                );
-                                setViewAutoAssign(Boolean(task?.auto_assign_by_workload));
-                                setViewOnsitePool(inMarket);
-                                setIsEditingAssignment(true);
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold transition-colors cursor-pointer"
+                              disabled={claimingOnsite}
+                              onClick={() => handleMarketAction('complete_part')}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[8px] bg-[#35586C] hover:bg-[#274354] text-on-primary text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
                             >
-                              <span className="material-symbols-outlined text-[14px]">tune</span>
-                              <span>Réattribuer</span>
+                              <span className="material-symbols-outlined text-[16px]">check_circle</span>
+                              <span>J&apos;ai fait ma part (+{formatPointsFr(pointsMeta.basePoints)} pts)</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={claimingOnsite}
+                              onClick={() => handleMarketAction('uncomplete_part')}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] bg-surface-container-lowest hover:bg-surface-container-low text-on-surface-variant border border-border-subtle text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              <span className="material-symbols-outlined text-[15px]">undo</span>
+                              <span>Annuler ma part</span>
                             </button>
                           )}
                         </div>
-
-                        {!isEditingAssignment ? (
-                          <div className="space-y-3">
-                            {!inMarket && (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {Array.isArray(task?.assigned_members) && task.assigned_members.length > 0 ? (
-                                  task.assigned_members.map((m) => (
-                                    <span key={m} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white text-slate-800 font-semibold text-xs border border-slate-200">
-                                      <span className="w-2 h-2 rounded-full bg-emerald-600"></span>
-                                      {m}
-                                    </span>
-                                  ))
-                                ) : task?.assignee ? (
-                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white text-slate-800 font-semibold text-xs border border-slate-200">
-                                    <span className="w-2 h-2 rounded-full bg-emerald-600"></span>
-                                    {task.assignee}
-                                  </span>
-                                ) : (
-                                  <span className="text-xs text-slate-500 italic">
-                                    Libre (sans titulaire)
-                                  </span>
-                                )}
-                              </div>
-                            )}
-
-                            {/* Actions Magasin unifiées (fonctionne À DISTANCE ET SUR PLACE + multi-preneurs) */}
-                            {isOpenTask && !isPendingValidation && !isProposed && (
-                              <div className="flex flex-wrap items-center gap-2">
-                                {!isAssignedToCurrentUser ? (
-                                  <>
-                                    {inMarket ? (
-                                      <button
-                                        type="button"
-                                        disabled={claimingOnsite}
-                                        onClick={() => handleMarketAction('claim')}
-                                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-50"
-                                      >
-                                        <span className="material-symbols-outlined text-[16px]">add_shopping_cart</span>
-                                        <span>Je prends ! (+{formatPointsFr(pointsMeta.effectivePoints)} pt{pointsMeta.effectivePoints > 1 ? 's' : ''})</span>
-                                      </button>
-                                    ) : (
-                                      <>
-                                        <button
-                                          type="button"
-                                          disabled={claimingOnsite}
-                                          onClick={() => handleMarketAction('join')}
-                                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-50"
-                                        >
-                                          <span className="material-symbols-outlined text-[16px]">group_add</span>
-                                          <span>Rejoindre la tâche</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={claimingOnsite}
-                                          onClick={() => handleMarketAction('claim')}
-                                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50"
-                                        >
-                                          <span className="material-symbols-outlined text-[15px]">pan_tool</span>
-                                          <span>Reprendre seul(e)</span>
-                                        </button>
-                                      </>
-                                    )}
-                                    <button
-                                      type="button"
-                                      disabled={claimingOnsite}
-                                      onClick={() => handleMarketAction('complete')}
-                                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-50 text-emerald-900 border border-emerald-300 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50"
-                                    >
-                                      <span className="material-symbols-outlined text-[16px]">task_alt</span>
-                                      <span>C'est déjà fait !</span>
-                                    </button>
-                                  </>
-                                ) : (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={handleRequestValidation}
-                                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-all cursor-pointer"
-                                    >
-                                      <span className="material-symbols-outlined text-[16px]">check_circle</span>
-                                      <span>Marquer terminée (+{formatPointsFr(pointsMeta.effectivePoints)} pt{pointsMeta.effectivePoints > 1 ? 's' : ''})</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={claimingOnsite}
-                                      onClick={() => handleMarketAction('release')}
-                                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50"
-                                    >
-                                      <span className="material-symbols-outlined text-[15px]">storefront</span>
-                                      <span>{Array.isArray(task?.assigned_members) && task.assigned_members.length > 1 ? 'Me retirer' : 'Remettre au magasin'}</span>
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="space-y-2">
-                            <div className="flex items-center justify-between pb-1">
-                              <span className="text-xs text-on-surface-variant font-medium">
-                                Remettre au Magasin libre ou désigner un associé :
-                              </span>
+                      )}
+                    </div>
+                  ) : isOpenTask ? (
+                    <div className="flex flex-wrap items-center gap-2 py-1">
+                      {!isAssignedToCurrentUser ? (
+                        <>
+                          {inMarket ? (
+                            <button
+                              type="button"
+                              disabled={claimingOnsite}
+                              onClick={() => handleMarketAction('claim')}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[8px] bg-primary hover:bg-forest-deep text-on-primary text-xs font-bold shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              <span className="material-symbols-outlined text-[16px]">add_task</span>
+                              <span>Je prends ! (+{formatPointsFr(pointsMeta.effectivePoints)} pt{pointsMeta.effectivePoints > 1 ? 's' : ''})</span>
+                            </button>
+                          ) : (
+                            <>
                               <button
                                 type="button"
-                                onClick={() => setIsEditingAssignment(false)}
-                                className="text-xs text-slate-500 hover:text-slate-800 underline cursor-pointer"
+                                disabled={claimingOnsite}
+                                onClick={() => handleMarketAction('join')}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[8px] bg-primary hover:bg-forest-deep text-on-primary text-xs font-bold shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
                               >
-                                Annuler
+                                <span className="material-symbols-outlined text-[16px]">group_add</span>
+                                <span>Rejoindre la tâche</span>
                               </button>
-                            </div>
-                            <TaskEquityAssignmentSelector
-                              selectedMembers={viewAssignedMembers}
-                              onChangeMembers={setViewAssignedMembers}
-                              autoAssign={viewAutoAssign}
-                              onChangeAutoAssign={setViewAutoAssign}
-                              onsitePresence={isTaskOnsite(task)}
-                              presenceDecision={presenceDecision}
-                              isOnsitePoolSelected={viewOnsitePool}
-                              onSelectOnsitePool={setViewOnsitePool}
-                              recommendations={recommendations}
-                              allTasks={allTasksList}
-                              currentTaskId={task?.id}
-                              onSaveDirect={handleSaveDirectAssignment}
-                              isSaving={isSavingDirectAssignment}
-                            />
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
+                              <button
+                                type="button"
+                                disabled={claimingOnsite}
+                                onClick={() => handleMarketAction('claim')}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[8px] bg-surface-container-low hover:bg-sage-soft text-forest-deep border border-border-subtle text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">pan_tool</span>
+                                <span>Reprendre seul(e)</span>
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            disabled={claimingOnsite}
+                            onClick={() => handleMarketAction('complete')}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[8px] bg-sage-soft hover:bg-[#CDE3D7] text-forest-deep border border-sage-border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <span className="material-symbols-outlined text-[16px]">task_alt</span>
+                            <span>C&apos;est déjà fait !</span>
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleRequestValidation}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[8px] bg-primary hover:bg-forest-deep text-on-primary text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[16px]">check_circle</span>
+                            <span>Marquer terminée (+{formatPointsFr(pointsMeta.effectivePoints)} pt{pointsMeta.effectivePoints > 1 ? 's' : ''})</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={claimingOnsite}
+                            onClick={() => handleMarketAction('release')}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[8px] bg-surface-container-low hover:bg-surface-container text-on-surface-variant border border-border-subtle text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <span className="material-symbols-outlined text-[15px]">storefront</span>
+                            <span>{Array.isArray(task?.assigned_members) && task.assigned_members.length > 1 ? 'Me retirer' : 'Remettre au magasin'}</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    isCoordinator && (
+                      <div className="flex flex-wrap items-center gap-2 py-1">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] text-xs font-semibold bg-sage-soft text-forest-deep border border-sage-border">
+                          <span className="material-symbols-outlined text-[14px]">check_circle</span>
+                          Tâche validée &amp; points crédités
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleInvalidateModalTask}
+                          className="inline-flex items-center gap-1 px-3 py-1 rounded-[6px] text-xs font-semibold bg-surface-container-low hover:bg-amber-soft text-on-surface-variant border border-border-subtle cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[14px]">undo</span>
+                          Rouvrir
+                        </button>
+                      </div>
+                    )
+                  )
                 )}
 
                 {/* Section Spécifique : Arbitrage d'Avance de Frais (Trésorerie SCI) */}
@@ -2613,237 +2491,38 @@ export default function TaskDetailModal({
                   </div>
                 </div>
 
-                {/* Section Validation & Arbitrage de la Mission (#section-task-validation - Annotation 12 & 19) - Masquée pour les tâches d'avance de trésorerie */}
-                {!isExpenseValidationTask && !isNewTask && (
-                  (isOpenTask && !isPendingValidation && !isProposed && isAssignedToCurrentUser) ||
-                  (isPendingValidation && (isCoordinator || isAssignedToCurrentUser)) ||
-                  (isProposed && (isCoordinator || isAuthor))
-                ) && (
-                  <div
-                    ref={validationSectionRef}
-                    id="section-task-validation"
-                    className={`p-5 rounded-2xl border-2 shadow-sm space-y-4 scroll-mt-6 ${
-                      isProposed
-                        ? 'border-amber-300 bg-amber-50/70 dark:bg-amber-950/30'
-                        : isPendingValidation
-                        ? 'border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30'
-                        : 'border-emerald-300/80 bg-emerald-50/60 dark:bg-emerald-950/20'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className={`material-symbols-outlined text-[24px] ${
-                          isProposed ? 'text-amber-700' : isPendingValidation ? 'text-emerald-700' : 'text-emerald-700'
-                        }`}>
-                          {isProposed ? 'pending_actions' : 'verified'}
-                        </span>
-                        <h3 className="font-headline-sm text-sm sm:text-base font-bold text-forest-deep dark:text-slate-100">
-                          {isProposed
-                            ? 'Arbitrage de la Proposition de Tâche'
-                            : isPendingValidation
-                            ? 'Arbitrage & Clôture de la Mission'
-                            : 'Validation de la Mission'}
-                        </h3>
-                      </div>
-                      {getTaskStatusMeta(task).status === 'PROPOSED' ? (
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300">
-                          <span className="w-2 h-2 rounded-full bg-amber-600 animate-pulse"></span>
-                          En attente de validation
-                        </span>
-                      ) : getTaskStatusMeta(task).status === 'PENDING_VALIDATION' ? (
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                          <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse"></span>
-                          En attente d'archivage
-                        </span>
-                      ) : getTaskStatusMeta(task).status === 'DONE' ? (
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700 border border-slate-300">
-                          <span className="w-2 h-2 rounded-full bg-slate-500"></span>
-                          Archivée
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-sky-100 text-sky-800 border border-sky-200">
-                          <span className="w-2 h-2 rounded-full bg-sky-600"></span>
-                          En cours
-                        </span>
-                      )}
-                    </div>
-
-                    <p className="text-xs text-on-surface-variant leading-relaxed">
-                      {isProposed
-                        ? "Cette tâche a été proposée par un associé. Les coordinateurs peuvent l'examiner, la compléter (documents, sous-tâches, assignés) puis l'accepter ou la refuser."
-                        : isPendingValidation
-                        ? "Le membre en charge a déclaré la réalisation des travaux. Les coordinateurs statutaires peuvent confirmer l'archivage ou renvoyer en cours pour corrections."
-                        : "Vous êtes l'associé en charge de cette mission. Une fois vos travaux achevés et vos justificatifs joints, validez la mission pour la soumettre à l'arbitrage des coordinateurs."}
-                    </p>
-
-                    {/* Bloc d'attribution équitable, présence & vivier sur place */}
-                    {isProposed && isCoordinator && (
-                      <TaskEquityAssignmentSelector
-                        selectedMembers={selectedValidationMembers}
-                        onChangeMembers={setSelectedValidationMembers}
-                        autoAssign={editAutoAssignByWorkload}
-                        onChangeAutoAssign={setEditAutoAssignByWorkload}
-                        onsitePresence={isTaskOnsite(task)}
-                        presenceDecision={presenceDecision}
-                        isOnsitePoolSelected={leaveInOnsitePool}
-                        onSelectOnsitePool={setLeaveInOnsitePool}
-                        recommendations={recommendations}
-                        allTasks={allTasksList}
-                        currentTaskId={task?.id}
-                      />
-                    )}
-
-                    <div className="pt-2 flex flex-wrap items-center gap-3">
-                      {/* Cas 1 : Tâche proposée (orange) - Arbitrage coordinateur vers Magasin libre, Collectif ou Assignation */}
-                      {isProposed && isCoordinator && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleAcceptModalTask('market')}
-                            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs sm:text-sm shadow-xs transition-all cursor-pointer"
-                          >
-                            <span className="material-symbols-outlined text-[17px]">storefront</span>
-                            <span>Publier au Magasin (libre)</span>
-                          </button>
-                          {selectedValidationMembers.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => handleAcceptModalTask('manual')}
-                              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-emerald-50 text-emerald-900 border border-emerald-300 font-bold text-xs sm:text-sm transition-all cursor-pointer"
-                            >
-                              <span className="material-symbols-outlined text-[17px]">person_check</span>
-                              <span>Assigner ({selectedValidationMembers.length})</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleAcceptModalTask('collective')}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 font-semibold text-xs sm:text-sm transition-all cursor-pointer"
-                            title="Chaque associé concerné cochera sa propre part"
-                          >
-                            <span className="material-symbols-outlined text-[17px]">groups</span>
-                            <span>Collective</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleRejectModalTask}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-semibold text-xs sm:text-sm transition-all cursor-pointer"
-                          >
-                            <span className="material-symbols-outlined text-[17px]">close</span>
-                            <span>Rejeter</span>
-                          </button>
-                        </>
-                      )}
-
-                      {isProposed && !isCoordinator && (
-                        <div className="text-xs font-semibold text-amber-900 bg-amber-100/70 p-3 rounded-xl border border-amber-300 w-full flex items-center gap-2">
-                          <span className="material-symbols-outlined text-amber-700 text-[18px]">pending</span>
-                          <span>Proposition à l'étude par les coordinateurs.</span>
-                        </div>
-                      )}
-
-                      {/* Cas 2 : Tâche en cours (bleu) - Callout & Bouton 'Valider la mission' STRICTEMENT réservé à l'associé en charge (Annotation 12) */}
-                      {isOpenTask && !isPendingValidation && !isProposed && isAssignedToCurrentUser && !task.is_collective && (
-                        <button
-                          type="button"
-                          onClick={handleRequestValidation}
-                          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all cursor-pointer active:scale-95"
-                        >
-                          <span className="material-symbols-outlined text-[18px]">check_circle</span>
-                          <span>Valider la mission</span>
-                        </button>
-                      )}
-
-                      {/* Cas 3 : Tâche à valider (vert) - Validation finale coordinateur */}
-                      {isPendingValidation && isCoordinator && (
-                        <>
-                          {!task.is_collective && getTaskPointsShare(task).participantCount > 0 && (
-                            <div className="w-full text-xs text-emerald-950 bg-emerald-50/80 border border-emerald-200 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                              <span>
-                                Répartition déclarée : <strong>{getTaskPointsShare(task).participants.map((p) => p.split(' ')[0]).join(', ')}</strong>
-                              </span>
-                              <span className="font-mono font-bold text-emerald-800">
-                                {formatPointsFr(getTaskPointsShare(task).perMemberShare)} pt{getTaskPointsShare(task).perMemberShare > 1 ? 's' : ''}/pers.
-                              </span>
-                            </div>
-                          )}
-                          <button
-                            type="button"
-                            onClick={handleValidateModalTask}
-                            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs sm:text-sm shadow-md transition-all cursor-pointer"
-                          >
-                            <span className="material-symbols-outlined text-[18px]">check_circle</span>
-                            <span>Confirmer la réalisation &amp; Clôturer</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleInvalidateModalTask}
-                            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-amber-50 text-amber-900 border-2 border-amber-300 font-bold text-xs sm:text-sm shadow-sm transition-all cursor-pointer"
-                          >
-                            <span className="material-symbols-outlined text-[18px]">undo</span>
-                            <span>Renvoyer en cours (corrections requises)</span>
-                          </button>
-                        </>
-                      )}
-
-                      {isPendingValidation && !isCoordinator && (
-                        <div className="text-xs font-semibold text-emerald-900 bg-emerald-50 p-3 rounded-xl border border-emerald-200 w-full flex items-center gap-2">
-                          <span className="material-symbols-outlined text-emerald-700 text-[18px]">hourglass_top</span>
-                          <span>En attente d'arbitrage pour archivage par les coordinateurs.</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
               </div>
             )}
 
             {/* MODE ÉDITION */}
             {mode === 'edit' && (
-              <div className="space-y-6 animate-in fade-in duration-150">
+              <div className="space-y-5 animate-in fade-in duration-150">
                 {/* Callout d'Henri pour Bug Report */}
                 {isBugReportEffective && (
-                  <div className="bg-amber-50/90 dark:bg-amber-950/40 border-2 border-amber-400 dark:border-amber-600 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3 animate-in fade-in duration-200">
-                    <div className="flex items-center gap-2.5 text-amber-900 dark:text-amber-200">
-                      <span className="material-symbols-outlined text-[24px] text-amber-700 dark:text-amber-400">
-                        pest_control
-                      </span>
-                      <h4 className="font-headline-sm text-sm sm:text-base font-bold">
-                        Message d'Henri Jamet — Traque aux bugs &amp; suggestions
+                  <div className="bg-amber-soft/70 border border-[#D9BC82] rounded-[10px] p-4 sm:p-5 space-y-2.5">
+                    <div className="flex items-center gap-2 text-[#694711]">
+                      <span className="material-symbols-outlined text-[20px]">pest_control</span>
+                      <h4 className="font-serif text-sm sm:text-base font-semibold">
+                        Message d&apos;Henri Jamet — Traque aux bugs &amp; suggestions
                       </h4>
                     </div>
-                    <div className="p-4 bg-white/90 dark:bg-slate-900/80 rounded-xl border border-amber-200 dark:border-amber-800/60 font-body-md text-xs sm:text-sm text-amber-950 dark:text-amber-100 leading-relaxed space-y-2">
+                    <div className="p-3.5 bg-surface-container-lowest rounded-[8px] border border-[#E5D3AB] text-xs sm:text-sm text-[#4F3B12] leading-relaxed space-y-1.5">
                       <p>
-                        Bien que j'ai fait tout mon possible pour rendre ce site aussi parfait que faire se peut, je crains qu'il n'y ait toujours d'ignobles bugs et de merveilleuses améliorations qui s'y cachent. Et j'ai besoin de vous pour les débusquer !!! Merci de préciser ci-dessous les comportements anormaux observés, les fonctionnalités rêvées, les optimisations à apporter etc.
+                        Bien que j&apos;ai fait tout mon possible pour rendre ce site aussi parfait que faire se peut, je crains qu&apos;il n&apos;y ait toujours d&apos;ignobles bugs et de merveilleuses améliorations qui s&apos;y cachent. Et j&apos;ai besoin de vous pour les débusquer !!!
                       </p>
-                      <p className="font-bold">
-                        Soyez franc.he.s, cruel.le.s, sans pitié.<br />
-                        J'encaisserai.
-                      </p>
+                      <p className="font-semibold">Soyez franc.he.s, cruel.le.s, sans pitié. J&apos;encaisserai.</p>
                     </div>
                   </div>
                 )}
 
-                {/* Header d'édition (wrapping propre sur mobile) */}
-                <div className="bg-canvas-slate/60 border border-slate-200 p-3 sm:p-3.5 rounded-xl flex flex-wrap items-center justify-between gap-2.5 shadow-2xs">
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                    <span className="material-symbols-outlined text-primary text-[20px] shrink-0">
-                      {isNewTask ? (isVoteInitiative ? 'how_to_vote' : 'add_task') : 'edit_document'}
-                    </span>
-                    <div className="min-w-0">
-                      <span className="font-bold text-xs sm:text-sm text-forest-deep block truncate">
-                        {isNewTask 
-                          ? (isVoteInitiative ? 'Nouvelle initiative au vote' : 'Nouvelle tâche') 
-                          : `Édition — #${task.ref || task.id}`}
-                      </span>
-                      <span className="text-[11px] text-on-surface-variant font-medium block truncate">
-                        {isNewTask ? 'Remplissez puis validez en bas' : 'Modifiez puis enregistrez en bas'}
-                      </span>
-                    </div>
-                  </div>
+                {/* En-tête sobre d'édition + import Markdown pour Henri */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-border-subtle">
+                  <h2 className="font-serif text-lg sm:text-xl font-semibold text-forest-deep">
+                    {isNewTask
+                      ? (isVoteInitiative ? 'Nouvelle initiative au vote' : 'Nouvelle tâche')
+                      : 'Modifier la tâche'}
+                  </h2>
 
-                  {/* Annotation 3 : Bouton d'import Markdown réservé à Henri Jamet */}
                   {isHenri && (
                     <button
                       type="button"
@@ -2851,49 +2530,75 @@ export default function TaskDetailModal({
                         setMarkdownImportError('');
                         setIsMarkdownImportOpen(true);
                       }}
-                      className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer shrink-0"
-                      title="Importer les champs depuis un artefact Markdown (sci-task-creator)"
+                      className="px-2.5 py-1.5 rounded-[7px] bg-sage-soft hover:bg-[#CDE3D7] text-forest-deep border border-sage-border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                      title="Importer les champs depuis un artefact Markdown"
                     >
-                      <span className="material-symbols-outlined text-[16px]">description</span>
-                      <span className="sm:hidden whitespace-nowrap">Import .md</span>
-                      <span className="hidden sm:inline whitespace-nowrap">Importer depuis Markdown</span>
+                      <span className="material-symbols-outlined text-[15px]">description</span>
+                      <span>Importer .md</span>
                     </button>
                   )}
                 </div>
 
                 {/* Bannière de confirmation après import Markdown réussi */}
                 {importSuccessBanner && (
-                  <div className="p-3 bg-emerald-50 border border-emerald-300 dark:bg-emerald-950/40 dark:border-emerald-800 rounded-xl flex items-center justify-between gap-2 text-xs font-semibold text-emerald-900 dark:text-emerald-200 animate-in fade-in duration-200 shadow-2xs">
+                  <div className="p-3 bg-sage-soft border border-sage-border rounded-[8px] flex items-center justify-between gap-2 text-xs font-semibold text-forest-deep">
                     <div className="flex items-center gap-2">
-                      <span className="material-symbols-outlined text-emerald-600 text-[18px]">check_circle</span>
+                      <span className="material-symbols-outlined text-primary text-[17px]">check_circle</span>
                       <span>{importSuccessBanner}</span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setImportSuccessBanner('')}
-                      className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
-                      title="Fermer la notification"
+                      className="text-primary hover:text-forest-deep cursor-pointer"
                     >
-                      <span className="material-symbols-outlined text-[16px]">close</span>
+                      <span className="material-symbols-outlined text-[15px]">close</span>
                     </button>
                   </div>
                 )}
 
-                {/* Section 1 : Gouvernance & Gestion technique (Réservée aux coordinateurs Henri & Joséphine, ou Initiative au vote) */}
-                {(isCoordinator || isVoteInitiative) && (
-                  <section className="bg-white border-2 border-emerald-600/30 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col gap-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                      <div className="flex items-center gap-2">
-                        <span className="material-symbols-outlined text-forest-deep text-[22px]">admin_panel_settings</span>
-                        <h3 className="font-headline-sm text-sm sm:text-base font-bold text-forest-deep">
-                          {isVoteInitiative ? 'Paramètres du Scrutin' : 'Gouvernance & Gestion technique'}
-                        </h3>
-                      </div>
-                    </div>
+                {/* TOUT EN HAUT (Ann. 10 + Commentaire Urgence) : Les deux sliders 1–10 colorés Difficulté & Urgence */}
+                {!isVoteInitiative && (
+                  <div className="space-y-3">
+                    <ScaleSlider
+                      id="slider-task-difficulty"
+                      label="Difficulté / Points d'équité"
+                      value={editDifficultyScore}
+                      onChange={(val) => {
+                        setEditDifficultyScore(val);
+                        setEditComplexity(difficultyScoreToLabel(val));
+                      }}
+                      descriptor={difficultyScoreToLabel(editDifficultyScore)}
+                      unit=" pts"
+                      minLabel="1 · Très simple"
+                      maxLabel="10 · Gros chantier"
+                    />
 
-                    <div className={`grid gap-4 ${isVoteInitiative ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1 sm:grid-cols-3'}`}>
+                    <ScaleSlider
+                      id="slider-task-urgency"
+                      label="Urgence de la situation"
+                      value={editUrgencyScore}
+                      onChange={(val) => {
+                        setEditUrgencyScore(val);
+                        setEditPriority(urgencyScoreToLabel(val));
+                      }}
+                      descriptor={urgencyScoreToLabel(editUrgencyScore)}
+                      unit="/10"
+                      minLabel="1 · Sans urgence"
+                      maxLabel="10 · Immédiate"
+                    />
+                  </div>
+                )}
+
+                {/* Section 1 : Gouvernance & Gestion technique (Ann. 2 & 3 : propre, sans deadline ni descriptions superflues) */}
+                {(isCoordinator || isVoteInitiative) && (
+                  <section className="bg-surface-container-low/55 border border-border-subtle rounded-[10px] p-4 sm:p-5 flex flex-col gap-4">
+                    <h3 className="font-serif text-sm sm:text-base font-semibold text-forest-deep border-b border-border-subtle pb-2">
+                      {isVoteInitiative ? 'Paramètres du scrutin' : 'Gouvernance & Gestion technique'}
+                    </h3>
+
+                    <div className={`grid gap-3.5 ${!isVoteInitiative && !isNewTask && isCoordinator ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2'}`}>
                       <div className="flex flex-col gap-1">
-                        <label className="font-label-md text-xs font-semibold text-on-surface">Sujet / Emplacement</label>
+                        <label className="text-xs font-semibold text-on-surface">Sujet / Emplacement</label>
                         <CustomSelect
                           id="select-task-category"
                           value={editSubject}
@@ -2903,30 +2608,9 @@ export default function TaskDetailModal({
                         />
                       </div>
 
-                      {/* Difficulté / Pénibilité (pilote exclusivement les points d'équité 1 à 8 pts) */}
-                      {!isVoteInitiative && (
-                        <div className="flex flex-col gap-1">
-                          <label className="font-label-md text-xs font-semibold text-on-surface flex items-center gap-1">
-                            <span className="material-symbols-outlined text-[15px] text-indigo-700">fitness_center</span>
-                            <span>Difficulté / Pénibilité (points d'équité)</span>
-                          </label>
-                          <CustomSelect
-                            value={normalizeDifficulty(editComplexity)}
-                            onChange={(e) => setEditComplexity(e.target.value)}
-                            options={DIFFICULTY_OPTIONS.map((d) => ({ value: d.value, label: d.label }))}
-                            className="h-10 text-xs sm:text-sm"
-                          />
-                          <span className="text-[11px] text-on-surface-variant">
-                            À quel point c'est pesant pour celui qui s'en charge (indépendant de l'urgence).
-                          </span>
-                        </div>
-                      )}
-
-                      {/* Prix estimé / Devis (€) */}
                       <div className="flex flex-col gap-1">
-                        <label htmlFor="input-task-budget" className="font-label-md text-xs font-semibold text-on-surface flex items-center gap-1">
-                          <span className="material-symbols-outlined text-[16px] text-primary">payments</span>
-                          <span>Prix estimé / Devis (€)</span>
+                        <label htmlFor="input-task-budget" className="text-xs font-semibold text-on-surface">
+                          Prix estimé / Devis (€)
                         </label>
                         <div className="relative flex items-center">
                           <input
@@ -2934,95 +2618,54 @@ export default function TaskDetailModal({
                             id="input-task-budget"
                             min="0"
                             step="0.01"
-                            placeholder="Ex : 2049 (optionnel)"
+                            placeholder="Optionnel"
                             value={editBudget}
                             onChange={(e) => setEditBudget(e.target.value)}
-                            className="w-full h-10 px-3 pr-8 text-xs sm:text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary font-medium"
+                            className="w-full h-10 px-3 pr-8 text-xs sm:text-sm bg-surface-container-lowest border border-border-subtle rounded-[8px] focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary font-tabular"
                           />
                           {editBudget !== '' && (
                             <button
                               type="button"
                               onClick={() => setEditBudget('')}
-                              className="absolute right-2.5 text-slate-400 hover:text-slate-600 cursor-pointer p-0.5"
+                              className="absolute right-2.5 text-outline hover:text-on-surface cursor-pointer p-0.5"
                               title="Effacer le montant"
                             >
-                              <span className="material-symbols-outlined text-[16px]">close</span>
+                              <span className="material-symbols-outlined text-[15px]">close</span>
                             </button>
                           )}
                         </div>
-                        <span className="text-[11px] text-on-surface-variant">
-                          Affiché sous forme de badge « Devis : ~… € » sur la carte de la tâche
-                        </span>
                       </div>
-                    </div>
 
-                    {/* Grille Urgence (rapidité d'action), Deadline & Statut */}
-                    {!isVoteInitiative && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {!isVoteInitiative && !isNewTask && isCoordinator && (
                         <div className="flex flex-col gap-1">
-                          <label className="font-label-md text-xs font-semibold text-on-surface flex items-center gap-1">
-                            <span className="material-symbols-outlined text-[15px] text-amber-700">schedule</span>
-                            <span>Urgence (rapidité d'action)</span>
-                          </label>
+                          <label className="text-xs font-semibold text-on-surface">Statut</label>
                           <CustomSelect
-                            value={normalizeUrgency(editPriority)}
-                            onChange={(e) => setEditPriority(e.target.value)}
-                            options={URGENCY_OPTIONS.map((u) => ({ value: u.value, label: u.label }))}
+                            value={editStatus}
+                            onChange={(e) => setEditStatus(e.target.value)}
+                            options={[
+                              { value: 'EN_COURS', label: 'En cours' },
+                              { value: 'A_FAIRE', label: 'À faire' },
+                              { value: 'TERMINEE', label: 'Terminée' },
+                            ]}
                             className="h-10 text-xs sm:text-sm"
                           />
-                          <span className="text-[11px] text-on-surface-variant">
-                            Pilote le délai d'attribution avant séjour, sans changer les points.
-                          </span>
                         </div>
+                      )}
+                    </div>
 
-                        <div className="flex flex-col gap-1">
-                          <label className="font-label-md text-xs font-semibold text-on-surface">Date d'échéance (deadline)</label>
-                          <input
-                            type="date"
-                            value={editDeadline}
-                            onChange={(e) => setEditDeadline(e.target.value)}
-                            className="w-full h-10 px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary font-medium"
-                          />
-                        </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label className="flex items-center gap-2.5 p-3 bg-surface-container-lowest rounded-[8px] border border-border-subtle select-none cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editOnsitePresence}
+                          onChange={(e) => setEditOnsitePresence(e.target.checked)}
+                          className="w-4 h-4 rounded text-primary accent-primary cursor-pointer"
+                        />
+                        <span className="text-xs font-semibold text-forest-deep">Présence requise sur place</span>
+                      </label>
 
-                        {!isNewTask && isCoordinator && (
-                          <div className="flex flex-col gap-1">
-                            <label className="font-label-md text-xs font-semibold text-on-surface">Statut de la tâche</label>
-                            <CustomSelect
-                              value={editStatus}
-                              onChange={(e) => setEditStatus(e.target.value)}
-                              options={[
-                                { value: 'PROPOSED', label: 'Proposition' },
-                                { value: 'A_FAIRE', label: 'À faire' },
-                                { value: 'EN_COURS', label: 'En cours' },
-                                { value: 'PENDING_VALIDATION', label: 'À valider' },
-                                { value: 'DONE', label: 'Terminée' }
-                              ]}
-                              className="h-10 text-xs sm:text-sm"
-                            />
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Presence on site required */}
-                    <label className="flex items-center gap-3 p-3 bg-canvas-slate rounded-xl border border-slate-200 select-none cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={editOnsitePresence}
-                        onChange={(e) => setEditOnsitePresence(e.target.checked)}
-                        className="w-4 h-4 rounded text-primary accent-primary cursor-pointer"
-                      />
-                      <div className="text-xs">
-                        <strong className="text-forest-deep block">Présence requise sur place (sur le domaine)</strong>
-                        <span className="text-on-surface-variant">Sera inscrite sur la feuille de route du prochain séjour</span>
-                      </div>
-                    </label>
-
-                    {/* Annotation 1 : Récurrence de la tâche */}
-                    {!isVoteInitiative && (
-                      <div className="p-3.5 bg-canvas-slate rounded-xl border border-slate-200 space-y-3">
-                        <label className="flex items-center gap-3 select-none cursor-pointer">
+                      {!isVoteInitiative && (
+                        <label className="flex items-center gap-2.5 p-3 bg-surface-container-lowest rounded-[8px] border border-border-subtle select-none cursor-pointer">
                           <input
                             type="checkbox"
                             id="toggle-task-recurring"
@@ -3030,41 +2673,35 @@ export default function TaskDetailModal({
                             onChange={(e) => setEditIsRecurring(e.target.checked)}
                             className="w-4 h-4 rounded text-primary accent-primary cursor-pointer"
                           />
-                          <div className="text-xs">
-                            <strong className="text-forest-deep flex items-center gap-1.5">
-                              <span className="material-symbols-outlined text-[16px] text-primary">update</span>
-                              Tâche récurrente (programmation périodique)
-                            </strong>
-                            <span className="text-on-surface-variant">Se reprogramme automatiquement selon l'intervalle configuré</span>
-                          </div>
+                          <span className="text-xs font-semibold text-forest-deep">Tâche récurrente</span>
                         </label>
+                      )}
+                    </div>
 
-                        {editIsRecurring && (
-                          <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center gap-3 animate-in fade-in duration-150">
-                            <span className="text-xs font-medium text-on-surface">Répéter tous les</span>
-                            <input
-                              type="number"
-                              id="input-recurrence-interval"
-                              min={1}
-                              max={365}
-                              value={editRecurrenceInterval}
-                              onChange={(e) => setEditRecurrenceInterval(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                              className="w-16 h-9 px-2.5 text-xs text-center font-bold bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary"
-                            />
-                            <CustomSelect
-                              id="select-recurrence-unit"
-                              value={editRecurrenceUnit}
-                              onChange={(e) => setEditRecurrenceUnit(e.target.value)}
-                              options={[
-                                { value: 'jours', label: 'Jour(s)' },
-                                { value: 'semaines', label: 'Semaine(s)' },
-                                { value: 'mois', label: 'Mois' },
-                                { value: 'sejours', label: 'Séjour(s) sur le domaine' },
-                              ]}
-                              className="h-9 min-w-[150px] text-xs font-semibold"
-                            />
-                          </div>
-                        )}
+                    {!isVoteInitiative && editIsRecurring && (
+                      <div className="pt-2 border-t border-border-subtle flex flex-wrap items-center gap-3">
+                        <span className="text-xs font-medium text-on-surface">Répéter tous les</span>
+                        <input
+                          type="number"
+                          id="input-recurrence-interval"
+                          min={1}
+                          max={365}
+                          value={editRecurrenceInterval}
+                          onChange={(e) => setEditRecurrenceInterval(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                          className="w-16 h-9 px-2.5 text-xs text-center font-tabular font-bold bg-surface-container-lowest border border-border-subtle rounded-[7px] focus:outline-none focus:border-primary"
+                        />
+                        <CustomSelect
+                          id="select-recurrence-unit"
+                          value={editRecurrenceUnit}
+                          onChange={(e) => setEditRecurrenceUnit(e.target.value)}
+                          options={[
+                            { value: 'jours', label: 'Jour(s)' },
+                            { value: 'semaines', label: 'Semaine(s)' },
+                            { value: 'mois', label: 'Mois' },
+                            { value: 'sejours', label: 'Séjour(s) sur le domaine' },
+                          ]}
+                          className="h-9 min-w-[150px] text-xs font-semibold"
+                        />
                       </div>
                     )}
                   </section>
@@ -3528,14 +3165,7 @@ export default function TaskDetailModal({
                     </div>
                   )}
 
-                  {/* Liens web & ressources externes mutualisés */}
-                  <ExternalLinksEditor
-                    links={editExternalLinks}
-                    onChange={setEditExternalLinks}
-                    isEditing={true}
-                  />
-
-                  {/* Informations clés & Coordonnées mutualisées */}
+                  {/* Informations clés & Coordonnées (Ann. 4 : remplace le bloc Liens web redondant — URLs cliquables automatiquement) */}
                   <KeyValuesEditor
                     items={editKeyValues}
                     onChange={setEditKeyValues}
@@ -3543,34 +3173,29 @@ export default function TaskDetailModal({
                   />
                 </section>
 
-                {/* Footer formulaire fixé / sticky en bas (aligné sur padding p-4 sm:p-6, zéro débordement mobile) */}
-                <footer className="sticky bottom-0 z-20 pt-3.5 pb-3.5 px-4 sm:px-6 -mx-4 sm:-mx-6 -mb-4 sm:-mb-6 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5 bg-surface-container-lowest/95 backdrop-blur-xs shadow-sm">
-                  <p className="text-xs text-on-surface-variant font-medium">
-                    {isNewTask ? "Veuillez vérifier l'ensemble des informations saisies avant de soumettre la tâche." : "Enregistrez pour valider les modifications apportées à la tâche."}
-                  </p>
-                  <div className="flex items-center gap-2.5 ml-auto">
-                    <button
-                      type="button"
-                      onClick={() => (isNewTask ? handleSafeClose() : setMode('view'))}
-                      className="px-4 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs sm:text-sm font-semibold hover:bg-slate-100 transition-colors cursor-pointer shadow-xs"
-                    >
-                      Annuler
-                    </button>
-                    <button
-                      type="button"
-                      disabled={savingEdit}
-                      onClick={handleSaveEdit}
-                      className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold transition-all shadow-md flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                    >
-                      <span className="material-symbols-outlined text-[18px]">
-                        {isNewTask ? (isVoteInitiative ? 'how_to_vote' : 'add_circle') : 'check_circle'}
-                      </span>
-                      <span>
-                        {isNewTask ? (isVoteInitiative ? "Soumettre l'initiative au vote" : "Créer la tâche") : "Enregistrer"}
-                      </span>
-                    </button>
-                  </div>
-                </footer>
+                {/* Boutons simples en bas du formulaire (Ann. 1 : non sticky, sans bandeau verbeux) */}
+                <div className="pt-3 border-t border-border-subtle flex items-center justify-end gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => (isNewTask ? handleSafeClose() : setMode('view'))}
+                    className="px-4 py-2 rounded-[8px] bg-surface-container-low border border-border-subtle text-on-surface-variant text-xs sm:text-sm font-semibold hover:bg-surface-container transition-colors cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={handleSaveEdit}
+                    className="px-5 py-2 rounded-[8px] bg-primary hover:bg-forest-deep text-on-primary text-xs sm:text-sm font-bold transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <span className="material-symbols-outlined text-[17px]">
+                      {isNewTask ? (isVoteInitiative ? 'how_to_vote' : 'add_circle') : 'check_circle'}
+                    </span>
+                    <span>
+                      {isNewTask ? (isVoteInitiative ? "Soumettre l'initiative au vote" : "Créer la tâche") : "Enregistrer"}
+                    </span>
+                  </button>
+                </div>
 
               </div>
             )}
