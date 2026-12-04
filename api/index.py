@@ -22,9 +22,49 @@ handler = None
 
 try:
     from app.main import app as main_app
-    app = main_app
-    handler = main_app
-except Exception as import_err:
+    from app.services.error_log_service import record_error_log as _record_asgi_error
+
+    async def _observability_asgi_app(scope, receive, send):
+        response_started = False
+
+        async def _tracked_send(message):
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await main_app(scope, receive, _tracked_send)
+        except Exception as exc:
+            err_tb = traceback.format_exc()
+            print(f"[VERCEL ASGI ERROR] {scope.get('type')} {scope.get('path')}: {err_tb}", file=sys.stderr)
+            try:
+                _record_asgi_error(
+                    source="backend_asgi",
+                    severity="critical",
+                    status_code=500,
+                    error_type=type(exc).__name__,
+                    message=f"ASGI error on {scope.get('type')} {scope.get('path')}: {exc}",
+                    exc=exc,
+                )
+            except Exception:
+                pass
+            if scope.get("type") == "http" and not response_started:
+                resp = JSONResponse(
+                    status_code=500,
+                    content={
+                        "error": str(exc),
+                        "type": type(exc).__name__,
+                        "traceback": err_tb.splitlines()[-15:],
+                    },
+                )
+                await resp(scope, receive, send)
+            else:
+                raise
+
+    app = _observability_asgi_app
+    handler = _observability_asgi_app
+except BaseException as import_err:
     err_tb = traceback.format_exc()
     print(f"CRITICAL VERCEL SERVERLESS IMPORT ERROR: {err_tb}", file=sys.stderr)
     
