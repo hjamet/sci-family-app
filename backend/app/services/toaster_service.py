@@ -3251,7 +3251,7 @@ def execute_toaster_read_tool(
                 "liters_remaining_estimated": heating["fuel_liters_remaining"],
                 "capacity_liters": 3000.0,
                 "percent_estimated": heating["fuel_percent"],
-                "method": "Estimation logicielle déductive depuis jaugeage manuel au râteau du 17/10/2026 (46 cm / 130 cm ≈ 1 062 L) moins consommation brûleur Viessmann (±100–150 L).",
+                "method": "Estimation logicielle déductive depuis jaugeage manuel au râteau du 17/10/2026 (46 cm / 130 cm ≈ 1 062 L) plus livraisons enregistrées moins consommation brûleur Viessmann (±100–150 L).",
             },
             "pool_klereo": pool_live,
             "recent_history": [

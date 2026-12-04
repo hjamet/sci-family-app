@@ -9468,12 +9468,12 @@ def get_heating_status(
     return get_persisted_heating_status(db, force_refresh=(refresh or force_refresh))
 
 
-def persist_and_enrich_heating_status(db: Session, status_data: dict, now: Optional[datetime] = None) -> dict:
+def _apply_fuel_deliveries_to_status(db: Session, status_data: dict) -> dict:
     """
-    Enrichit un relevé ViCare réel complet avec la télémétrie fioul, le persiste dans
-    heating_live_snapshot + heating_telemetry_history, et expose last_seen_at / next_sync_at.
+    Recalcule dynamiquement le niveau de cuve fioul à partir des compteurs brûleur ViCare
+    et de toutes les livraisons enregistrées après CALIBRATION_DATE (idempotent, y compris
+    lorsque la passerelle Vitoconnect est hors ligne et qu'un snapshot en cache est servi).
     """
-    ref_now = now or datetime.utcnow()
     enriched = dict(status_data)
     deliveries = get_or_seed_fuel_deliveries(db)
     added_liters = sum(
@@ -9481,12 +9481,22 @@ def persist_and_enrich_heating_status(db: Session, status_data: dict, now: Optio
         for d in deliveries
         if d.get("date", "") > CALIBRATION_DATE
     )
-    if added_liters > 0 and enriched.get("burner_hours") is not None:
+    if added_liters > 0 and (enriched.get("burner_hours") is not None or enriched.get("burner_starts") is not None):
         enriched.update(calculate_fuel_telemetry(
             burner_hours=enriched.get("burner_hours"),
             burner_starts=enriched.get("burner_starts"),
             added_liters_since_base=added_liters
         ))
+    return enriched
+
+
+def persist_and_enrich_heating_status(db: Session, status_data: dict, now: Optional[datetime] = None) -> dict:
+    """
+    Enrichit un relevé ViCare réel complet avec la télémétrie fioul, le persiste dans
+    heating_live_snapshot + heating_telemetry_history, et expose last_seen_at / next_sync_at.
+    """
+    ref_now = now or datetime.utcnow()
+    enriched = _apply_fuel_deliveries_to_status(db, status_data)
     record_daily_fuel_snapshot(db, enriched)
     record_live_status(db, enriched, ref_now)
     return {
@@ -9516,7 +9526,10 @@ def get_persisted_heating_status(db: Session, force_refresh: bool = False) -> di
             f"Passerelle Vitoconnect hors ligne (dernier relevé reçu le {snapshot.recorded_at.strftime('%d/%m/%Y à %H:%M UTC')})"
             if is_stale else None
         )
-        return serve_snapshot(snapshot, is_cached_last_known=is_stale, live_error=stale_reason, now=now)
+        return _apply_fuel_deliveries_to_status(
+            db,
+            serve_snapshot(snapshot, is_cached_last_known=is_stale, live_error=stale_reason, now=now),
+        )
 
     try:
         status_data = ViCareService.get_status(force_refresh=force_refresh)
@@ -9526,7 +9539,10 @@ def get_persisted_heating_status(db: Session, force_refresh: bool = False) -> di
         detail = live_err.detail
         reason = detail.get("error") if isinstance(detail, dict) else str(detail)
         logger.warning(f"[HEATING] ViCare indisponible, dernier relevé réel servi ({snapshot.recorded_at}) : {reason}")
-        return serve_snapshot(snapshot, is_cached_last_known=True, live_error=reason, now=now)
+        return _apply_fuel_deliveries_to_status(
+            db,
+            serve_snapshot(snapshot, is_cached_last_known=True, live_error=reason, now=now),
+        )
 
     return persist_and_enrich_heating_status(db, status_data, now=now)
 
@@ -9894,7 +9910,10 @@ def get_heating_fuel_history(db: Session = Depends(get_db)):
     # Aucun appel ViCare ici : /sejour charge /api/heating/status en parallèle, et deux handshakes
     # simultanés saturaient la passerelle Vitoconnect. On lit le dernier relevé réel persisté.
     live_snapshot = get_live_snapshot(db)
-    telemetry = serve_snapshot(live_snapshot, is_cached_last_known=True) if live_snapshot else None
+    telemetry = (
+        _apply_fuel_deliveries_to_status(db, serve_snapshot(live_snapshot, is_cached_last_known=True))
+        if live_snapshot else None
+    )
 
     # Récupération des valeurs live courantes pour le brûleur et le stock
     live_starts = None
@@ -10004,6 +10023,11 @@ def get_heating_fuel_history(db: Session = Depends(get_db)):
             pass
 
     # Stock temps réel courant (current_liters)
+    added_liters_post = sum(
+        float(d.get("liters_delivered", 0.0))
+        for d in deliveries
+        if d.get("date", "") > CALIBRATION_DATE
+    )
     current_liters = None
     if telemetry and isinstance(telemetry, dict) and telemetry.get("fuel_liters_remaining") is not None:
         current_liters = float(telemetry["fuel_liters_remaining"])
@@ -10011,7 +10035,10 @@ def get_heating_fuel_history(db: Session = Depends(get_db)):
         current_liters = snapshots_by_date[today_str]["fuel_liters_remaining"]
     else:
         delta_live = max(0, live_starts - CALIBRATION_BURNER_STARTS)
-        current_liters = round(max(0.0, CALIBRATION_LITERS - (delta_live * LITERS_PER_START)), 1)
+        current_liters = round(
+            min(TANK_CAPACITY_LITERS, max(0.0, CALIBRATION_LITERS + added_liters_post - (delta_live * LITERS_PER_START))),
+            1,
+        )
 
     live_stock = current_liters
 
@@ -10100,17 +10127,24 @@ def get_heating_fuel_history(db: Session = Depends(get_db)):
         "point_type": "calibration"
     })
 
-    # 3. Points de télémétrie réelle depuis le 17/10/2026 (livraisons >= CALIBRATION_DATE et snapshots)
+    # 3. Points de télémétrie réelle depuis le 17/10/2026 (snapshots et livraisons triés chronologiquement)
     post_deliveries = [d for d in deliveries if d.get("date", "") >= CALIBRATION_DATE]
     post_deliveries.sort(key=lambda d: d.get("date", ""))
+    deliv_dates_post = {d.get("date", "") for d in post_deliveries}
+
+    post_events = []
 
     for d in post_deliveries:
         d_date = d.get("date", "")
         liters_deliv = float(d.get("liters_delivered", 0.0))
         stock_after = float(d.get("stock_after", 2864.0))
-        stock_before = round(max(0.0, stock_after - liters_deliv), 1)
+        stock_before = (
+            round(float(d["stock_before"]), 1)
+            if d.get("stock_before") is not None
+            else round(max(0.0, stock_after - liters_deliv), 1)
+        )
 
-        monthly_history.append({
+        post_events.append((d_date, 1, {
             "date": d_date,
             "month": d_date[:7],
             "label": f"{fmt_short_date(d_date)} (av. plein)",
@@ -10123,8 +10157,8 @@ def get_heating_fuel_history(db: Session = Depends(get_db)):
             "is_delivery": False,
             "is_telemetry": True,
             "point_type": "pre_delivery"
-        })
-        monthly_history.append({
+        }))
+        post_events.append((d_date, 2, {
             "date": d_date,
             "month": d_date[:7],
             "label": f"{fmt_short_date(d_date)} (+{int(round(liters_deliv))} L)",
@@ -10137,9 +10171,8 @@ def get_heating_fuel_history(db: Session = Depends(get_db)):
             "is_delivery": True,
             "is_telemetry": True,
             "point_type": "delivery"
-        })
+        }))
 
-    deliv_dates_post = {d.get("date", "") for d in post_deliveries}
     post_snapshots = [
         s for d_str, s in sorted(snapshots_by_date.items())
         if d_str > CALIBRATION_DATE and d_str != today_str and s.get("fuel_liters_remaining") is not None
@@ -10149,7 +10182,7 @@ def get_heating_fuel_history(db: Session = Depends(get_db)):
         if s_date in deliv_dates_post:
             continue
         s_liters = round(float(s["fuel_liters_remaining"]), 1)
-        monthly_history.append({
+        post_events.append((s_date, 0, {
             "date": s_date,
             "month": s_date[:7],
             "label": fmt_short_date(s_date),
@@ -10162,11 +10195,21 @@ def get_heating_fuel_history(db: Session = Depends(get_db)):
             "is_delivery": False,
             "is_telemetry": True,
             "point_type": "snapshot"
-        })
+        }))
+
+    post_events.sort(key=lambda item: (item[0], item[1]))
+    monthly_history.extend(item[2] for item in post_events)
 
     # Point Temps Réel Aujourd'hui (Live)
     live_stock_val = current_liters if current_liters is not None else CALIBRATION_LITERS
     live_h = round((live_stock_val / TANK_CAPACITY_LITERS) * TANK_TOTAL_HEIGHT_CM, 1)
+    burned_since_calib = round(
+        max(
+            max(0, live_starts - CALIBRATION_BURNER_STARTS) * LITERS_PER_START,
+            max(0, live_hours - CALIBRATION_BURNER_HOURS) * FLOW_LITERS_PER_HOUR,
+        ),
+        1,
+    )
     monthly_history.append({
         "date": today_str,
         "month": today_str[:7],
@@ -10175,7 +10218,7 @@ def get_heating_fuel_history(db: Session = Depends(get_db)):
         "liters": live_stock_val,
         "stock_liters": live_stock_val,
         "height_cm": live_h,
-        "consumed_liters": round(max(0.0, CALIBRATION_LITERS - live_stock_val), 1),
+        "consumed_liters": burned_since_calib,
         "delivery_liters": 0.0,
         "is_delivery": False,
         "is_telemetry": True,
@@ -10365,13 +10408,14 @@ async def create_fuel_delivery(
                 continue
             original_name = file_item.filename or "facture_fioul.pdf"
             clean_org = "Ets JOSSE SAS"
-            mmaaaa = date_val.replace("-", "")[:6] if date_val else datetime.utcnow().strftime("%m%Y")
+            d_parts = date_val.split("-") if date_val else []
+            mmaaaa = f"{d_parts[1]}{d_parts[0]}" if len(d_parts) == 3 else datetime.utcnow().strftime("%m%Y")
             inv_str = f"Facture {invoice_val}" if invoice_val else f"Livraison {date_val}"
             clean_title = f"{clean_org} {inv_str}"
             _, ext = os.path.splitext(original_name)
             if not ext:
                 ext = ".pdf"
-            canonical_filename = f"{clean_org} {mmaaaa} {clean_title}{ext}"
+            canonical_filename = f"{clean_org} {mmaaaa} {inv_str}{ext}"
             file_size = len(file_bytes)
             guessed_mime, _ = mimetypes.guess_type(canonical_filename)
             mimetype = file_item.content_type or guessed_mime or "application/pdf"
@@ -10492,6 +10536,7 @@ async def create_fuel_delivery(
         "document_url": primary_doc_url,
         "documents": all_attached_docs,
         "height_cm_after": height_after,
+        "stock_before": round(current_liters, 1),
         "stock_after": liters_after,
         "label": ""
     }
@@ -10502,7 +10547,16 @@ async def create_fuel_delivery(
         details=json.dumps(delivery_entry)
     ))
 
-    # 5. Mise à jour immédiate du snapshot quotidien du jour
+    # 5. Mise à jour immédiate du snapshot quotidien du jour + des champs fioul du HeatingLiveSnapshot
+    #    (sans modifier recorded_at afin de conserver l'horodatage réel du dernier relevé Vitoconnect)
+    live_snap = get_live_snapshot(db)
+    if live_snap and live_snap.payload:
+        live_payload = json.loads(live_snap.payload)
+        live_payload["fuel_liters_remaining"] = liters_after
+        live_payload["fuel_level_percent"] = percent_after
+        live_payload["fuel_height_cm"] = height_after
+        live_snap.payload = json.dumps(live_payload, default=str)
+
     today_str = datetime.utcnow().strftime("%Y-%m-%d")
     today_snap = db.query(Log).filter(
         Log.action == "FUEL_DAILY_SNAPSHOT",
