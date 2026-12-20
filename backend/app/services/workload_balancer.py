@@ -986,6 +986,7 @@ def calculate_workload_distribution(
         # Support both SQLAlchemy model instances and dicts
         if isinstance(res, dict):
             user_name = res.get("user_name", "Anonyme")
+            notes_raw = res.get("notes", "") or ""
             start_date = res.get("start_date", "")
             end_date = res.get("end_date", "")
             accepts_extra = res.get("accepts_extra_family", True)
@@ -994,6 +995,7 @@ def calculate_workload_distribution(
             cu = res.get("chambers_used", 1)
         else:
             user_name = getattr(res, "user_name", "Anonyme")
+            notes_raw = getattr(res, "notes", "") or ""
             start_date = getattr(res, "start_date", "")
             end_date = getattr(res, "end_date", "")
             accepts_extra = getattr(res, "accepts_extra_family", True)
@@ -1005,8 +1007,27 @@ def calculate_workload_distribution(
         rooms = calculate_effective_rooms(accepts_extra, rc, cu, cohab_type)
         score = float(days * rooms)
 
-        user_scores[user_name] = user_scores.get(user_name, 0.0) + score
-        user_days[user_name] = user_days.get(user_name, 0) + days
+        # Répartir équitablement le coût du séjour (jours × chambres) entre tous les associés mentionnés
+        involved_names: List[str] = []
+        m_match = re.search(r"\[Membres\s*:\s*([^\]]+)\]", str(notes_raw), flags=re.IGNORECASE)
+        if m_match:
+            for part in m_match.group(1).split(","):
+                cleaned_p = part.strip()
+                if cleaned_p:
+                    _, canon_p = canonicalize_member_display(cleaned_p)
+                    if canon_p not in involved_names:
+                        involved_names.append(canon_p)
+        if user_name:
+            _, canon_u = canonicalize_member_display(user_name)
+            if canon_u not in involved_names:
+                involved_names.insert(0, canon_u)
+        if not involved_names:
+            involved_names = [user_name or "Anonyme"]
+
+        split_score = score / float(len(involved_names))
+        for participant_name in involved_names:
+            user_scores[participant_name] = user_scores.get(participant_name, 0.0) + split_score
+            user_days[participant_name] = user_days.get(participant_name, 0) + days
 
     total_o = sum(user_scores.values())
 
@@ -1328,10 +1349,13 @@ def get_task_recommendations(
         cu = res.get("chambers_used", 1) if isinstance(res, dict) else getattr(res, "chambers_used", 1)
 
         score = calculate_reservation_score(s_date, e_date, accepts_extra, rc, cu, cohab)
+        involved_all = [m for m in (members or []) if _reservation_involves_member(res, m)]
+        divisor = float(max(1, len(involved_all)))
+        split_score = score / divisor
         for m in eligible_members:
             if _reservation_involves_member(res, m):
                 _, m_name = canonicalize_member_display(m)
-                usage_by_name[m_name] = usage_by_name.get(m_name, 0.0) + score
+                usage_by_name[m_name] = usage_by_name.get(m_name, 0.0) + split_score
 
     # 2. Analyse des tâches à l'échelle globale de la SCI
     m_active_tasks: Dict[str, List[Dict[str, Any]]] = {}

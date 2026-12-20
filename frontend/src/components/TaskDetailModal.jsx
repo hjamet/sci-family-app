@@ -68,7 +68,6 @@ import SelectExistingDocumentModal from './SelectExistingDocumentModal';
 import FamilyChat from './common/FamilyChat';
 import { MarkdownContent } from './common/RichTextEditor';
 import KeyValueAttachmentList, { parseKeyValues } from './common/KeyValueAttachmentList';
-import { parseTaskMarkdown } from '../utils/taskMarkdownParser';
 import DiscardChangesModal from './common/DiscardChangesModal';
 import TaskEquityAssignmentSelector from './common/TaskEquityAssignmentSelector';
 import ScaleSlider from './common/ScaleSlider';
@@ -221,16 +220,6 @@ export default function TaskDetailModal({
     resolvedUserName.toLowerCase().includes('josephine')
   );
 
-  // Détection infaillible d'Henri Jamet (Annotation 3)
-  const isHenri = Boolean(
-    currentUser?.prenom === 'Henri' ||
-    currentUser?.id === 1 ||
-    (currentUser?.name && currentUser.name.toLowerCase().includes('henri')) ||
-    (typeof currentUser === 'string' && currentUser.toLowerCase().includes('henri')) ||
-    resolvedUserName.toLowerCase().includes('henri') ||
-    currentUser?.is_coordinator
-  );
-
   const userMeta = resolveUserMeta(currentUser);
   const currentUserId = currentUser?.id ?? userMeta?.id;
 
@@ -296,12 +285,6 @@ export default function TaskDetailModal({
   const [isSavingDirectAssignment, setIsSavingDirectAssignment] = useState(false);
   const [allTasksList, setAllTasksList] = useState([]);
   const [showDiscardModal, setShowDiscardModal] = useState(false);
-
-  // Import Markdown (Annotation 3 : Réservé à Henri Jamet)
-  const [isMarkdownImportOpen, setIsMarkdownImportOpen] = useState(false);
-  const [markdownImportText, setMarkdownImportText] = useState('');
-  const [markdownImportError, setMarkdownImportError] = useState('');
-  const [importSuccessBanner, setImportSuccessBanner] = useState('');
 
   // Commentaires (avec message d'accueil si nouvelle création, ou task.comments si existant)
   const [comments, setComments] = useState(() => {
@@ -559,70 +542,6 @@ export default function TaskDetailModal({
     }
     setEditVoteOptions(parsedOptions);
   }
-
-  const handleApplyMarkdownImport = () => {
-    if (!markdownImportText || !markdownImportText.trim()) {
-      setMarkdownImportError("Veuillez coller un texte Markdown ou charger un fichier .md.");
-      return;
-    }
-
-    try {
-      const parsed = parseTaskMarkdown(markdownImportText);
-
-      if (!parsed.title && !parsed.description && (!parsed.checklist || parsed.checklist.length === 0) && (!parsed.keyValues || parsed.keyValues.length === 0)) {
-        setMarkdownImportError("Aucune information exploitable n'a été trouvée dans le texte Markdown.");
-        return;
-      }
-
-      if (parsed.title) {
-        setEditTitle(parsed.title);
-      }
-      if (parsed.description) {
-        setEditDescription(parsed.description);
-      }
-      if (parsed.subject) {
-        setEditSubject(parsed.subject);
-      }
-      if (Array.isArray(parsed.checklist) && parsed.checklist.length > 0) {
-        setEditChecklist(parsed.checklist);
-      }
-      if (Array.isArray(parsed.keyValues) && parsed.keyValues.length > 0) {
-        setEditKeyValues(parsed.keyValues);
-      }
-      if (Array.isArray(parsed.documents) && parsed.documents.length > 0) {
-        setEditDocuments((prev) => {
-          const existingNames = new Set(prev.map((d) => d.name || d.filename));
-          const newDocs = parsed.documents.filter((d) => !existingNames.has(d.name || d.filename));
-          return [...prev, ...newDocs];
-        });
-      }
-      if (Array.isArray(parsed.externalLinks) && parsed.externalLinks.length > 0) {
-        setEditExternalLinks((prev) => {
-          const existingUrls = new Set(prev.map((l) => l.url || l));
-          const newLinks = parsed.externalLinks.filter((l) => !existingUrls.has(l.url));
-          return [...prev, ...newLinks];
-        });
-      }
-      if (parsed.isRecurring) {
-        setEditIsRecurring(true);
-        if (parsed.recurrenceInterval) setEditRecurrenceInterval(parsed.recurrenceInterval);
-        if (parsed.recurrenceUnit) setEditRecurrenceUnit(parsed.recurrenceUnit);
-      }
-      if (parsed.budget !== undefined && parsed.budget !== null) {
-        setEditBudget(String(parsed.budget));
-      }
-
-      setIsMarkdownImportOpen(false);
-      setMarkdownImportText('');
-      setMarkdownImportError('');
-      setImportSuccessBanner("Tâche pré-remplie avec succès depuis l'artefact Markdown !");
-      setTimeout(() => {
-        setImportSuccessBanner('');
-      }, 6000);
-    } catch (err) {
-      setMarkdownImportError(`Erreur lors de l'analyse Markdown : ${err.message || 'Erreur inattendue'}`);
-    }
-  };
 
   async function handleAttachExistingDocs(attachedDocs) {
     if (!Array.isArray(attachedDocs) || attachedDocs.length === 0) return;
@@ -1429,9 +1348,12 @@ export default function TaskDetailModal({
       ? [soloFallback]
       : (coValContributors.length > 0 ? Array.from(new Set(coValContributors)) : [soloFallback]);
     const noteClean = coValNotes.trim();
+    const soleContributor = finalContributors[0] || soloFallback;
     const defaultNote = finalContributors.length > 1
       ? `Co-validée par ${finalContributors.map((n) => n.split(' ')[0]).join(', ')} (partage uniforme des points).`
-      : `Mission validée par ${soloFallback.split(' ')[0]}.`;
+      : (soleContributor !== meFull
+          ? `Réalisée par ${soleContributor.split(' ')[0]} (validée par ${meFull.split(' ')[0]}).`
+          : `Mission réalisée par ${soleContributor.split(' ')[0]}.`);
 
     setCoValSubmitting(true);
     try {
@@ -1459,7 +1381,7 @@ export default function TaskDetailModal({
           completion_notes: noteClean || defaultNote,
         });
         const refreshed = await fetchTaskById(task.id);
-        updatedTask = (refreshed && refreshed.id) ? refreshed : { ...task, status: 'PENDING_VALIDATION', contributors: finalContributors, assigned_members: finalContributors };
+        updatedTask = (refreshed && refreshed.id) ? refreshed : { ...task, status: 'TERMINEE', contributors: finalContributors, assigned_members: finalContributors };
       }
       if (updatedTask && updatedTask.id) {
         setTask(updatedTask);
@@ -1468,6 +1390,10 @@ export default function TaskDetailModal({
         if (onTaskUpdated) onTaskUpdated(updatedTask);
       }
       setCoValOpen(false);
+      const finalStatus = String(updatedTask?.status || '').toUpperCase();
+      if (['TERMINEE', 'DONE', 'ARCHIVEE', 'COMPLETED'].includes(finalStatus)) {
+        onClose();
+      }
     } catch (err) {
       console.error('Erreur co-validation mission:', err);
       alert(err.message || 'Erreur lors de la validation de la mission.');
@@ -2515,46 +2441,14 @@ export default function TaskDetailModal({
                   </div>
                 )}
 
-                {/* En-tête sobre d'édition + import Markdown pour Henri */}
+                {/* En-tête sobre d'édition */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-border-subtle">
                   <h2 className="font-serif text-lg sm:text-xl font-semibold text-forest-deep">
                     {isNewTask
                       ? (isVoteInitiative ? 'Nouvelle initiative au vote' : 'Nouvelle tâche')
                       : 'Modifier la tâche'}
                   </h2>
-
-                  {isHenri && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMarkdownImportError('');
-                        setIsMarkdownImportOpen(true);
-                      }}
-                      className="px-2.5 py-1.5 rounded-[7px] bg-sage-soft hover:bg-[#CDE3D7] text-forest-deep border border-sage-border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-                      title="Importer les champs depuis un artefact Markdown"
-                    >
-                      <span className="material-symbols-outlined text-[15px]">description</span>
-                      <span>Importer .md</span>
-                    </button>
-                  )}
                 </div>
-
-                {/* Bannière de confirmation après import Markdown réussi */}
-                {importSuccessBanner && (
-                  <div className="p-3 bg-sage-soft border border-sage-border rounded-[8px] flex items-center justify-between gap-2 text-xs font-semibold text-forest-deep">
-                    <div className="flex items-center gap-2">
-                      <span className="material-symbols-outlined text-primary text-[17px]">check_circle</span>
-                      <span>{importSuccessBanner}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setImportSuccessBanner('')}
-                      className="text-primary hover:text-forest-deep cursor-pointer"
-                    >
-                      <span className="material-symbols-outlined text-[15px]">close</span>
-                    </button>
-                  </div>
-                )}
 
                 {/* TOUT EN HAUT (Ann. 10 + Commentaire Urgence) : Les deux sliders 1–10 colorés Difficulté & Urgence */}
                 {!isVoteInitiative && (
@@ -3343,142 +3237,7 @@ export default function TaskDetailModal({
         onAttachSuccess={handleAttachExistingDocs}
       />
 
-      {/* Modale d'importation Markdown pour Henri Jamet (Annotation 3) */}
-      {isMarkdownImportOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
-          onClick={() => setIsMarkdownImportOpen(false)}
-        >
-          <div
-            className="bg-white dark:bg-slate-900 rounded-2xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col gap-4 max-h-[90vh] overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-emerald-700 text-[24px]">description</span>
-                <h3 className="text-base font-bold text-on-surface">
-                  Importer une tâche depuis Markdown
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsMarkdownImportOpen(false)}
-                className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-500 cursor-pointer"
-                title="Fermer"
-              >
-                <span className="material-symbols-outlined text-[20px]">close</span>
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              Glissez-déposez un fichier d'artefact <code className="bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded text-[11px] font-mono">.md</code> (produit par <strong>sci-task-creator</strong>) ou collez son contenu ci-dessous. Le titre, la description, les étapes, les coordonnées clés-valeurs et les documents seront automatiquement extraits et insérés dans le formulaire.
-            </p>
-
-            {/* Zone de drag & drop pour fichier .md */}
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                if (e.dataTransfer?.files?.[0]) {
-                  const file = e.dataTransfer.files[0];
-                  const reader = new FileReader();
-                  reader.onload = (event) => {
-                    setMarkdownImportText(event.target?.result || '');
-                    setMarkdownImportError('');
-                  };
-                  reader.readAsText(file);
-                }
-              }}
-              className="border-2 border-dashed border-emerald-300 dark:border-emerald-700/60 rounded-xl p-4 bg-emerald-50/50 dark:bg-emerald-950/20 text-center flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:bg-emerald-50 transition-colors"
-              onClick={() => {
-                const input = document.createElement('input');
-                input.type = 'file';
-                input.accept = '.md,.txt,text/markdown';
-                input.onchange = (e) => {
-                  if (e.target?.files?.[0]) {
-                    const file = e.target.files[0];
-                    const reader = new FileReader();
-                    reader.onload = (event) => {
-                      setMarkdownImportText(event.target?.result || '');
-                      setMarkdownImportError('');
-                    };
-                    reader.readAsText(file);
-                  }
-                };
-                input.click();
-              }}
-            >
-              <span className="material-symbols-outlined text-emerald-700 text-[28px]">upload_file</span>
-              <p className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
-                Cliquez pour choisir un fichier <span className="font-mono">.md</span> ou glissez-le ici
-              </p>
-              <p className="text-[11px] text-slate-500">
-                Prend en charge tous les fichiers générés par le skill sci-task-creator
-              </p>
-            </div>
-
-            {/* Zone de saisie directe Markdown */}
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-on-surface">
-                  Ou collez directement le texte Markdown :
-                </label>
-                {markdownImportText && (
-                  <button
-                    type="button"
-                    onClick={() => setMarkdownImportText('')}
-                    className="text-[11px] text-rose-600 hover:underline cursor-pointer"
-                  >
-                    Effacer le texte
-                  </button>
-                )}
-              </div>
-              <textarea
-                value={markdownImportText}
-                onChange={(e) => {
-                  setMarkdownImportText(e.target.value);
-                  if (markdownImportError) setMarkdownImportError('');
-                }}
-                rows={9}
-                placeholder="### 1. Titre de la Tâche...&#10;### 2. Description Complète...&#10;### 3. To-Do List...&#10;### 4. Tableau des Informations Importantes..."
-                className="w-full p-3 font-mono text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none placeholder:text-slate-400"
-              />
-            </div>
-
-            {markdownImportError && (
-              <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs font-medium flex items-center gap-1.5">
-                <span className="material-symbols-outlined text-[16px]">error</span>
-                <span>{markdownImportError}</span>
-              </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => setIsMarkdownImportOpen(false)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                Annuler
-              </button>
-              <button
-                type="button"
-                onClick={handleApplyMarkdownImport}
-                disabled={!markdownImportText.trim()}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <span className="material-symbols-outlined text-[16px]">check</span>
-                <span>Appliquer l'import</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modale de Co-Validation (Seul(e) ou Avec aide + Partage uniforme décimal des points) */}
+      {/* Modale de Co-Validation (Seul(e) ou Avec aide / Autre associé + Partage uniforme décimal des points) */}
       {coValOpen && (
         <div
           className="fixed inset-0 z-[10120] bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -3497,7 +3256,7 @@ export default function TaskDetailModal({
                   Valider « {task?.title} »
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Avez-vous travaillé seul(e) dessus ou d'autres personnes vous ont-elles aidé(e) ?
+                  Qui a réalisé cette mission ? Vous pouvez aussi valider pour un autre membre sans vous inclure.
                 </p>
               </div>
               <button
@@ -3519,7 +3278,7 @@ export default function TaskDetailModal({
                     : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <div className="text-xs font-bold">Seul(e)</div>
+                <div className="text-xs font-bold">Moi seul(e)</div>
                 <div className="text-[11px] text-slate-500 mt-0.5">
                   +{formatPointsFr(pointsMeta.effectivePoints)} pt{pointsMeta.effectivePoints > 1 ? 's' : ''} pour vous
                 </div>
@@ -3533,15 +3292,15 @@ export default function TaskDetailModal({
                     : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <div className="text-xs font-bold">Avec de l'aide</div>
-                <div className="text-[11px] text-slate-500 mt-0.5">Partage uniforme décimal</div>
+                <div className="text-xs font-bold">À plusieurs / Autre</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">Choisir les participants</div>
               </button>
             </div>
 
             {coValMode === 'shared' && (
               <div className="space-y-2.5">
                 <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Sélectionnez tous les participants ayant contribué :
+                  Sélectionnez la ou les personnes ayant réalisé la tâche :
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {COVAL_ALL_MEMBERS.map((memberName) => {
@@ -3582,13 +3341,18 @@ export default function TaskDetailModal({
                 {(() => {
                   const n = Math.max(1, coValContributors.length);
                   const each = Math.round((pointsMeta.effectivePoints / n) * 100) / 100;
+                  const meFull = resolveMemberDisplayName(currentUserName) || currentUserName || '';
+                  const soleName = n === 1 && coValContributors[0] ? coValContributors[0].split(' ')[0] : null;
+                  const soleIsOther = n === 1 && coValContributors[0] && coValContributors[0] !== meFull;
                   return (
                     <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-950 flex items-center justify-between gap-2">
                       <span className="font-medium">
-                        {formatPointsFr(pointsMeta.effectivePoints)} pts ÷ {n} participant{n > 1 ? 's' : ''}
+                        {soleIsOther
+                          ? `Attribuée intégralement à ${soleName} (sans vous inclure)`
+                          : `${formatPointsFr(pointsMeta.effectivePoints)} pts ÷ ${n} participant${n > 1 ? 's' : ''}`}
                       </span>
-                      <span className="font-mono font-bold text-amber-900">
-                        {formatPointsFr(each)} pt{each > 1 ? 's' : ''} chacun
+                      <span className="font-mono font-bold text-amber-900 shrink-0">
+                        +{formatPointsFr(each)} pt{each > 1 ? 's' : ''}{n > 1 ? ' chacun' : ''}
                       </span>
                     </div>
                   );

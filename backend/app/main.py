@@ -6133,11 +6133,9 @@ def validate_task_unified(
         task.completion_notes = str(payload["completion_notes"]).strip()
     if task.locked_points is None and not bool(getattr(task, "is_collective", False)):
         task.locked_points = float(compute_task_market_value(task)["effective_points"])
+    task.status = "TERMINEE"
     if getattr(task, "is_recurring", False):
         task.last_completed_at = datetime.utcnow()
-        task.status = "A_FAIRE"
-    else:
-        task.status = "TERMINEE"
     task.needs_review = False
     if not task.reviewed_by:
         task.reviewed_by = canonicalize_member_display(current_user)[1]
@@ -6255,7 +6253,7 @@ def review_task_by_coordinator(
     elif st_up in ("PENDING_VALIDATION", "EN_ATTENTE_VALIDATION"):
         if task.locked_points is None and not bool(getattr(task, "is_collective", False)):
             task.locked_points = float(compute_task_market_value(task)["effective_points"])
-        task.status = "A_FAIRE" if getattr(task, "is_recurring", False) else "TERMINEE"
+        task.status = "TERMINEE"
         if getattr(task, "is_recurring", False):
             task.last_completed_at = datetime.utcnow()
 
@@ -6614,11 +6612,9 @@ def submit_task_done(
     is_coord_sub = bool(getattr(current_user, "is_coordinator", False)) if current_user else False
     if task.locked_points is None and not bool(getattr(task, "is_collective", False)):
         task.locked_points = float(compute_task_market_value(task)["effective_points"])
+    task.status = "TERMINEE"
     if getattr(task, "is_recurring", False):
         task.last_completed_at = datetime.utcnow()
-        task.status = "A_FAIRE"
-    else:
-        task.status = "TERMINEE"
     task.needs_review = not is_coord_sub
     task.updated_at = datetime.utcnow()
     if payload and payload.get("completion_notes"):
@@ -6978,11 +6974,9 @@ def _handle_unified_task_claim(
         task.taken_over_from_id = primary_previous.id
 
     if mode == "complete":
+        task.status = "TERMINEE"
         if getattr(task, "is_recurring", False):
             task.last_completed_at = datetime.utcnow()
-            task.status = "A_FAIRE"
-        else:
-            task.status = "TERMINEE"
         task.needs_review = not is_coord
         if completion_notes:
             task.completion_notes = completion_notes
@@ -7003,11 +6997,20 @@ def _handle_unified_task_claim(
                 f"{locked_str} pts{bonus_label} répartis uniformément ({per_str} pts chacun)."
             )
         else:
-            comment_text = (
-                f"✅ {current_user.prenom} a réalisé cette tâche{place_tag}"
-                + (f" (reprise à {prev_names})" if prev_names else " (prise au Magasin)")
-                + f" pour {locked_str} pts{bonus_label}."
-            )
+            solo_member = final_members[0] if final_members else my_canonical_name
+            solo_is_other = canonicalize_member_token(solo_member) != canonicalize_member_token(my_canonical_name)
+            if solo_is_other:
+                doer_prenom = solo_member.split()[0]
+                comment_text = (
+                    f"✅ {current_user.prenom} a validé cette tâche{place_tag} comme réalisée par {doer_prenom}"
+                    + f" pour {locked_str} pts{bonus_label}."
+                )
+            else:
+                comment_text = (
+                    f"✅ {current_user.prenom} a réalisé cette tâche{place_tag}"
+                    + (f" (reprise à {prev_names})" if prev_names else " (prise au Magasin)")
+                    + f" pour {locked_str} pts{bonus_label}."
+                )
         if completion_notes:
             comment_text += f"\nNote : {completion_notes}"
     else:
@@ -13320,6 +13323,14 @@ async def cron_banking_sync(request: Request, db: Session = Depends(get_db)):
         logger.warning(f"[CRON] Avertissement sync tâches sur place : {pres_err}")
         presence_sync_res = {"error": str(pres_err)}
 
+    # 4b. Réouverture planifiée des tâches récurrentes terminées arrivées à échéance
+    recurring_spawn_res = None
+    try:
+        recurring_spawn_res = spawn_due_recurring_tasks(db)
+    except Exception as rec_err:
+        logger.warning(f"[CRON] Avertissement récurrence tâches : {rec_err}")
+        recurring_spawn_res = {"error": str(rec_err)}
+
     # 5. Notifications intelligentes : rappel séjour 24 h avant (découplé chaudière) + relance dernier au classement (cadence mensuelle)
     # Respecte strictement le coupe-circuit pré-lancement (`TASK_EMAILS_LIVE_ENABLED != 'true'` => dry_run=True, 0 envoi).
     smart_notifs_res = None
@@ -13343,6 +13354,7 @@ async def cron_banking_sync(request: Request, db: Session = Depends(get_db)):
         "drive_status": drive_status,
         "reconciliation": rec_res,
         "presence_tasks_sync": presence_sync_res,
+        "recurring_tasks_spawned": recurring_spawn_res,
         "smart_task_notifications": smart_notifs_res,
     }
 
@@ -13524,9 +13536,114 @@ async def cron_presence_task_sync(request: Request, db: Session = Depends(get_db
     return sync_onsite_presence_tasks(db, trigger_source="api_manual_cron", dry_run=False)
 
 
+def _add_calendar_months(dt: datetime, months: int) -> datetime:
+    import calendar
+    total_months = (dt.year * 12 + (dt.month - 1)) + months
+    year, month_zero = divmod(total_months, 12)
+    month = month_zero + 1
+    day = min(dt.day, calendar.monthrange(year, month)[1])
+    return dt.replace(year=year, month=month, day=day)
+
+
+def spawn_due_recurring_tasks(db: Session, now_utc: Optional[datetime] = None) -> Dict[str, Any]:
+    """
+    Crée une nouvelle occurrence libre au Magasin pour chaque tâche récurrente terminée
+    dont l'intervalle de récurrence est écoulé, tout en conservant l'occurrence archivée
+    intacte (points & historique préservés).
+    """
+    ref_now = now_utc or datetime.utcnow()
+    if ref_now.tzinfo is not None:
+        ref_now = ref_now.astimezone(timezone.utc).replace(tzinfo=None)
+
+    completed_recurring = db.query(Task).filter(
+        Task.is_recurring == True,
+        Task.status.in_(["TERMINEE", "DONE", "ARCHIVEE", "COMPLETED"]),
+        Task.last_completed_at.isnot(None),
+    ).all()
+
+    spawned_ids: List[int] = []
+    for old_t in completed_recurring:
+        last_done = old_t.last_completed_at
+        if last_done is None:
+            continue
+        if last_done.tzinfo is not None:
+            last_done = last_done.astimezone(timezone.utc).replace(tzinfo=None)
+
+        interval = max(1, int(getattr(old_t, "recurrence_interval", 1) or 1))
+        unit = str(getattr(old_t, "recurrence_unit", "mois") or "mois").strip().lower()
+
+        is_due = False
+        if "jour" in unit:
+            is_due = ref_now >= (last_done + timedelta(days=interval))
+        elif "semaine" in unit:
+            is_due = ref_now >= (last_done + timedelta(weeks=interval))
+        elif "an" in unit:
+            is_due = ref_now >= _add_calendar_months(last_done, interval * 12)
+        elif "sejour" in unit or "séjour" in unit:
+            last_done_str = last_done.strftime("%Y-%m-%d")
+            today_str = ref_now.strftime("%Y-%m-%d")
+            stays_since = db.query(Reservation).filter(
+                Reservation.status == "Confirmée",
+                Reservation.start_date > last_done_str,
+                Reservation.start_date <= today_str,
+            ).count()
+            is_due = stays_since >= interval
+        else:
+            is_due = ref_now >= _add_calendar_months(last_done, interval)
+
+        if not is_due:
+            continue
+
+        new_task = Task(
+            title=old_t.title,
+            description=old_t.description,
+            subject=old_t.subject,
+            category=old_t.category,
+            priority=old_t.priority,
+            status="EN_COURS",
+            complexity=old_t.complexity,
+            difficulty_score=getattr(old_t, "difficulty_score", None),
+            urgency_score=getattr(old_t, "urgency_score", None),
+            charge_points=old_t.charge_points,
+            budget=old_t.budget,
+            budget_notes=old_t.budget_notes,
+            onsite_presence=old_t.onsite_presence,
+            is_recurring=True,
+            recurrence_interval=old_t.recurrence_interval,
+            recurrence_unit=old_t.recurrence_unit,
+            auto_assign_by_workload=False,
+            assigned_members="[]",
+            assignee_id=None,
+            contributors=None,
+            locked_points=None,
+            is_collective=bool(getattr(old_t, "is_collective", False)),
+            collective_completions="{}",
+            labels=getattr(old_t, "labels", None),
+            checklist=old_t.checklist,
+            documents=old_t.documents,
+            external_links=old_t.external_links,
+            key_values=old_t.key_values,
+            custom_fields=old_t.custom_fields,
+            created_by=old_t.created_by,
+            published_at=ref_now,
+            needs_review=False,
+            created_at=ref_now,
+            updated_at=ref_now,
+        )
+        old_t.is_recurring = False
+        db.add(new_task)
+        db.flush()
+        spawned_ids.append(new_task.id)
+
+    if spawned_ids:
+        db.commit()
+
+    return {"checked": len(completed_recurring), "spawned_count": len(spawned_ids), "spawned_ids": spawned_ids}
+
+
 @app.api_route("/api/cron/calls-for-funds", methods=["GET", "POST"], tags=["Crons"])
 async def cron_calls_for_funds(request: Request, db: Session = Depends(get_db)):
-    """Cron mensuel Vercel (1er du mois à 08:00 UTC) : génération idempotente des avis et envoi réel automatique."""
+    """Cron mensuel Vercel (25 du mois à 08:00 UTC) : génération idempotente des avis et envoi réel automatique."""
     verify_cron_auth(request)
     from .services.email_service import MAINTENANCE_EMAIL_REDIRECT_ONLY
     if MAINTENANCE_EMAIL_REDIRECT_ONLY:
@@ -13704,6 +13821,7 @@ def evaluate_and_enforce_pool_watchdog(
 
     try:
         klereo_status = KlereoService.get_pool_status(force_refresh=not dry_run)
+        wifi_box_ok = bool(klereo_status.get("wifi_box_ok", True))
         pool_radio_ok = bool(klereo_status.get("radio_link_ok", True)) and not bool(klereo_status.get("radio_error", False))
         pac_mode_code = klereo_status.get("pac_mode_code")
         pac_relay_active = bool(klereo_status.get("pac_active", False))
@@ -13711,6 +13829,7 @@ def evaluate_and_enforce_pool_watchdog(
         pump_mode_code = klereo_status.get("pump_mode_code")
         air_temp = klereo_status.get("air_temperature")
         infos_time_s = klereo_status.get("infos_time_s")
+        last_ping_s = klereo_status.get("last_ping_s")
         chauff_total_s = klereo_status.get("heating_total_seconds")
 
         chauff_delta_s = None
@@ -13838,8 +13957,38 @@ def evaluate_and_enforce_pool_watchdog(
                 pool_sync_info["action_taken"] = f"watchdog_runtime_delta_{chauff_delta_s}s"
                 pool_sync_info["alerts_sent"].append("runtime_delta")
 
-            # Couche 3 : alerte coupure radio / silence coffret > 6h (max 1 alerte / 24h)
-            radio_silent_too_long = (not pool_radio_ok) or (infos_time_s is not None and infos_time_s > 21600)
+            # Couche 3 : alerte coupure radio / silence coffret STRICTEMENT > 6 h (21 600 s), max 1 alerte / 24 h.
+            # Les micro-coupures 4G nocturnes de 30 min à 2 h (code=noLink dès 30 min chez Klereo) ne doivent PAS déclencher cette alerte.
+            RADIO_SILENCE_THRESHOLD_S = 21600
+            link_currently_down = (not pool_radio_ok) or (infos_time_s is not None and infos_time_s > RADIO_SILENCE_THRESHOLD_S)
+            if link_currently_down:
+                down_since_raw = sched_state.get("watchdog_radio_down_since")
+                if not down_since_raw:
+                    sched_state["watchdog_radio_down_since"] = now_utc.isoformat()
+                    sched_dirty = True
+                    observed_down_s = 0.0
+                else:
+                    try:
+                        down_dt = datetime.fromisoformat(str(down_since_raw).replace("Z", "+00:00"))
+                        if down_dt.tzinfo is None:
+                            down_dt = down_dt.replace(tzinfo=timezone.utc)
+                        observed_down_s = max(0.0, (now_utc - down_dt).total_seconds())
+                    except Exception:
+                        observed_down_s = 0.0
+
+                silence_candidates = [observed_down_s]
+                if infos_time_s is not None:
+                    silence_candidates.append(float(infos_time_s))
+                if not wifi_box_ok and last_ping_s is not None:
+                    silence_candidates.append(float(last_ping_s))
+                effective_silence_s = max(silence_candidates)
+            else:
+                effective_silence_s = 0.0
+                if sched_state.get("watchdog_radio_down_since") and (infos_time_s is None or infos_time_s <= 3600):
+                    sched_state.pop("watchdog_radio_down_since", None)
+                    sched_dirty = True
+
+            radio_silent_too_long = link_currently_down and (effective_silence_s > RADIO_SILENCE_THRESHOLD_S)
             if radio_silent_too_long:
                 last_radio_alert_raw = sched_state.get("watchdog_last_radio_alert_at")
                 should_alert_radio = True
@@ -13853,7 +14002,7 @@ def evaluate_and_enforce_pool_watchdog(
                     except Exception:
                         pass
                 if should_alert_radio:
-                    silence_h = round((infos_time_s or 0) / 3600.0, 1)
+                    silence_h = round(effective_silence_s / 3600.0, 1)
                     details = (
                         f"⚠️ La liaison radio/Wi-Fi Klereo Piscine est muette depuis ~{silence_h} h "
                         f"(code={klereo_status.get('klereo_alert_code') or 'stale'}). "
@@ -13868,9 +14017,6 @@ def evaluate_and_enforce_pool_watchdog(
                     sched_state["watchdog_last_radio_alert_at"] = now_utc.isoformat()
                     sched_dirty = True
                     pool_sync_info["alerts_sent"].append("radio_silence_6h")
-            elif sched_state.get("watchdog_last_radio_alert_at") and infos_time_s is not None and infos_time_s <= 3600:
-                sched_state.pop("watchdog_last_radio_alert_at", None)
-                sched_dirty = True
 
             # Couche 4 : alerte antigel critique si filtration coupée (mode=0) sous 3.0 °C extérieur
             if pool_radio_ok and pump_mode_code == 0 and air_temp is not None and float(air_temp) < 3.0:

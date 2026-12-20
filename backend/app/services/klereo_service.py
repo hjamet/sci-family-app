@@ -707,6 +707,7 @@ class KlereoService:
                 "last_sync_label": last_sync_label,
                 "telemetry_stale": telemetry_stale,
                 "infos_time_s": infos_time_s,
+                "last_ping_s": last_ping_s,
                 "water_temp_age_s": water_temp_age_s,
                 "air_temp_age_s": air_temp_age_s,
                 "pac_state_age_s": pac_state_age_s,

@@ -2377,11 +2377,11 @@ def execute_toaster_action(
             if target_task.locked_points is None and not bool(getattr(target_task, "is_collective", False)):
                 target_task.locked_points = float(compute_task_market_value(target_task)["effective_points"])
             # Validation immédiate : crédit immédiat des points + revue coordinateur discrète si non-coordinateur
+            # Toute tâche validée (y compris récurrente) passe en TERMINEE afin de disparaître du Magasin
+            # et créditer immédiatement les points ; la prochaine occurrence sera recréée à échéance par le cron quotidien.
+            target_task.status = "TERMINEE"
             if getattr(target_task, "is_recurring", False):
                 target_task.last_completed_at = datetime.utcnow()
-                target_task.status = "A_FAIRE"
-            else:
-                target_task.status = "TERMINEE"
             target_task.needs_review = not bool(member.is_coordinator)
             target_task.completion_notes = str(
                 merged_payload.get("completion_notes") or f"Réalisée par {member_display} via Mr. Collins"

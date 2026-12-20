@@ -123,7 +123,7 @@ function StatistiquesPageInner({ currentUser, onOpenOnboardingModal }) {
 
     const membersList = Object.values(memberStats);
     const computedTotalDays = membersList.reduce((acc, m) => acc + m.days, 0);
-    const computedTotalStays = membersList.reduce((acc, m) => acc + m.stays, 0);
+    const computedTotalStays = filteredReservations.length;
     const activeCount = membersList.filter(m => m.days > 0 || m.stays > 0).length;
 
     const denominatorDays = period === '3_months' ? 90 : 365;

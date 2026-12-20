@@ -43,11 +43,51 @@ function resolveKeyValueMeta(keyName = '', value = '') {
   const k = keyName.toLowerCase();
   const v = value.toLowerCase();
 
-  // Téléphone (Annotation 6 : Pas de bouton Appeler cassé ni d'URL tel: concaténant les numéros)
+  // 1. Lien URL explicite ou clé Web/Maps (AVANT email pour éviter les faux positifs sur @lat,lng de Google Maps)
+  const rawVal = value.trim();
+  const isStrictEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawVal);
+  const isExplicitUrl = /^https?:\/\//i.test(rawVal) || /^www\./i.test(rawVal);
+  const isWebKey =
+    k.includes('site') ||
+    k.includes('lien') ||
+    k.includes('url') ||
+    k.includes('web') ||
+    k.includes('maps') ||
+    k.includes('itinéraire') ||
+    k.includes('itineraire');
+  const isBareDomain =
+    !rawVal.includes(' ') &&
+    !rawVal.includes('@') &&
+    /\.(fr|com|org|net|io|eu|ch|be|ca|gov|info|app|dev|biz)([/?#]|$)/i.test(rawVal);
+
+  if (isExplicitUrl || (!isStrictEmail && (isWebKey || isBareDomain))) {
+    const actionUrl = /^https?:\/\//i.test(rawVal) ? rawVal : `https://${rawVal}`;
+    const isGoogleMaps =
+      v.includes('google.com/maps') ||
+      v.includes('google.fr/maps') ||
+      v.includes('maps.google.') ||
+      v.includes('maps.app.goo.gl') ||
+      v.includes('goo.gl/maps') ||
+      k.includes('maps');
+
+    return {
+      type: 'link',
+      icon: isGoogleMaps ? 'location_on' : 'language',
+      badgeLabel: isGoogleMaps ? 'Google Maps' : 'Site web',
+      badgeColor: 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border-teal-200 dark:border-teal-800/60',
+      iconColor: 'bg-teal-100 text-teal-700 dark:bg-teal-950/70 dark:text-teal-300 border border-teal-200 dark:border-teal-800',
+      actionUrl,
+      actionTitle: isGoogleMaps ? 'Ouvrir sur Google Maps' : 'Ouvrir le site internet',
+      actionIcon: 'open_in_new',
+    };
+  }
+
+  // 2. Téléphone (Pas de bouton Appeler cassé ni d'URL tel: concaténant les numéros)
   if (k.includes('tel') || k.includes('téléphone') || k.includes('phone') || k.includes('mobile') || k.includes('portable')) {
     return {
       type: 'phone',
       icon: 'call',
+      badgeLabel: 'Téléphone',
       badgeColor: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60',
       iconColor: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800',
       actionUrl: null,
@@ -55,21 +95,24 @@ function resolveKeyValueMeta(keyName = '', value = '') {
     };
   }
 
-  // Email
-  if (k.includes('email') || k.includes('mail') || k.includes('courriel') || v.includes('@')) {
-    const cleanEmail = value.trim();
+  // 3. Email (uniquement adresse e-mail stricte ou clé explicitement e-mail avec adresse extractible)
+  const isEmailKey = k.includes('email') || k.includes('e-mail') || k.includes('mail') || k.includes('courriel');
+  const emailMatch = rawVal.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+  if (isStrictEmail || (isEmailKey && emailMatch)) {
+    const targetEmail = isStrictEmail ? rawVal : emailMatch[0];
     return {
       type: 'email',
       icon: 'alternate_email',
+      badgeLabel: 'E-mail',
       badgeColor: 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-200 dark:border-sky-800/60',
       iconColor: 'bg-sky-100 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300 border border-sky-200 dark:border-sky-800',
-      actionUrl: `mailto:${cleanEmail}`,
+      actionUrl: `mailto:${targetEmail}`,
       actionTitle: 'Envoyer un courriel',
       actionIcon: 'send',
     };
   }
 
-  // Entreprise / Fournisseur / Prestataire / Artisan
+  // 4. Entreprise / Fournisseur / Prestataire / Artisan
   if (
     k.includes('entreprise') ||
     k.includes('société') ||
@@ -83,53 +126,34 @@ function resolveKeyValueMeta(keyName = '', value = '') {
     return {
       type: 'business',
       icon: 'domain',
+      badgeLabel: 'Prestataire',
       badgeColor: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/60',
       iconColor: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800',
       actionUrl: null,
     };
   }
 
-  // Contact / Personne
-  if (k.includes('contact') || k.includes('interlocuteur') || k.includes('responsable') || k.includes('artisan')) {
+  // 5. Contact / Personne
+  if (k.includes('contact') || k.includes('interlocuteur') || k.includes('responsable')) {
     return {
       type: 'contact',
       icon: 'badge',
+      badgeLabel: 'Contact',
       badgeColor: 'bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300 border-purple-200 dark:border-purple-800/60',
       iconColor: 'bg-purple-100 text-purple-700 dark:bg-purple-950/70 dark:text-purple-300 border border-purple-200 dark:border-purple-800',
       actionUrl: null,
     };
   }
 
-  // Devis / Facture / Montant / SIRET / IBAN
+  // 6. Devis / Facture / Montant / SIRET / IBAN
   if (k.includes('devis') || k.includes('facture') || k.includes('siret') || k.includes('iban') || k.includes('prix') || k.includes('montant')) {
     return {
       type: 'finance',
       icon: 'receipt_long',
+      badgeLabel: 'Référence',
       badgeColor: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-200 dark:border-amber-800/60',
       iconColor: 'bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-200 dark:border-amber-800',
       actionUrl: null,
-    };
-  }
-
-  // Lien URL ou Site web (Annotation 2 : Détection enrichie URL/Site web)
-  const isWebKey = k.includes('site') || k.includes('lien') || k.includes('url') || k.includes('web');
-  const isWebVal = v.startsWith('http://') || v.startsWith('https://') || v.startsWith('www.') ||
-    /\.(fr|com|org|net|io|eu|ch|be|ca|gov|info|app|dev|biz)(\/|$|\?|#|\s)/i.test(v);
-
-  if (isWebKey || isWebVal || v.startsWith('http://') || v.startsWith('https://')) {
-    const rawVal = value.trim();
-    const actionUrl = (rawVal.startsWith('http://') || rawVal.startsWith('https://'))
-      ? rawVal
-      : `https://${rawVal}`;
-    return {
-      type: 'link',
-      icon: 'language',
-      emoji: '🌐',
-      badgeColor: 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border-teal-200 dark:border-teal-800/60',
-      iconColor: 'bg-teal-100 text-teal-700 dark:bg-teal-950/70 dark:text-teal-300 border border-teal-200 dark:border-teal-800',
-      actionUrl: actionUrl,
-      actionTitle: 'Ouvrir le site internet',
-      actionIcon: 'open_in_new',
     };
   }
 
@@ -137,8 +161,8 @@ function resolveKeyValueMeta(keyName = '', value = '') {
   return {
     type: 'generic',
     icon: 'label',
-    emoji: null,
-    badgeColor: 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-200 dark:border-violet-800/60',
+    badgeLabel: 'Clé-valeur',
+    badgeColor: 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border-violet-200 dark:border-violet-800/60',
     iconColor: 'bg-violet-100 text-violet-700 dark:bg-violet-950/70 dark:text-violet-300 border border-violet-200 dark:border-violet-800',
     actionUrl: null,
   };
@@ -271,9 +295,9 @@ export default function KeyValueAttachmentList({
             return (
               <div
                 key={`kv-${idx}-${item.key}`}
-                className="p-3 bg-canvas-slate dark:bg-slate-900/50 rounded-xl flex items-center justify-between gap-3 shadow-xs border border-slate-200 dark:border-slate-800 hover:border-violet-300 dark:hover:border-violet-700 transition-all"
+                className="p-3 bg-canvas-slate dark:bg-slate-900/50 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs border border-slate-200 dark:border-slate-800 hover:border-violet-300 dark:hover:border-violet-700 transition-all overflow-hidden"
               >
-                <div className="flex items-center gap-3 min-w-0">
+                <div className="flex items-start gap-3 flex-1 min-w-0">
                   <div
                     className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-2xs ${meta.iconColor}`}
                   >
@@ -282,20 +306,15 @@ export default function KeyValueAttachmentList({
                     </span>
                   </div>
 
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <p className="font-label-md text-xs font-bold text-on-surface break-words flex items-center gap-1.5">
-                        {meta.emoji && (
-                          <span className="text-sm select-none" title="Site web / Lien en ligne">
-                            {meta.emoji}
-                          </span>
-                        )}
                         <span>{item.key}</span>
                       </p>
                       <button
                         type="button"
                         onClick={() => copyToClipboard(item.key, true, idx)}
-                        className={`h-5 px-1.5 rounded text-[10px] font-semibold flex items-center gap-0.5 transition-all cursor-pointer ${
+                        className={`h-5 px-1.5 rounded text-[10px] font-semibold flex items-center gap-0.5 transition-all cursor-pointer shrink-0 ${
                           copiedKeyIndex === idx
                             ? 'bg-emerald-600 text-white shadow-2xs'
                             : 'bg-white dark:bg-slate-800 text-slate-500 hover:text-emerald-700 border border-slate-200 dark:border-slate-700'
@@ -308,30 +327,30 @@ export default function KeyValueAttachmentList({
                         </span>
                         <span>{copiedKeyIndex === idx ? 'Clé copiée !' : 'Clé'}</span>
                       </button>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 border flex items-center gap-1 ${meta.badgeColor}`}>
-                        {meta.type === 'link' ? '🌐 Site web' : 'Clé-valeur'}
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 border inline-flex items-center gap-1 ${meta.badgeColor}`}>
+                        {meta.badgeLabel || 'Clé-valeur'}
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2 mt-0.5 min-w-0">
+                    <div className="mt-1 min-w-0">
                       {meta.actionUrl ? (
                         <a
                           href={meta.actionUrl}
                           target={meta.type === 'link' ? '_blank' : undefined}
                           rel={meta.type === 'link' ? 'noopener noreferrer' : undefined}
-                          className="font-body-md text-xs sm:text-sm font-semibold text-primary hover:underline break-words inline-flex items-center gap-1"
+                          className="font-body-md text-xs sm:text-sm font-semibold text-primary hover:underline break-all [overflow-wrap:anywhere] leading-snug block"
                           title={`${meta.actionTitle || 'Ouvrir'} : ${item.value}`}
                         >
                           <span>{item.value}</span>
                           {meta.type === 'link' && (
-                            <span className="material-symbols-outlined text-[14px] shrink-0 text-primary">
+                            <span className="material-symbols-outlined text-[13px] inline align-text-bottom ml-1 text-primary">
                               open_in_new
                             </span>
                           )}
                         </a>
                       ) : (
                         <span
-                          className="font-body-md text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 select-all break-words"
+                          className="font-body-md text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 select-all break-words [overflow-wrap:anywhere] leading-snug block"
                           title={item.value}
                         >
                           {item.value}
@@ -341,7 +360,7 @@ export default function KeyValueAttachmentList({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center justify-end gap-1.5 shrink-0">
                   {/* Bouton d'action directe (Appeler / Écrire / Ouvrir si disponible) */}
                   {meta.actionUrl && (
                     <a

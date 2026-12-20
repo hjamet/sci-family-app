@@ -72,9 +72,58 @@ export const DEFAULT_FAMILY_MEMBERS = [
 ];
 
 /**
+ * Formate l'horodatage d'un message :
+ * - Aujourd'hui -> « 13:38 »
+ * - Autre jour de l'année en cours -> « 25 nov. · 08:39 »
+ * - Autre année -> « 25 nov. 2025 · 08:39 »
+ */
+function formatChatTimestamp(createdAt, fallbackDate = '') {
+  if (createdAt) {
+    let normalized = createdAt;
+    if (typeof createdAt === 'string') {
+      const trimmed = createdAt.trim();
+      if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(trimmed) && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(trimmed)) {
+        normalized = `${trimmed.replace(' ', 'T')}Z`;
+      }
+    }
+    const d = new Date(normalized);
+    if (!Number.isNaN(d.getTime())) {
+      const now = new Date();
+      const sameDay =
+        d.getFullYear() === now.getFullYear() &&
+        d.getMonth() === now.getMonth() &&
+        d.getDate() === now.getDate();
+      const timeStr = d.toLocaleTimeString('fr-FR', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const fullTitle = d.toLocaleString('fr-FR', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      if (sameDay) {
+        return { label: timeStr, title: fullTitle };
+      }
+      const sameYear = d.getFullYear() === now.getFullYear();
+      const dateStr = d.toLocaleDateString('fr-FR', sameYear
+        ? { day: 'numeric', month: 'short' }
+        : { day: 'numeric', month: 'short', year: 'numeric' }
+      );
+      return { label: `${dateStr} · ${timeStr}`, title: fullTitle };
+    }
+  }
+  return { label: fallbackDate || '', title: fallbackDate || '' };
+}
+
+/**
  * Rendu visuel soigné des messages :
  * - Détecte les liens/badges de documents administratifs : 📎 [Titre](URL), [Titre](URL), ou 📎 [Titre]
  *   et les rend cliquables pour ouvrir directement DocumentViewerModal sans téléchargement forcé (Annotation 10).
+ * - Rend les URLs brutes (https://..., www....) automatiquement cliquables sans débordement.
  * - Remplace chaque mention @Prénom par un badge surligné raffiné tout en préservant le texte et les sauts de ligne.
  */
 export function renderMessageContent(content, onOpenDocument = null) {
@@ -84,8 +133,9 @@ export function renderMessageContent(content, onOpenDocument = null) {
   // Regex combinée pour capturer :
   // 1. Documents avec lien markdown : 📎? [Titre](URL)
   // 2. Documents avec badge simple : 📎 [Titre]
-  // 3. Mentions : @Prénom
-  const combinedRegex = /(?:📎\s*)?\[([^\]]+)\]\(([^)]+)\)|📎\s*\[([^\]]+)\]|@([A-Za-zÀ-ÖØ-öø-ÿ]+)/g;
+  // 3. URLs brutes : https://... ou www....
+  // 4. Mentions : @Prénom
+  const combinedRegex = /(?:📎\s*)?\[([^\]]+)\]\(([^)]+)\)|📎\s*\[([^\]]+)\]|(https?:\/\/[^\s<>]+|www\.[^\s<>]+)|@([A-Za-zÀ-ÖØ-öø-ÿ]+)/g;
 
   const elements = [];
   let lastIndex = 0;
@@ -156,8 +206,34 @@ export function renderMessageContent(content, onOpenDocument = null) {
         </button>
       );
     } else if (match[4]) {
-      // Cas 3 : @Prénom ou @all / @tous (Annotation 10)
-      const name = match[4];
+      // Cas 3 : URL brute
+      let rawUrl = match[4];
+      let trailing = '';
+      while (/[.,;:!?)\]»"']$/.test(rawUrl)) {
+        if (rawUrl.endsWith(')') && (rawUrl.match(/\(/g) || []).length >= (rawUrl.match(/\)/g) || []).length) {
+          break;
+        }
+        trailing = rawUrl.slice(-1) + trailing;
+        rawUrl = rawUrl.slice(0, -1);
+      }
+      const href = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+      elements.push(
+        <a
+          key={`url-${match.index}`}
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-primary font-semibold underline decoration-primary/40 hover:decoration-primary break-all [overflow-wrap:anywhere]"
+        >
+          {rawUrl}
+        </a>
+      );
+      if (trailing) {
+        elements.push(trailing);
+      }
+    } else if (match[5]) {
+      // Cas 4 : @Prénom ou @all / @tous (Annotation 10)
+      const name = match[5];
       const isCollective = name.toLowerCase() === 'all' || name.toLowerCase() === 'tous';
       if (isCollective) {
         elements.push(
@@ -550,14 +626,8 @@ export default function FamilyChat({
 
             const reactionsList = normalizeReactions(msg.reactions);
 
-            // Formatage de la date / heure
-            let displayDate = msg.date || '';
-            if (!displayDate && msg.created_at) {
-              displayDate = new Date(msg.created_at).toLocaleTimeString('fr-FR', {
-                hour: '2-digit',
-                minute: '2-digit',
-              });
-            }
+            // Formatage de la date / heure (heure seule si aujourd'hui, date + heure sinon)
+            const { label: displayDate, title: displayDateTitle } = formatChatTimestamp(msg.created_at, msg.date);
 
             return (
               <div
@@ -571,13 +641,16 @@ export default function FamilyChat({
                   {initials}
                 </div>
 
-                <div className="flex flex-col flex-1 max-w-[85%]">
-                  {/* Ligne méta : PRÉNOM STRICT (zéro rôle / titre) + Heure */}
+                <div className="flex flex-col flex-1 min-w-0 max-w-[85%]">
+                  {/* Ligne méta : PRÉNOM STRICT (zéro rôle / titre) + Date/Heure */}
                   <div className="flex items-center gap-2 mb-1 px-0.5">
                     <span className="text-xs font-bold text-primary">
                       {authorFirstName}
                     </span>
-                    <span className="text-[11px] text-outline flex items-center gap-1">
+                    <span
+                      className="text-[11px] text-outline flex items-center gap-1"
+                      title={displayDateTitle || undefined}
+                    >
                       {msg.isOptimistic ? (
                         <span className="inline-flex items-center gap-1 text-amber-700 font-medium">
                           <span className="material-symbols-outlined text-[13px] animate-spin">schedule</span>
@@ -591,13 +664,13 @@ export default function FamilyChat({
 
                   {/* Bulle de message */}
                   <div
-                    className={`p-3 rounded-2xl rounded-tl-none shadow-xs text-xs sm:text-sm leading-relaxed border ${
+                    className={`p-3 rounded-2xl rounded-tl-none shadow-xs text-xs sm:text-sm leading-relaxed border min-w-0 ${
                       msg.isError
                         ? 'border-rose-400 bg-rose-50/70 text-rose-950'
                         : 'border-slate-200 bg-white text-on-surface'
                     }`}
                   >
-                    <p className="whitespace-pre-wrap leading-relaxed">{renderMessageContent(msg.content || msg.text, handleOpenDoc)}</p>
+                    <p className="whitespace-pre-wrap leading-relaxed break-words [overflow-wrap:anywhere]">{renderMessageContent(msg.content || msg.text, handleOpenDoc)}</p>
 
                     {/* Fail-Fast Erreur & Bouton Réessayer */}
                     {msg.isError && (

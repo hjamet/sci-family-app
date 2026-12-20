@@ -25,17 +25,17 @@ export function MarkdownContent({ content }) {
     if (currentList && currentList.length > 0) {
       if (listType === 'ol') {
         elements.push(
-          <ol key={`ol-${elements.length}`} className="list-decimal list-inside space-y-1 my-2 text-slate-700 dark:text-slate-200 text-xs sm:text-sm pl-1">
+          <ol key={`ol-${elements.length}`} className="list-decimal list-inside space-y-1 my-2 text-slate-700 dark:text-slate-200 text-xs sm:text-sm pl-1 min-w-0">
             {currentList.map((item, i) => (
-              <li key={i} className="leading-relaxed">{parseInlineMarkdown(item)}</li>
+              <li key={i} className="leading-relaxed break-words [overflow-wrap:anywhere]">{parseInlineMarkdown(item)}</li>
             ))}
           </ol>
         );
       } else {
         elements.push(
-          <ul key={`ul-${elements.length}`} className="list-disc list-inside space-y-1 my-2 text-slate-700 dark:text-slate-200 text-xs sm:text-sm pl-1">
+          <ul key={`ul-${elements.length}`} className="list-disc list-inside space-y-1 my-2 text-slate-700 dark:text-slate-200 text-xs sm:text-sm pl-1 min-w-0">
             {currentList.map((item, i) => (
-              <li key={i} className="leading-relaxed">{parseInlineMarkdown(item)}</li>
+              <li key={i} className="leading-relaxed break-words [overflow-wrap:anywhere]">{parseInlineMarkdown(item)}</li>
             ))}
           </ul>
         );
@@ -53,8 +53,8 @@ export function MarkdownContent({ content }) {
     let remaining = text;
     let keyIdx = 0;
 
-    // Pattern combiné pour liens [label](url), gras **text**, italique *text*, code `text`
-    const combinedRegex = /(\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`)/;
+    // Pattern combiné pour liens Markdown [label](url), URLs brutes (https://..., www....), gras **text**, italique *text*, code `text`
+    const combinedRegex = /(\[([^\]]+)\]\(([^)]+)\)|(https?:\/\/[^\s<>]+|www\.[^\s<>]+)|\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`)/;
 
     while (remaining) {
       const match = remaining.match(combinedRegex);
@@ -69,29 +69,55 @@ export function MarkdownContent({ content }) {
       }
 
       if (match[2] && match[3]) {
-        // Lien [texte](url)
+        // Lien Markdown [texte](url)
         parts.push(
           <a
             key={keyIdx++}
             href={match[3]}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-primary font-semibold hover:underline inline-flex items-center gap-0.5"
+            className="text-primary font-semibold underline decoration-primary/40 hover:decoration-primary break-words [overflow-wrap:anywhere]"
           >
             {match[2]}
           </a>
         );
       } else if (match[4]) {
-        // Gras **texte**
-        parts.push(<strong key={keyIdx++} className="font-bold text-slate-900 dark:text-slate-100">{match[4]}</strong>);
+        // URL brute détectée automatiquement (ex. lien Google Maps)
+        let rawUrl = match[4];
+        let trailing = '';
+        while (/[.,;:!?)\]»"']$/.test(rawUrl)) {
+          if (rawUrl.endsWith(')') && (rawUrl.match(/\(/g) || []).length >= (rawUrl.match(/\)/g) || []).length) {
+            break;
+          }
+          trailing = rawUrl.slice(-1) + trailing;
+          rawUrl = rawUrl.slice(0, -1);
+        }
+        const href = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+        parts.push(
+          <a
+            key={keyIdx++}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-primary font-semibold underline decoration-primary/40 hover:decoration-primary break-all [overflow-wrap:anywhere]"
+          >
+            {rawUrl}
+          </a>
+        );
+        if (trailing) {
+          parts.push(trailing);
+        }
       } else if (match[5]) {
-        // Italique *texte*
-        parts.push(<em key={keyIdx++} className="italic text-slate-800 dark:text-slate-300">{match[5]}</em>);
+        // Gras **texte**
+        parts.push(<strong key={keyIdx++} className="font-bold text-slate-900 dark:text-slate-100">{match[5]}</strong>);
       } else if (match[6]) {
+        // Italique *texte*
+        parts.push(<em key={keyIdx++} className="italic text-slate-800 dark:text-slate-300">{match[6]}</em>);
+      } else if (match[7]) {
         // Code `texte`
         parts.push(
-          <code key={keyIdx++} className="px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded font-mono text-[11px] border border-slate-200 dark:border-slate-700">
-            {match[6]}
+          <code key={keyIdx++} className="px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded font-mono text-[11px] border border-slate-200 dark:border-slate-700 break-words [overflow-wrap:anywhere]">
+            {match[7]}
           </code>
         );
       }
@@ -188,7 +214,7 @@ export function MarkdownContent({ content }) {
     if (line.startsWith('>')) {
       flushList();
       elements.push(
-        <blockquote key={`quote-${idx}`} className="border-l-4 border-amber-400 bg-amber-50/60 dark:bg-amber-950/30 pl-3 py-1.5 my-2 rounded-r-lg text-slate-700 dark:text-slate-300 italic text-xs sm:text-sm">
+        <blockquote key={`quote-${idx}`} className="border-l-4 border-amber-400 bg-amber-50/60 dark:bg-amber-950/30 pl-3 py-1.5 my-2 rounded-r-lg text-slate-700 dark:text-slate-300 italic text-xs sm:text-sm break-words [overflow-wrap:anywhere]">
           {parseInlineMarkdown(line.replace(/^>\s*/, ''))}
         </blockquote>
       );
@@ -220,7 +246,7 @@ export function MarkdownContent({ content }) {
     // Paragraphe classique
     flushList();
     elements.push(
-      <p key={`p-${idx}`} className="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed my-1">
+      <p key={`p-${idx}`} className="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed my-1 break-words [overflow-wrap:anywhere]">
         {parseInlineMarkdown(line)}
       </p>
     );
@@ -243,7 +269,7 @@ export function MarkdownContent({ content }) {
 
   flushList();
 
-  return <div className="rich-markdown-body space-y-1">{elements}</div>;
+  return <div className="rich-markdown-body space-y-1 min-w-0 break-words [overflow-wrap:anywhere]">{elements}</div>;
 }
 
 /**

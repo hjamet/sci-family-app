@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Gauge,
   RefreshCw,
@@ -10,7 +11,9 @@ import {
   Sparkles,
   Info,
   Award,
-  CheckSquare
+  CheckSquare,
+  ChevronRight,
+  X
 } from 'lucide-react';
 import TaskDetailModal from './TaskDetailModal';
 import { fetchTasks, fetchReservations, fetchMembersList } from '../api';
@@ -89,6 +92,7 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState(null);
   const [selectedTask, setSelectedTask] = useState(null);
+  const [activityModal, setActivityModal] = useState(null); // { memberPrenom: string, tab: 'assigned' | 'created' }
   const [selectedPeriod, setSelectedPeriod] = useState(propPeriod);
 
   const selectedPeriodOption = PERIOD_OPTIONS.find((opt) => opt.id === selectedPeriod) || PERIOD_OPTIONS[0];
@@ -137,6 +141,17 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
   useEffect(() => {
     loadData();
   }, []);
+
+  useEffect(() => {
+    if (!activityModal) return;
+    const handleEsc = (e) => {
+      if (e.key === 'Escape' && !selectedTask) {
+        setActivityModal(null);
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [activityModal, selectedTask]);
 
   // Calcul dynamique 100% réel des scores et du ratio gamifié d'implication selon la période sélectionnée
   const processedMembers = useMemo(() => {
@@ -380,7 +395,7 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
               Comment est-ce calculé ?
             </summary>
             <p className="mt-1 pl-4 border-l-2 border-indigo-200 text-slate-600">
-              Formule de calcul : <span className="font-mono font-semibold text-indigo-900">(missions réalisées + tâches créées validées + 0,5) / (séjours + 0,5)</span>. Chaque tâche réalisée compte pour 1, et chaque tâche créée validée par un superviseur donne un bonus de +1. L'ajout de 0,5 garantit un départ équitable pour chacun et évite toute division par zéro.
+              Formule de calcul : <span className="font-mono font-semibold text-indigo-900">(points des missions réalisées + bonus créations &amp; revues + 0,5) / (jours de présence + 0,5)</span>. Chaque tâche terminée crédite sa valeur en points (partagée uniformément en cas de co-validation), et chaque tâche créée validée ou revue coordinateur donne un bonus de +{formatPointsFr(TASK_MICRO_ACTION_POINTS)} pt. L&apos;ajout de 0,5 garantit un départ équitable sans division par zéro.
             </p>
           </details>
         </div>
@@ -571,7 +586,7 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
                           <span>2. Missions &amp; Tâches encaissées :</span>
                         </span>
                         <span className="font-black text-emerald-900 font-mono">
-                          {member.score_taches} {member.score_taches > 1 ? 'tâches' : 'tâche'}
+                          {formatPointsFr(member.score_taches)} {Number(member.score_taches) > 1 ? 'pts' : 'pt'}
                         </span>
                       </div>
 
@@ -579,7 +594,7 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
                         <div
                           style={{ width: `${pctTasks}%` }}
                           className="h-full bg-gradient-to-r from-emerald-500 to-teal-500 transition-all duration-500 rounded-full"
-                          title={`${member.score_taches} tâches encaissées (${pctTasks}% du max)`}
+                          title={`${formatPointsFr(member.score_taches)} pts cumulés (${pctTasks}% du max)`}
                         ></div>
                       </div>
 
@@ -597,94 +612,120 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
                     </div>
                   </div>
 
-                  {/* Clickable Real Task Badges per Member */}
-                  <div className="pt-3 mt-1 border-t border-slate-200/60 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1 mr-1 shrink-0">
-                        <CheckSquare className="w-3 h-3 text-indigo-600" />
-                        Missions assignées ({member.memberTasks.length}) :
-                      </span>
-                      {member.memberTasks.length === 0 ? (
-                        <span className="text-[11px] text-slate-400 italic">
-                          Aucune mission active assignée
-                        </span>
-                      ) : (
-                        member.memberTasks.map((task) => {
-                          const completed = isTaskCompleted(task);
-                          return (
-                            <button
-                              key={task.id}
-                              type="button"
-                              onClick={() => setSelectedTask(task)}
-                              className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold border transition-all shadow-2xs cursor-pointer hover:scale-[1.02] ${
-                                completed
-                                  ? 'bg-emerald-50/80 text-emerald-950 border-emerald-200 hover:border-emerald-400'
-                                  : task.status === 'EN_VOTE'
-                                  ? 'bg-amber-50 text-amber-950 border-amber-200 hover:border-amber-400'
-                                  : 'bg-white text-indigo-950 border-slate-200 hover:border-indigo-300'
-                              }`}
-                              title={`Cliquer pour afficher la fiche détaillée (${task.status})`}
-                            >
-                              <span
-                                className={`w-2 h-2 rounded-full ${
-                                  completed
-                                    ? 'bg-emerald-500'
-                                    : task.status === 'EN_VOTE'
-                                    ? 'bg-amber-500 animate-pulse'
-                                    : 'bg-indigo-500'
-                                }`}
-                              ></span>
-                              <span className="truncate max-w-[220px]">📋 {task.title}</span>
-                              {completed && (
-                                <span className="text-[9px] bg-emerald-100 text-emerald-800 font-bold px-1.5 py-0.2 rounded">
-                                  Validée
-                                </span>
-                              )}
-                              {Number(task.budget) > 0 && (
-                                <span className="text-[9px] font-mono font-bold bg-indigo-100 text-indigo-800 px-1.5 py-0.2 rounded-md">
-                                  {task.budget}€
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })
-                      )}
-                    </div>
+                  {/* Aperçus compacts cliquables (détail complet dans une modale dédiée) */}
+                  {(() => {
+                    const assignedPreview = member.memberTasks.slice(0, 2);
+                    const assignedMore = Math.max(0, member.memberTasks.length - assignedPreview.length);
+                    const createdList = member.createdApprovedTasks || [];
+                    const createdPreview = createdList.slice(0, 2);
+                    const createdMore = Math.max(0, createdList.length - createdPreview.length);
+                    const createdBonusPts = Math.round(createdList.length * TASK_MICRO_ACTION_POINTS * 100) / 100;
 
-                    {member.createdApprovedTasks && member.createdApprovedTasks.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-dashed border-slate-200">
-                        <span className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider flex items-center gap-1 mr-1 shrink-0">
-                          <Sparkles className="w-3 h-3 text-emerald-600" />
-                          Créées &amp; validées (+{member.createdApprovedTasks.length} bonus) :
-                        </span>
-                        {member.createdApprovedTasks.map((task) => {
-                          const completed = isTaskCompleted(task);
-                          return (
-                            <button
-                              key={`created-${task.id}`}
-                              type="button"
-                              onClick={() => setSelectedTask(task)}
-                              className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold border border-emerald-300 bg-emerald-50/90 text-emerald-950 transition-all shadow-2xs cursor-pointer hover:scale-[1.02] hover:border-emerald-500"
-                              title={`Tâche créée par ${member.prenom} et validée par un superviseur (${task.status})`}
-                            >
-                              <span className="text-amber-500 text-xs">✨</span>
-                              <span className="truncate max-w-[220px]">
-                                {completed ? `Créée & terminée : ${task.title}` : `Créée & ouverte : ${task.title}`}
-                              </span>
-                              <span className="text-[9px] bg-emerald-200/80 text-emerald-900 font-black px-1.5 py-0.2 rounded">
-                                +1 pt création
-                              </span>
-                              {Number(task.budget) > 0 && (
-                                <span className="text-[9px] font-mono font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.2 rounded-md">
-                                  {task.budget}€
+                    return (
+                      <div className="pt-3 mt-1 border-t border-slate-200/70 grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        {/* Aperçu Missions assignées */}
+                        <button
+                          type="button"
+                          onClick={() => setActivityModal({ memberPrenom: member.prenom, tab: 'assigned' })}
+                          className="group text-left p-3 rounded-[10px] bg-[#FCFBF8] hover:bg-[#F6F2EA] border border-[#DDD5C7] hover:border-[#B9AD98] transition-colors cursor-pointer flex flex-col gap-1.5"
+                          title={`Consulter les ${member.memberTasks.length} mission(s) assignée(s) à ${member.prenom}`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-[#1C2320] uppercase tracking-wider flex items-center gap-1.5">
+                              <CheckSquare className="w-3.5 h-3.5 text-[#35586C]" />
+                              <span>Missions assignées ({member.memberTasks.length})</span>
+                            </span>
+                            <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#1E4D3E] group-hover:underline shrink-0">
+                              <span>{member.memberTasks.length > 0 ? 'Consulter' : 'Détail'}</span>
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </span>
+                          </div>
+
+                          {assignedPreview.length === 0 ? (
+                            <span className="text-[11px] text-[#7A827B] italic">
+                              Aucune mission assignée
+                            </span>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                              {assignedPreview.map((task) => {
+                                const completed = isTaskCompleted(task);
+                                return (
+                                  <span
+                                    key={task.id}
+                                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] text-[11px] font-medium bg-white border border-[#DDD5C7] text-[#1C2320] max-w-full"
+                                  >
+                                    <span
+                                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                        completed ? 'bg-[#1E4D3E]' : 'bg-[#35586C]'
+                                      }`}
+                                    />
+                                    <span className="truncate max-w-[180px] sm:max-w-[210px]">{task.title}</span>
+                                  </span>
+                                );
+                              })}
+                              {assignedMore > 0 && (
+                                <span className="text-[11px] font-mono font-semibold text-[#535B55] px-1.5 py-0.5 rounded-[6px] bg-[#EDE7DB]">
+                                  +{assignedMore} autre{assignedMore > 1 ? 's' : ''}
                                 </span>
                               )}
-                            </button>
-                          );
-                        })}
+                            </div>
+                          )}
+                        </button>
+
+                        {/* Aperçu Créées & validées */}
+                        <button
+                          type="button"
+                          onClick={() => setActivityModal({ memberPrenom: member.prenom, tab: 'created' })}
+                          className="group text-left p-3 rounded-[10px] bg-[#FCFBF8] hover:bg-[#F6F2EA] border border-[#DDD5C7] hover:border-[#B9AD98] transition-colors cursor-pointer flex flex-col gap-1.5"
+                          title={`Consulter les ${createdList.length} tâche(s) créée(s) & validée(s) par ${member.prenom}`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-[#1E4D3E] uppercase tracking-wider flex items-center gap-1.5">
+                              <Sparkles className="w-3.5 h-3.5 text-[#9A7026]" />
+                              <span>
+                                Créées &amp; validées ({createdList.length}
+                                {createdBonusPts > 0 ? ` · +${formatPointsFr(createdBonusPts)} pt${createdBonusPts > 1 ? 's' : ''}` : ''})
+                              </span>
+                            </span>
+                            <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#1E4D3E] group-hover:underline shrink-0">
+                              <span>{createdList.length > 0 ? 'Consulter' : 'Détail'}</span>
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </span>
+                          </div>
+
+                          {createdPreview.length === 0 ? (
+                            <span className="text-[11px] text-[#7A827B] italic">
+                              Aucune tâche créée
+                            </span>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                              {createdPreview.map((task) => {
+                                const completed = isTaskCompleted(task);
+                                return (
+                                  <span
+                                    key={`prev-created-${task.id}`}
+                                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] text-[11px] font-medium bg-[#E6EFEA]/70 border border-[#C6DCD0] text-[#1C2320] max-w-full"
+                                  >
+                                    <span
+                                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                        completed ? 'bg-[#1E4D3E]' : 'bg-[#9A7026]'
+                                      }`}
+                                    />
+                                    <span className="truncate max-w-[180px] sm:max-w-[210px]">{task.title}</span>
+                                  </span>
+                                );
+                              })}
+                              {createdMore > 0 && (
+                                <span className="text-[11px] font-mono font-semibold text-[#1E4D3E] px-1.5 py-0.5 rounded-[6px] bg-[#E6EFEA]">
+                                  +{createdMore} autre{createdMore > 1 ? 's' : ''}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </button>
                       </div>
-                    )}
-                  </div>
+                    );
+                  })()}
                 </div>
               );
             });
@@ -692,6 +733,156 @@ function WorkloadDashboardInner({ currentUser, period: propPeriod = 'all' }) {
           </div>
         </>
       )}
+
+      {/* Modale / Tiroir consultable au clic pour les missions assignées & tâches créées d'un associé */}
+      {activityModal && (() => {
+        const activeMember = processedMembers.find((m) => m.prenom === activityModal.memberPrenom);
+        if (!activeMember) return null;
+        const activeTab = activityModal.tab || 'assigned';
+        const assignedList = activeMember.memberTasks || [];
+        const createdList = activeMember.createdApprovedTasks || [];
+        const itemsToDisplay = activeTab === 'created' ? createdList : assignedList;
+
+        const modalNode = (
+          <div
+            className="fixed inset-0 z-[75] bg-[#14201B]/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setActivityModal(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="member-activity-modal-title"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl max-h-[85vh] bg-[#FCFBF8] border border-[#DDD5C7] rounded-t-[14px] sm:rounded-[10px] shadow-xl flex flex-col overflow-hidden"
+            >
+              {/* En-tête éditorial sobre */}
+              <div className="px-5 py-4 border-b border-[#DDD5C7] flex items-start justify-between gap-3 bg-[#F6F2EA]/70">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3
+                      id="member-activity-modal-title"
+                      className="font-serif text-lg font-semibold text-[#1C2320] leading-tight"
+                    >
+                      Activité de {activeMember.fullName}
+                    </h3>
+                    <span className="text-xs font-mono font-semibold px-2 py-0.5 rounded-[6px] bg-[#F6EFE0] text-[#9A7026] border border-[#E5D3AB]">
+                      {formatPointsFr(activeMember.charge_points_completed || 0)} pt{Number(activeMember.charge_points_completed || 0) > 1 ? 's' : ''}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#535B55] mt-0.5">
+                    Cliquez sur une tâche pour ouvrir sa fiche détaillée.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActivityModal(null)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[6px] text-xs font-medium text-[#535B55] hover:text-[#1C2320] hover:bg-[#EDE7DB] transition-colors cursor-pointer shrink-0"
+                  title="Fermer (Échap)"
+                >
+                  <X className="w-4 h-4" />
+                  <span className="hidden sm:inline">Fermer</span>
+                </button>
+              </div>
+
+              {/* Onglets Missions assignées / Créées & validées */}
+              <div className="px-5 pt-3 border-b border-[#DDD5C7] flex items-center gap-2 bg-[#FCFBF8]">
+                <button
+                  type="button"
+                  onClick={() => setActivityModal({ memberPrenom: activeMember.prenom, tab: 'assigned' })}
+                  className={`pb-2.5 px-1 text-xs font-semibold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    activeTab === 'assigned'
+                      ? 'border-[#1E4D3E] text-[#1E4D3E]'
+                      : 'border-transparent text-[#535B55] hover:text-[#1C2320]'
+                  }`}
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span>Missions assignées ({assignedList.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActivityModal({ memberPrenom: activeMember.prenom, tab: 'created' })}
+                  className={`pb-2.5 px-1 text-xs font-semibold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    activeTab === 'created'
+                      ? 'border-[#1E4D3E] text-[#1E4D3E]'
+                      : 'border-transparent text-[#535B55] hover:text-[#1C2320]'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Créées &amp; validées ({createdList.length})</span>
+                </button>
+              </div>
+
+              {/* Liste défilante des tâches */}
+              <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-2">
+                {itemsToDisplay.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-[#7A827B] italic">
+                    {activeTab === 'created'
+                      ? `${activeMember.prenom} n'a pas encore créé de tâche validée.`
+                      : `Aucune mission assignée à ${activeMember.prenom}.`}
+                  </div>
+                ) : (
+                  itemsToDisplay.map((task) => {
+                    const completed = isTaskCompleted(task);
+                    const ptsShare = getTaskPointsShare(task);
+                    const ptsDisplay = activeTab === 'created'
+                      ? `+${formatPointsFr(TASK_MICRO_ACTION_POINTS)} pt création`
+                      : `${formatPointsFr(ptsShare.perMemberShare || getTaskPointsMeta(task).effectivePoints || 0)} pt${Number(ptsShare.perMemberShare || getTaskPointsMeta(task).effectivePoints || 0) > 1 ? 's' : ''}`;
+                    return (
+                      <button
+                        key={`${activeTab}-${task.id}`}
+                        type="button"
+                        onClick={() => setSelectedTask(task)}
+                        className="w-full text-left p-3 rounded-[8px] bg-white hover:bg-[#F6F2EA] border border-[#DDD5C7] hover:border-[#B9AD98] transition-colors cursor-pointer flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                completed
+                                  ? 'bg-[#1E4D3E]'
+                                  : task.status === 'EN_VOTE'
+                                  ? 'bg-[#9A7026]'
+                                  : 'bg-[#35586C]'
+                              }`}
+                            />
+                            <span className="text-xs sm:text-sm font-semibold text-[#1C2320] break-words">
+                              {task.title}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 flex-wrap text-[11px] text-[#535B55] pl-4">
+                            <span>{completed ? 'Terminée' : (task.status === 'EN_VOTE' ? 'En vote' : 'En cours')}</span>
+                            {task.subject && (
+                              <>
+                                <span>·</span>
+                                <span>{task.subject}</span>
+                              </>
+                            )}
+                            {Number(task.budget) > 0 && (
+                              <>
+                                <span>·</span>
+                                <span className="font-mono font-medium">~{Number(task.budget).toLocaleString('fr-FR')} €</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-[6px] bg-[#F6EFE0] text-[#9A7026] border border-[#E5D3AB]">
+                            {ptsDisplay}
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-[#7A827B]" />
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        );
+
+        return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
+      })()}
 
       {/* Unique Standard TaskDetailModal (DRY Radical) */}
       {selectedTask && (

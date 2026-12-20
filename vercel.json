@@ -12,7 +12,7 @@
   "crons": [
     {
       "path": "/api/cron/calls-for-funds",
-      "schedule": "0 8 1 * *"
+      "schedule": "0 8 25 * *"
     },
     {
       "path": "/api/cron/banking-sync",
