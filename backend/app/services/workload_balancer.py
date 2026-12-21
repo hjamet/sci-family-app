@@ -26,13 +26,13 @@ def calculate_effective_rooms(
     Henri's Capacity Penalty Rule:
     If cohabitation_type == 'exclusive' or accepts_extra_family is False,
     exclusive booking penalty applies -> rooms_count = 7 (100% SCI capacity penalty, ratio = 1.0).
-    Otherwise, returns selected rooms_count, fallback to chambers_used or 1.
+    Otherwise, returns selected rooms_count (0 allowed for day visits without bedrooms), fallback to chambers_used or 1.
     """
     if cohabitation_type == "exclusive" or accepts_extra_family is False:
         return 7
-    if rooms_count is not None and rooms_count > 0:
+    if rooms_count is not None and rooms_count >= 0:
         return rooms_count
-    if chambers_used is not None and chambers_used > 0:
+    if chambers_used is not None and chambers_used >= 0:
         return chambers_used
     return 1
 

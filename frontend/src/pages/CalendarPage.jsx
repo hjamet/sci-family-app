@@ -351,9 +351,12 @@ export default function CalendarPage({ properties, currentUser = 'Henri Jamet' }
     ? filteredReservations.map((r, idx) => {
         const { members, guests, cleanDescription } = extractParticipants(r);
         const roomsArr = Array.isArray(r.selected_rooms) ? r.selected_rooms : [];
+        const roomsNum = r.chambers_used ?? r.rooms_count ?? roomsArr.length;
         const roomsDisplay = roomsArr.length > 0
           ? `${roomsArr.length} chambre${roomsArr.length > 1 ? 's' : ''} : ${roomsArr.join(', ')}`
-          : `${r.chambers_used || 1} chambre(s)`;
+          : Number(roomsNum) === 0
+          ? 'Sans chambre (journée)'
+          : `${roomsNum} chambre${Number(roomsNum) > 1 ? 's' : ''}`;
         const totalGuestsCount = r.guest_count || (members.length + guests.length) || 1;
 
         return {

@@ -990,8 +990,18 @@ export default function ToasterPage({ currentUser }) {
               ? eg.split(',').map((s) => s.trim()).filter(Boolean)
               : [];
         }
-        if (!basePayload.arrival_time) basePayload.arrival_time = '15:00';
-        if (!basePayload.departure_time) basePayload.departure_time = '11:00';
+        const isSingleDayInit = Boolean(
+          basePayload.start_date && (!basePayload.end_date || basePayload.start_date === basePayload.end_date)
+        );
+        if (!basePayload.arrival_time) basePayload.arrival_time = isSingleDayInit ? '10:00' : '15:00';
+        if (!basePayload.departure_time) basePayload.departure_time = isSingleDayInit ? '18:00' : '11:00';
+        if (basePayload.chambers_used === undefined || basePayload.chambers_used === null) {
+          basePayload.chambers_used = basePayload.selected_rooms.length > 0
+            ? basePayload.selected_rooms.length
+            : (isSingleDayInit ? 0 : 1);
+        } else {
+          basePayload.chambers_used = Math.max(0, Number(basePayload.chambers_used));
+        }
         if (basePayload.activate_heating === undefined) basePayload.activate_heating = false;
         if (basePayload.activate_dhw === undefined) {
           basePayload.activate_dhw = Boolean(
@@ -1829,21 +1839,56 @@ export default function ToasterPage({ currentUser }) {
   const handleUpdateStayDateTime = (msgId, which, { date, time }) => {
     updateCardInMessage(msgId, (card) => {
       const p = { ...(card.payload || {}) };
+      const wasSingleDay = Boolean(p.start_date && p.end_date && p.start_date === p.end_date);
       if (which === 'start') {
         if (date) {
           p.start_date = date;
-          if (p.end_date && date > p.end_date) p.end_date = date;
+          if (!p.end_date || date > p.end_date) p.end_date = date;
         }
         if (time) p.arrival_time = time;
       } else {
         if (date) p.end_date = date;
         if (time) p.departure_time = time;
       }
+      const isNowSingleDay = Boolean(p.start_date && p.end_date && p.start_date === p.end_date);
+      let nextDeduced = card.deduced_fields;
+      const roomsEmpty = !Array.isArray(p.selected_rooms) || p.selected_rooms.length === 0;
+
+      // Comportement par défaut sur 1 seule journée (sans nuitée) : 0 chambre + horaires cohérents
+      if (!wasSingleDay && isNowSingleDay) {
+        if (!card._chambersManuallyEdited && roomsEmpty) {
+          p.chambers_used = 0;
+          nextDeduced = card.deduced_fields.map((d) =>
+            d.key === 'chambers_used' ? { ...d, value: '0', raw_value: 0 } : d
+          );
+        }
+        if (!time && p.arrival_time && p.departure_time && p.departure_time <= p.arrival_time) {
+          p.arrival_time = '10:00';
+          p.departure_time = '18:00';
+        }
+      } else if (wasSingleDay && !isNowSingleDay) {
+        if (!card._chambersManuallyEdited && roomsEmpty && Number(p.chambers_used ?? 0) === 0) {
+          const maxR = getMaxRoomsForBuilding(p.building);
+          const occ = Math.max(
+            1,
+            (Array.isArray(p.selected_members) ? p.selected_members.length : 0) +
+              (Array.isArray(p.external_guests) ? p.external_guests.length : 0),
+            Number(p.guest_count || 1)
+          );
+          const defaultMulti = Math.max(1, Math.min(maxR, Math.ceil(occ / 2)));
+          p.chambers_used = defaultMulti;
+          nextDeduced = card.deduced_fields.map((d) =>
+            d.key === 'chambers_used' ? { ...d, value: String(defaultMulti), raw_value: defaultMulti } : d
+          );
+        }
+      }
+
       const remainingMissing = card.missing_fields.filter(
         (f) => !(which === 'start' && f.key === 'start_date')
       );
       return {
         ...card,
+        deduced_fields: nextDeduced,
         missing_fields: remainingMissing,
         ready_to_execute: remainingMissing.length === 0,
         payload: p,
@@ -1938,7 +1983,7 @@ export default function ToasterPage({ currentUser }) {
       if (card.action_type === 'stay' && missingField.key === 'building') {
         const newMax = getMaxRoomsForBuilding(rawValue);
         updatedPayload.max_chambers = newMax;
-        if (Number(updatedPayload.chambers_used || 1) > newMax) {
+        if (Number(updatedPayload.chambers_used ?? 0) > newMax) {
           updatedPayload.chambers_used = newMax;
         }
       }
@@ -1988,13 +2033,14 @@ export default function ToasterPage({ currentUser }) {
       const isPoolHeatingCard = card.action_type === 'heating' && card.payload?.equipment === 'pool';
       const isBoilerHeatingCard = card.action_type === 'heating' && !isPoolHeatingCard;
 
-      if (fieldKey === 'chambers_used' || fieldKey === 'guest_count' || fieldKey === 'charge_points') {
+      if (fieldKey === 'guest_count' || fieldKey === 'charge_points') {
         valToStore = Number(trimmed) || 1;
         displayVal = String(valToStore);
       }
       if (card.action_type === 'stay' && fieldKey === 'chambers_used') {
         const maxR = getMaxRoomsForBuilding(card.payload?.building);
-        valToStore = Math.max(1, Math.min(maxR, Number(valToStore) || 1));
+        const parsed = Number(trimmed);
+        valToStore = Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(maxR, parsed));
         displayVal = String(valToStore);
       }
       if (card.action_type === 'heating' && fieldKey === 'target_temperature') {
@@ -2116,11 +2162,14 @@ export default function ToasterPage({ currentUser }) {
     });
   };
 
-  // Helpers dédiés Ann. 4 (Chambres séjour : stepper borné + sélection optionnelle par nom)
+  // Helpers dédiés Ann. 4 (Chambres séjour : stepper borné 0..max + sélection optionnelle par nom)
   const handleSetStayChambers = (msgId, nextCount) => {
     updateCardInMessage(msgId, (card) => {
       const maxR = getMaxRoomsForBuilding(card.payload?.building);
-      const safeCount = Math.max(1, Math.min(maxR, Number(nextCount) || 1));
+      const parsed = Number(nextCount);
+      const safeCount = Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(maxR, parsed));
+      const prevRooms = Array.isArray(card.payload?.selected_rooms) ? card.payload.selected_rooms : [];
+      const nextRooms = safeCount === 0 ? [] : prevRooms.slice(0, safeCount);
       const remainingMissing = card.missing_fields.filter((f) => f.key !== 'chambers_used');
       const hasDeduced = card.deduced_fields.some((d) => d.key === 'chambers_used');
       const updatedDeduced = hasDeduced
@@ -2130,9 +2179,10 @@ export default function ToasterPage({ currentUser }) {
         : [...card.deduced_fields, { key: 'chambers_used', label: 'Chambres occupées', value: String(safeCount), raw_value: safeCount }];
       return {
         ...card,
+        _chambersManuallyEdited: true,
         deduced_fields: updatedDeduced,
         missing_fields: remainingMissing,
-        payload: { ...(card.payload || {}), chambers_used: safeCount, max_chambers: maxR },
+        payload: { ...(card.payload || {}), chambers_used: safeCount, selected_rooms: nextRooms, max_chambers: maxR },
       };
     });
   };
@@ -2146,7 +2196,7 @@ export default function ToasterPage({ currentUser }) {
         : prevRooms.length < maxR
         ? [...prevRooms, roomName]
         : prevRooms;
-      const nextCount = nextRooms.length > 0 ? nextRooms.length : Math.min(maxR, Number(card.payload?.chambers_used || 1));
+      const nextCount = nextRooms.length;
       const remainingMissing = card.missing_fields.filter((f) => f.key !== 'chambers_used');
       const hasDeduced = card.deduced_fields.some((d) => d.key === 'chambers_used');
       const updatedDeduced = hasDeduced
@@ -2156,6 +2206,7 @@ export default function ToasterPage({ currentUser }) {
         : [...card.deduced_fields, { key: 'chambers_used', label: 'Chambres occupées', value: String(nextCount), raw_value: nextCount }];
       return {
         ...card,
+        _chambersManuallyEdited: true,
         deduced_fields: updatedDeduced,
         missing_fields: remainingMissing,
         payload: {
@@ -2643,8 +2694,13 @@ export default function ToasterPage({ currentUser }) {
 
               // Séjours (Annotations 4, 5, 6)
               const isStayCard = card?.action_type === 'stay' && card?.payload?.operation !== 'cancel';
+              const isStaySingleDay = isStayCard && Boolean(card.payload?.start_date && card.payload?.end_date && card.payload.start_date === card.payload.end_date);
               const stayMaxRooms = isStayCard ? getMaxRoomsForBuilding(card.payload?.building) : 5;
-              const stayCurrentRooms = isStayCard ? Number(card.payload?.chambers_used || 1) : 1;
+              const stayCurrentRooms = isStayCard
+                ? (card.payload?.chambers_used !== undefined && card.payload?.chambers_used !== null
+                    ? Number(card.payload.chambers_used)
+                    : (isStaySingleDay ? 0 : 1))
+                : 1;
               const stayRoomOverflow = isStayCard && stayCurrentRooms > stayMaxRooms;
               const stayAvailableRooms = isStayCard ? getRoomsListForBuilding(card.payload?.building) : [];
               const staySelectedRooms = isStayCard && Array.isArray(card.payload?.selected_rooms) ? card.payload.selected_rooms : [];
@@ -3243,7 +3299,7 @@ export default function ToasterPage({ currentUser }) {
                               </div>
                             </div>
 
-                            {/* Bloc 3 : Chambres bornées + sélection optionnelle par nom */}
+                            {/* Bloc 3 : Chambres bornées (0 autorisé pour passage à la journée) + sélection optionnelle par nom */}
                             <div className="p-3.5 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-3">
                               <div className="flex items-center justify-between gap-2 flex-wrap">
                                 <div>
@@ -3251,13 +3307,15 @@ export default function ToasterPage({ currentUser }) {
                                     🛏️ Chambres occupées ({card.payload?.building || 'Presbytère'} — max {stayMaxRooms})
                                   </span>
                                   <span className="text-[11px] text-amber-900/80">
-                                    Presbytère : 5 ch. • Rosings : 2 ch. • Tout le domaine : 7 ch.
+                                    {stayCurrentRooms === 0
+                                      ? 'Aucune chambre réservée (passage à la journée sans nuitée)'
+                                      : 'Presbytère : 5 ch. • Rosings : 2 ch. • Tout le domaine : 7 ch.'}
                                   </span>
                                 </div>
                                 <div className="inline-flex items-center gap-1.5 bg-white px-2 py-1 rounded-full border border-amber-300">
                                   <button
                                     type="button"
-                                    disabled={card.executed || stayCurrentRooms <= 1}
+                                    disabled={card.executed || stayCurrentRooms <= 0}
                                     onClick={() => handleSetStayChambers(msg.id, stayCurrentRooms - 1)}
                                     className="w-6 h-6 rounded-full bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold text-sm flex items-center justify-center cursor-pointer disabled:opacity-40"
                                   >
@@ -3299,6 +3357,18 @@ export default function ToasterPage({ currentUser }) {
                                   Choisir des chambres précises (optionnel) :
                                 </span>
                                 <div className="flex flex-wrap gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={card.executed}
+                                    onClick={() => handleSetStayChambers(msg.id, 0)}
+                                    className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-all cursor-pointer ${
+                                      stayCurrentRooms === 0 && staySelectedRooms.length === 0
+                                        ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                                        : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400'
+                                    }`}
+                                  >
+                                    {stayCurrentRooms === 0 && staySelectedRooms.length === 0 ? '✓ ' : ''}Aucune chambre (journée)
+                                  </button>
                                   {stayAvailableRooms.map((room) => {
                                     const selected = staySelectedRooms.includes(room.name);
                                     return (

@@ -609,8 +609,8 @@ def parse_selected_rooms_list(raw_rooms: Any) -> List[str]:
 
 def validate_stay_rooms(building: str, chambers_used: int, selected_rooms: List[str]) -> Tuple[str, int, int]:
     norm_building, max_rooms, _ = resolve_building_limits(building)
-    if chambers_used < 1:
-        raise ValueError("Le nombre de chambres occupées doit être d'au moins 1.")
+    if chambers_used < 0:
+        raise ValueError("Le nombre de chambres occupées ne peut pas être négatif.")
     if chambers_used > max_rooms:
         raise ValueError(
             f"Capacité dépassée : {norm_building} ne comporte que {max_rooms} chambre(s) maximum "
@@ -1559,7 +1559,7 @@ def get_toaster_state(prod_db: Session, member_id: Optional[int] = None) -> Dict
                 "departure_time": r.departure_time or "11:00",
                 "status": r.status,
                 "guest_count": r.guest_count or 1,
-                "chambers_used": r.chambers_used or 1,
+                "chambers_used": r.chambers_used if r.chambers_used is not None else (0 if r.start_date == r.end_date else 1),
                 "selected_rooms": r.selected_rooms,
                 "notes": r.notes,
                 "is_member_stay": is_mine,
@@ -1806,9 +1806,10 @@ def execute_toaster_action(
         if end_date < start_date:
             raise ValueError(f"La date de départ ({end_date}) ne peut pas précéder l'arrivée ({start_date}).")
 
-        arrival_time = normalize_time_hhmm(merged_payload.get("arrival_time"), fallback="15:00")
-        departure_time = normalize_time_hhmm(merged_payload.get("departure_time"), fallback="11:00")
-        if operation not in ("cancel", "delete", "annuler") and start_date == end_date and departure_time <= arrival_time:
+        is_single_day = (start_date == end_date)
+        arrival_time = normalize_time_hhmm(merged_payload.get("arrival_time"), fallback="10:00" if is_single_day else "15:00")
+        departure_time = normalize_time_hhmm(merged_payload.get("departure_time"), fallback="18:00" if is_single_day else "11:00")
+        if operation not in ("cancel", "delete", "annuler") and is_single_day and departure_time <= arrival_time:
             raise ValueError(
                 f"Pour un séjour sur une seule journée, l'heure de départ ({departure_time}) doit être postérieure à l'heure d'arrivée ({arrival_time})."
             )
@@ -1821,7 +1822,13 @@ def execute_toaster_action(
         guest_count = max(computed_occupants, int(merged_payload.get("guest_count") or 1)) if computed_occupants > 0 else max(1, int(merged_payload.get("guest_count") or 1))
 
         selected_rooms = parse_selected_rooms_list(merged_payload.get("selected_rooms") or merged_payload.get("rooms"))
-        raw_chambers = int(merged_payload.get("chambers_used") or merged_payload.get("rooms_count") or max(1, len(selected_rooms)))
+        raw_chambers_val = merged_payload.get("chambers_used")
+        if raw_chambers_val is None:
+            raw_chambers_val = merged_payload.get("rooms_count")
+        if raw_chambers_val is None or str(raw_chambers_val).strip() == "":
+            raw_chambers = len(selected_rooms) if selected_rooms else (0 if is_single_day else 1)
+        else:
+            raw_chambers = int(raw_chambers_val)
 
         if operation not in ("cancel", "delete", "annuler"):
             norm_building, max_rooms, chambers_used = validate_stay_rooms(norm_building, raw_chambers, selected_rooms)
@@ -1829,7 +1836,7 @@ def execute_toaster_action(
         else:
             chambers_used = raw_chambers
 
-        rooms_str = json.dumps(selected_rooms, ensure_ascii=False) if selected_rooms else ""
+        rooms_str = json.dumps(selected_rooms, ensure_ascii=False)
         activate_heating = _to_bool(
             merged_payload.get("activate_heating", merged_payload.get("wants_heating")),
             default=(is_presb and is_winter_date(start_date)),
@@ -1932,17 +1939,27 @@ def execute_toaster_action(
             )
             prod_db.add(new_stay)
             prod_db.flush()
+            chambers_log_label = "sans chambre (journée)" if chambers_used == 0 else f"{chambers_used} ch."
             prod_db.add(
                 Log(
                     action="TOASTER_STAY_CREATE",
                     user_name=member_display,
-                    details=f"Séjour #{new_stay.id} créé : {prop_name} ({start_date} {arrival_time} -> {end_date} {departure_time}, {guest_count} pers., {chambers_used} ch.)",
+                    details=f"Séjour #{new_stay.id} créé : {prop_name} ({start_date} {arrival_time} -> {end_date} {departure_time}, {guest_count} pers., {chambers_log_label})",
                 )
             )
             prod_db.commit()
             prod_db.refresh(new_stay)
 
+            try:
+                from ..main import dispatch_stay_confirmation
+                dispatched_email = dispatch_stay_confirmation(new_stay, prod_db, prop_name=prop_name)
+                if dispatched_email:
+                    extra_return["email_dispatched"] = dispatched_email
+            except Exception as mail_err:
+                logger.warning(f"[toaster stay] Notification/email confirmation non bloquant : {mail_err}")
+
             rooms_note = f" ({', '.join(selected_rooms)})" if selected_rooms else ""
+            chambers_confirm_label = "sans chambre — passage à la journée" if chambers_used == 0 else f"{chambers_used} ch.{rooms_note}"
             domo_summary = ", ".join(domotique_tags)
             presence_note = ""
             try:
@@ -1955,9 +1972,14 @@ def execute_toaster_action(
                     presence_note = f" Tâche(s) urgente(s) sur place rattachée(s) à ce séjour : {titles_str}."
             except Exception as sync_err:
                 logger.warning(f"[toaster stay] Synchro tâches sur place non bloquante : {sync_err}")
+            date_phrase = (
+                f"le {start_date} ({arrival_time} → {departure_time})"
+                if is_single_day
+                else f"du {start_date} ({arrival_time}) au {end_date} ({departure_time})"
+            )
             confirmation_msg = (
-                f"Séjour #{new_stay.id} enregistré au {prop_name} du {start_date} ({arrival_time}) au {end_date} ({departure_time}) "
-                f"pour {guest_count} occupant(s) ({chambers_used} ch.{rooms_note}). Domotique : {domo_summary}.{presence_note}"
+                f"Séjour #{new_stay.id} enregistré au {prop_name} {date_phrase} "
+                f"pour {guest_count} occupant(s) ({chambers_confirm_label}). Domotique : {domo_summary}.{presence_note}"
             )
 
     elif norm_type in ("heating", "propose_heating_or_pool_action", "pool", "thermal", "chauffage"):
@@ -3175,7 +3197,7 @@ def execute_toaster_read_tool(
                     "departure_time": r.departure_time or "11:00",
                     "status": r.status,
                     "guest_count": r.guest_count or 1,
-                    "chambers_used": r.chambers_used or 1,
+                    "chambers_used": r.chambers_used if r.chambers_used is not None else (0 if r.start_date == r.end_date else 1),
                     "selected_rooms": r.selected_rooms,
                     "notes": r.notes,
                 }
@@ -3428,6 +3450,7 @@ def execute_toaster_read_tool(
                 "summary": (
                     "7 chambres EXACTEMENT au total : Presbytère (5 max : Suite, Deuxième Chambre du Couloir, Première Chambre du Couloir, La Mezzanine, Chambre du bas) "
                     "et Rosings (2 max : Chambre Haut Droite, Chambre Haut Gauche). Il est IMPOSSIBLE de réserver plus de 5 chambres au Presbytère, 2 à Rosings ou 7 sur tout le domaine. "
+                    "Réservation SANS chambre (`chambers_used = 0`, `selected_rooms = []`) : parfaitement autorisée (notamment pour un passage ou une réception sur une seule journée sans nuitée), et c'est le DÉFAUT automatique dès que `start_date == end_date` (sauf si l'associé demande explicitement une chambre). "
                     "Chauffage ViCare Presbytère : veille hors-gel standby hors séjour ; confort 20 °C (04h30–21h00) + réduit 6 °C la nuit. "
                     "Piscine Klereo (Rosings) : protocole d'hivernage actif par défaut hors baignade et d'octobre à avril = PAC sur 'off' (Arrêt, sans toucher à ConsigneEau) + Filtration sur 'auto' (hors-gel matériel automatique à 0,5 °C, ne jamais couper la filtration en hiver). En chauffe ('on'), consigne baignade entre 15 °C et 32 °C (27 °C par défaut)."
                 ),
@@ -3485,7 +3508,7 @@ def execute_toaster_read_tool(
                     "departure_time": r.departure_time or "11:00",
                     "status": r.status,
                     "guest_count": r.guest_count or 1,
-                    "chambers_used": r.chambers_used or 1,
+                    "chambers_used": r.chambers_used if r.chambers_used is not None else (0 if r.start_date == r.end_date else 1),
                     "selected_rooms": r.selected_rooms,
                     "notes": r.notes,
                 }

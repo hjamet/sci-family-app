@@ -118,8 +118,8 @@ export default function CalendarView({ reservations = [], selectedYear = 2026, o
     let locations = new Set();
 
     stays.forEach((s) => {
-      const count = s.chambers_used || s.rooms_count || 1;
-      occupiedCount += count;
+      const count = s.chambers_used ?? s.rooms_count ?? (Array.isArray(s.selected_rooms) ? s.selected_rooms.length : 0);
+      occupiedCount += Number(count || 0);
       if (s.accepts_extra_family === false) {
         hasExclusiveStay = true;
       }
@@ -463,7 +463,7 @@ export default function CalendarView({ reservations = [], selectedYear = 2026, o
                               <span className="text-xs font-extrabold text-slate-900">{stay.user_name}</span>
                             </div>
                             <div className="text-[10px] text-slate-500 flex items-center justify-between">
-                              <span>🛏️ {stay.chambers_used || stay.rooms_count || 1} ch.</span>
+                              <span>🛏️ {Number(stay.chambers_used ?? stay.rooms_count ?? 0) === 0 ? 'Sans ch.' : `${stay.chambers_used ?? stay.rooms_count} ch.`}</span>
                               <span>👥 {stay.guest_count || 1} pers.</span>
                             </div>
                           </div>
@@ -552,7 +552,7 @@ export default function CalendarView({ reservations = [], selectedYear = 2026, o
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {dayStatusDetails.stays.map((stay) => {
                   const avatarStyle = MEMBER_COLORS[stay.user_name] || 'bg-slate-700 text-white';
-                  const chambersCount = stay.chambers_used || stay.rooms_count || (stay.selected_rooms ? stay.selected_rooms.length : 1);
+                  const chambersCount = Number(stay.chambers_used ?? stay.rooms_count ?? (Array.isArray(stay.selected_rooms) ? stay.selected_rooms.length : 0));
                   let durationDays = 7;
                   if (stay.start_date && stay.end_date) {
                     const s = new Date(stay.start_date);
@@ -595,7 +595,7 @@ export default function CalendarView({ reservations = [], selectedYear = 2026, o
 
                       <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200">
                         <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                          🛏️ {chambersCount}/7 chambres réservées
+                          🛏️ {chambersCount === 0 ? 'Aucune chambre (journée)' : `${chambersCount}/7 chambres réservées`}
                         </span>
                         <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-extrabold bg-purple-50 text-purple-700 border border-purple-200">
                           📅 {durationDays} jours de séjour

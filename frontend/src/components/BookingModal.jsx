@@ -768,10 +768,20 @@ function BookingModalContent({
         return found ? found.house === 'rosing' : false;
       });
 
-      const resolvedPropertyId = hasPresb && !hasRosing ? 2 : 1;
-      const resolvedPropertyName = hasPresb && hasRosing
-        ? 'Rosings & Presbytère'
-        : (resolvedPropertyId === 2 ? 'Le Presbytère' : 'Rosings');
+      const resolvedPropertyId =
+        hasPresb && !hasRosing
+          ? 2
+          : !hasPresb && !hasRosing && (selectedHouse === 'presbytere' || presbytereHeating || dhwHeating)
+          ? 2
+          : 1;
+      const resolvedPropertyName =
+        hasPresb && hasRosing
+          ? 'Rosings & Presbytère'
+          : !hasPresb && !hasRosing && selectedHouse === 'all' && !presbytereHeating && !dhwHeating
+          ? "Domaine d'Hellenvilliers"
+          : resolvedPropertyId === 2
+          ? 'Le Presbytère'
+          : 'Rosings';
 
       // Notes enrichies avec les consignes domotiques et participants
       const domotiqueTags = [];
@@ -1018,9 +1028,14 @@ function BookingModalContent({
                       value={startDate || ''}
                       onChange={(e) => {
                         const newStart = e.target.value;
+                        const nextEnd = endDate && newStart > endDate ? newStart : endDate;
                         setStartDate(newStart);
                         if (endDate && newStart > endDate) {
                           setEndDate(newStart);
+                        }
+                        if (newStart && nextEnd && newStart === nextEnd && arrivalTime && departureTime && departureTime <= arrivalTime) {
+                          setArrivalTime('10:00');
+                          setDepartureTime('18:00');
                         }
                         if (!poolHeatingManual) {
                           setPoolHeating(isSummerSeason(newStart));
@@ -1068,7 +1083,14 @@ function BookingModalContent({
                       disabled={isReadOnly}
                       min={startDate || todayStr}
                       value={endDate || ''}
-                      onChange={(e) => setEndDate(e.target.value)}
+                      onChange={(e) => {
+                        const newEnd = e.target.value;
+                        setEndDate(newEnd);
+                        if (startDate && newEnd && startDate === newEnd && arrivalTime && departureTime && departureTime <= arrivalTime) {
+                          setArrivalTime('10:00');
+                          setDepartureTime('18:00');
+                        }
+                      }}
                       className="w-full h-10 px-3 bg-[#FFFDF9] text-[#1C2320] text-sm font-tabular rounded-lg border border-[#D6CEBE] focus:border-[#1B4D3E] focus:outline-none transition-colors disabled:opacity-75 disabled:cursor-not-allowed"
                     />
                   </div>
@@ -1135,6 +1157,12 @@ function BookingModalContent({
                 </span>
               </div>
             </div>
+
+            {startDate && endDate && startDate === endDate && (
+              <p className="text-xs text-[#1B4D3E] bg-[#E5EFE9]/70 border border-[#C5D8CD] rounded-lg px-3.5 py-2 leading-relaxed">
+                <strong>Passage à la journée (sans nuitée) :</strong> aucune chambre n’est sélectionnée par défaut ; cochez une chambre uniquement si vous en avez besoin.
+              </p>
+            )}
 
             <div className={`grid grid-cols-1 ${selectedHouse === 'all' ? 'lg:grid-cols-2' : ''} gap-3.5 items-start`}>
               {/* Rosings */}

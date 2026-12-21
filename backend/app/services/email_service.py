@@ -1467,15 +1467,21 @@ def send_stay_booked_email(
         else:
             rooms_display = str(rooms)
 
+    is_single_day = bool(start_date and end_date and str(start_date)[:10] == str(end_date)[:10])
     start_fr = format_date_fr(start_date)
     end_fr = format_date_fr(end_date)
+    dates_html = (
+        f"Le <strong>{escape_html_text(start_fr)}</strong> (journée)"
+        if is_single_day
+        else f"Du <strong>{escape_html_text(start_fr)}</strong> au <strong>{escape_html_text(end_fr)}</strong>"
+    )
     cnt = int(guest_count or 1)
     occupants_label = f"{cnt} occupant" if cnt <= 1 else f"{cnt} occupants"
     a_demeure = format_a_demeure(property_name)
 
     safe_member = escape_html_text(member_name)
     safe_prop = escape_html_text(property_name or "Domaine d'Hellenvilliers")
-    safe_rooms = escape_html_text(rooms_display)
+    safe_rooms = escape_html_text(rooms_display) if rooms_display else ("Aucune chambre (passage à la journée)" if is_single_day else "")
     safe_notes = escape_html_text(notes, preserve_newlines=True) if notes else ""
 
     action_url = f"{APP_BASE_URL}/calendrier"
@@ -1495,7 +1501,7 @@ def send_stay_booked_email(
             </tr>
             <tr>
                 <td style="color: #6b7280;">📅 Dates :</td>
-                <td style="font-weight: 600; color: #1f2937;">Du <strong>{escape_html_text(start_fr)}</strong> au <strong>{escape_html_text(end_fr)}</strong></td>
+                <td style="font-weight: 600; color: #1f2937;">{dates_html}</td>
             </tr>
             <tr>
                 <td style="color: #6b7280;">👥 Personnes :</td>
@@ -1511,8 +1517,16 @@ def send_stay_booked_email(
     </p>
     """
 
-    subject = f"[SCI Hellenvilliers] 🏡 Nouveau séjour réservé : {member_name} ({start_fr} → {end_fr})"
-    preheader = f"{member_name} a réservé {a_demeure} du {start_fr} au {end_fr}"
+    subject = (
+        f"[SCI Hellenvilliers] 🏡 Passage à la journée réservé : {member_name} ({start_fr})"
+        if is_single_day
+        else f"[SCI Hellenvilliers] 🏡 Nouveau séjour réservé : {member_name} ({start_fr} → {end_fr})"
+    )
+    preheader = (
+        f"{member_name} a réservé {a_demeure} le {start_fr} (journée)"
+        if is_single_day
+        else f"{member_name} a réservé {a_demeure} du {start_fr} au {end_fr}"
+    )
     html_body = render_email_layout(
         title="Nouveau séjour planifié",
         preheader=preheader,

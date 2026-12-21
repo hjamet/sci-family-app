@@ -399,9 +399,9 @@ class ReservationBase(BaseModel):
     arrival_time: Optional[str] = "15:00"
     departure_time: Optional[str] = "11:00"
     guest_count: Optional[int] = 1
-    chambers_used: Optional[int] = 1
+    chambers_used: Optional[int] = None
     selected_rooms: Optional[List[str]] = None
-    rooms_count: Optional[int] = 1
+    rooms_count: Optional[int] = None
     accepts_extra_family: Optional[bool] = True
     cohabitation_type: Optional[str] = "total"
     notes: Optional[str] = None
@@ -441,9 +441,9 @@ class ReservationResponse(BaseModel):
     departure_time: Optional[str] = "11:00"
     status: str
     guest_count: Optional[int] = 1
-    chambers_used: Optional[int] = 1
+    chambers_used: Optional[int] = 0
     selected_rooms: Optional[List[str]] = None
-    rooms_count: Optional[int] = 1
+    rooms_count: Optional[int] = 0
     accepts_extra_family: Optional[bool] = True
     cohabitation_type: Optional[str] = "total"
     notes: Optional[str] = None

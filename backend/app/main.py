@@ -2917,8 +2917,18 @@ def create_reservation(res: ReservationCreate, response: Response, db: Session =
                 except Exception:
                     pass
 
-    sel_rooms_str = json.dumps(res.selected_rooms) if res.selected_rooms else None
-    cnt = res.rooms_count or (len(res.selected_rooms) if res.selected_rooms else res.chambers_used or 1)
+    is_single_day = (norm_start_date == norm_end_date)
+    sel_rooms_list = list(res.selected_rooms) if isinstance(res.selected_rooms, list) else []
+    sel_rooms_str = json.dumps(sel_rooms_list, ensure_ascii=False)
+    if sel_rooms_list:
+        explicit_cnt = res.rooms_count if res.rooms_count is not None else res.chambers_used
+        cnt = max(len(sel_rooms_list), max(0, int(explicit_cnt))) if explicit_cnt is not None else len(sel_rooms_list)
+    elif res.rooms_count is not None:
+        cnt = max(0, int(res.rooms_count))
+    elif res.chambers_used is not None:
+        cnt = max(0, int(res.chambers_used))
+    else:
+        cnt = 0 if is_single_day else 1
 
     db_res = Reservation(
         property_id=res.property_id or 1,
@@ -2928,8 +2938,8 @@ def create_reservation(res: ReservationCreate, response: Response, db: Session =
         week_number=res.week_number,
         start_date=norm_start_date,
         end_date=norm_end_date,
-        arrival_time=res.arrival_time or "15:00",
-        departure_time=res.departure_time or "11:00",
+        arrival_time=res.arrival_time or ("10:00" if is_single_day else "15:00"),
+        departure_time=res.departure_time or ("18:00" if is_single_day else "11:00"),
         guest_count=res.guest_count if res.guest_count is not None else 1,
         chambers_used=cnt,
         selected_rooms=sel_rooms_str,
@@ -3097,13 +3107,16 @@ def update_reservation(reservation_id: int, update: ReservationUpdate, db: Sessi
     if update.notes is not None:
         db_res.notes = update.notes
     if update.selected_rooms is not None:
-        db_res.selected_rooms = json.dumps(update.selected_rooms)
-        cnt = len(update.selected_rooms)
+        db_res.selected_rooms = json.dumps(update.selected_rooms, ensure_ascii=False)
+        explicit_cnt = update.rooms_count if update.rooms_count is not None else update.chambers_used
+        cnt = max(len(update.selected_rooms), max(0, int(explicit_cnt))) if explicit_cnt is not None else len(update.selected_rooms)
         db_res.rooms_count = cnt
         db_res.chambers_used = cnt
-    elif update.rooms_count is not None:
-        db_res.rooms_count = update.rooms_count
-        db_res.chambers_used = update.rooms_count
+    elif update.rooms_count is not None or update.chambers_used is not None:
+        explicit_cnt = update.rooms_count if update.rooms_count is not None else update.chambers_used
+        cnt = max(0, int(explicit_cnt))
+        db_res.rooms_count = cnt
+        db_res.chambers_used = cnt
 
     db.commit()
     db.refresh(db_res)

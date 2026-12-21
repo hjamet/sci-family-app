@@ -298,8 +298,9 @@ TOASTER_FUNCTION_DECLARATIONS: List[Dict[str, Any]] = [
     {
         "name": "propose_stay_action",
         "description": (
-            "Propose de créer, modifier ou annuler une réservation de séjour au Domaine d'Hellenvilliers. "
-            "ATTENTION CAPACITÉ : Presbytère = 5 chambres max, Rosings = 2 chambres max, tout le domaine = 7 chambres max. "
+            "Propose de créer, modifier ou annuler une réservation de séjour ou passage à la journée au Domaine d'Hellenvilliers. "
+            "ATTENTION CAPACITÉ : 0 à 5 chambres au Presbytère, 0 à 2 à Rosings, 0 à 7 sur tout le domaine. "
+            "IMPORTANT : 0 chambre (`chambers_used=0`, `selected_rooms=[]`) est autorisé pour un passage sans nuitée et constitue le DÉFAUT automatique dès qu'une seule journée est sélectionnée (`start_date == end_date`). "
             "Différencie toujours Eau Chaude Sanitaire (activate_dhw), Chauffage Presbytère (activate_heating) et Piscine (activate_pool), "
             "ainsi que les membres internes SCI (selected_members) et invités extérieurs (external_guests)."
         ),
@@ -311,8 +312,8 @@ TOASTER_FUNCTION_DECLARATIONS: List[Dict[str, Any]] = [
                 "building": {"type": "STRING", "description": "'Presbytère', 'Rosings' ou 'Presbytère & Rosings'. Laisser vide si non précisé."},
                 "start_date": {"type": "STRING", "description": "Date d'arrivée YYYY-MM-DD."},
                 "end_date": {"type": "STRING", "description": "Date de départ YYYY-MM-DD."},
-                "arrival_time": {"type": "STRING", "description": "Heure d'arrivée HH:MM (défaut 15:00)."},
-                "departure_time": {"type": "STRING", "description": "Heure de départ HH:MM (défaut 11:00)."},
+                "arrival_time": {"type": "STRING", "description": "Heure d'arrivée HH:MM (défaut 10:00 sur une seule journée, 15:00 sur plusieurs jours)."},
+                "departure_time": {"type": "STRING", "description": "Heure de départ HH:MM (défaut 18:00 sur une seule journée, 11:00 sur plusieurs jours)."},
                 "selected_members": {
                     "type": "ARRAY",
                     "items": {"type": "STRING"},
@@ -324,11 +325,11 @@ TOASTER_FUNCTION_DECLARATIONS: List[Dict[str, Any]] = [
                     "description": "Prénoms/noms d'invités extérieurs à la SCI (amis, conjoints, proches).",
                 },
                 "guest_count": {"type": "INTEGER", "description": "Nombre total de personnes."},
-                "chambers_used": {"type": "INTEGER", "description": "Nombre de chambres demandées (max 5 Presbytère, 2 Rosings, 7 Domaine)."},
+                "chambers_used": {"type": "INTEGER", "description": "Nombre de chambres demandées (0 autorisé pour un passage sans nuitée et défaut si start_date == end_date ; max 5 Presbytère, 2 Rosings, 7 Domaine)."},
                 "selected_rooms": {
                     "type": "ARRAY",
                     "items": {"type": "STRING"},
-                    "description": "Liste optionnelle des noms de chambres souhaitées (ex: ['Suite', 'La Mezzanine']).",
+                    "description": "Liste optionnelle des noms de chambres souhaitées (laisser vide [] pour aucune chambre / passage à la journée).",
                 },
                 "activate_dhw": {"type": "BOOLEAN", "description": "True pour activer l'Eau Chaude Sanitaire (Ballon 250L à 52 °C)."},
                 "activate_heating": {"type": "BOOLEAN", "description": "True pour activer le chauffage Presbytère (20 °C, active automatiquement l'ECS). False pour hors-gel."},
@@ -644,7 +645,7 @@ COHÉRENCE STRICTE DES CYCLES DE VIE & VALIDATION EXPLICITE DES ACTIONS RÉELLES
      - Document nécessitant la création d'une **nouvelle tâche** (ex. photo d'un souci, devis à suivre) → `propose_task_action(operation='create', attach_uploaded_file=True, document_organisme=..., document_title=..., document_category=...)`.
      - Document nécessitant la création d'un **nouveau scrutin / vote** (ex. devis de travaux à soumettre aux associés) → `propose_poll_or_vote_action(operation='create', attach_uploaded_file=True, document_organisme=..., document_title=..., document_category=...)`.
   3. Même lors d'un **tour suivant** de la conversation, si un fichier a déjà été joint plus tôt dans cette discussion (indiqué par `FICHIER LOCAL PRÉCÉDEMMENT JOINT`), tu peux toujours proposer de l'archiver dans Administratif ou de le rattacher à une tâche / un scrutin !
-- **Séjours** : renseigne toujours date ET heure (`arrival_time`/`departure_time`), participants internes (`selected_members`) et invités extérieurs (`external_guests`), et différencie Eau Chaude Sanitaire (`activate_dhw`, 52 °C), Chauffage Presbytère (`activate_heating`, 20 °C, qui inclut l'ECS) et Piscine (`activate_pool`, 27 °C).
+- **Séjours** : renseigne toujours date ET heure (`arrival_time`/`departure_time`), participants internes (`selected_members`) et invités extérieurs (`external_guests`), et différencie Eau Chaude Sanitaire (`activate_dhw`, 52 °C), Chauffage Presbytère (`activate_heating`, 20 °C, qui inclut l'ECS) et Piscine (`activate_pool`, 27 °C). Il est parfaitement possible de réserver **sans aucune chambre (`chambers_used = 0`, `selected_rooms = []`)**, notamment pour un passage ou un événement sur une seule journée sans nuitée — c'est d'ailleurs le **comportement par défaut dès que `start_date == end_date`** (avec horaires par défaut `10:00`–`18:00` si non précisés).
 - **Tâches & Magasin de Tâches Unifié (Présentiel + Distance, Co-Validation décimale, Collectif, Labels & Notifications sobres)** :
   - Chaque tâche distingue **Urgence** (`Immédiate`, `Rapide`, `Normale`, `Sans urgence`) et **Difficulté** (`Très facile` 1 pt à `Très difficile` 8 pts) ainsi que des **labels de domaine** ; les tâches individuelles non prises dans le Magasin gagnent une prime plafonnée avec le temps (figée dès la prise).
   - Tout associé peut **prendre** une tâche libre (`operation='claim'`), **rejoindre** une tâche déjà prise par un autre (`operation='join'`), **valider sa part** d'une tâche collective (`operation='complete_part'`, ex. cartons : barre `N/6`, points fixes sans bonus retardataire), ou **co-valider** une tâche individuelle (`operation='complete'` avec `contributors=[...]` : si plusieurs membres ont contribué, les points sont partagés uniformément avec nombres à virgule, ex. `10 pts ÷ 3 = 3,33 pts` chacun).
@@ -700,7 +701,8 @@ def _build_system_prompt(
 
     stays_txt = "\n".join(
         f"  - Séjour #{s['id']} : {s['property_name']} du {s['start_date']} ({s.get('arrival_time', '15:00')}) "
-        f"au {s['end_date']} ({s.get('departure_time', '11:00')}) par {_sanitize_family_titles(str(s.get('user_name') or ''))} ({s['guest_count']} pers., {s.get('chambers_used', 1)} ch., statut={s['status']})"
+        f"au {s['end_date']} ({s.get('departure_time', '11:00')}) par {_sanitize_family_titles(str(s.get('user_name') or ''))} "
+        f"({s['guest_count']} pers., {'sans chambre' if s.get('chambers_used') == 0 else str(s.get('chambers_used', 1)) + ' ch.'}, statut={s['status']})"
         for s in stays[:15]
     ) or "  (Aucun séjour enregistré)"
 
@@ -809,8 +811,9 @@ def _build_action_card(
         building_raw = str(args.get("building") or "").strip()
         start_date = _normalize_date_2026(args.get("start_date"))
         end_date = _normalize_date_2026(args.get("end_date"))
-        arrival_time = normalize_time_hhmm(args.get("arrival_time"), fallback="15:00")
-        departure_time = normalize_time_hhmm(args.get("departure_time"), fallback="11:00")
+        is_single_day = bool(start_date and (not end_date or end_date == start_date))
+        arrival_time = normalize_time_hhmm(args.get("arrival_time"), fallback="10:00" if is_single_day else "15:00")
+        departure_time = normalize_time_hhmm(args.get("departure_time"), fallback="18:00" if is_single_day else "11:00")
 
         selected_members = [_sanitize_family_titles(x) for x in parse_str_list(args.get("selected_members"))]
         if not selected_members:
@@ -820,7 +823,18 @@ def _build_action_card(
         guest_count = max(len(selected_members) + len(external_guests), raw_guest_count, 1)
 
         selected_rooms = parse_selected_rooms_list(args.get("selected_rooms"))
-        raw_chambers = int(args.get("chambers_used") or max(1, len(selected_rooms) or ((guest_count + 1) // 2)))
+        explicit_chambers = args.get("chambers_used")
+        if selected_rooms:
+            raw_chambers = max(
+                len(selected_rooms),
+                int(explicit_chambers) if explicit_chambers is not None and str(explicit_chambers).strip() != "" else len(selected_rooms),
+            )
+        elif explicit_chambers is not None and str(explicit_chambers).strip() != "":
+            raw_chambers = int(explicit_chambers)
+        elif is_single_day:
+            raw_chambers = 0
+        else:
+            raw_chambers = max(1, (guest_count + 1) // 2)
 
         if building_raw:
             norm_building, max_rooms, _avail_rooms = resolve_building_limits(building_raw)
@@ -853,7 +867,7 @@ def _build_action_card(
                 }
             )
 
-        # Contrôle strict capacité chambres
+        # Contrôle strict capacité chambres (0 autorisé pour passage à la journée sans nuitée)
         chambers_overflow = raw_chambers > max_rooms
         if chambers_overflow:
             missing.append(
@@ -865,7 +879,7 @@ def _build_action_card(
                         f"{max_rooms} chambre(s) maximum (5 au Presbytère, 2 à Rosings, 7 sur tout le domaine). "
                         "Combien de chambres souhaitez-vous réserver ?"
                     ),
-                    "options": [
+                    "options": [{"label": "Aucune chambre (journée)", "value": 0}] + [
                         {"label": f"{n} chambre{'s' if n > 1 else ''}", "value": n}
                         for n in range(1, max_rooms + 1)
                     ],
@@ -873,7 +887,7 @@ def _build_action_card(
             )
             chambers_used = raw_chambers
         else:
-            chambers_used = max(1, min(max_rooms, raw_chambers))
+            chambers_used = max(0, min(max_rooms, raw_chambers))
 
         eff_start = start_date or datetime.utcnow().strftime("%Y-%m-%d")
         is_presb = "presbyt" in norm_building.lower()

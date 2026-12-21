@@ -459,7 +459,14 @@ function SharedStaysCalendar({ data, onOpenSandboxModal }) {
                 {selectedStay.user_name} • {selectedStay.property_name}
               </div>
               <div className="text-slate-600 mt-0.5">
-                Du {selectedStay.start_date} ({selectedStay.arrival_time}) au {selectedStay.end_date} ({selectedStay.departure_time}) • {selectedStay.guest_count} pers. ({selectedStay.chambers_used} ch.)
+                {selectedStay.start_date === selectedStay.end_date
+                  ? `Le ${selectedStay.start_date} (${selectedStay.arrival_time} → ${selectedStay.departure_time})`
+                  : `Du ${selectedStay.start_date} (${selectedStay.arrival_time}) au ${selectedStay.end_date} (${selectedStay.departure_time})`}{' '}
+                • {selectedStay.guest_count} pers. (
+                {Number(selectedStay.chambers_used ?? 0) === 0
+                  ? 'sans chambre'
+                  : `${selectedStay.chambers_used} ch.`}
+                )
               </div>
             </div>
             <button
@@ -1985,6 +1992,7 @@ export function ToasterSandboxFormModal({
   const [externalGuests, setExternalGuests] = useState([]);
   const [externalGuestInput, setExternalGuestInput] = useState('');
   const [chambersUsed, setChambersUsed] = useState(1);
+  const [chambersManual, setChambersManual] = useState(false);
   const [selectedRooms, setSelectedRooms] = useState([]);
   const [activateDhw, setActivateDhw] = useState(true);
   const [activateHeating, setActivateHeating] = useState(true);
@@ -2038,8 +2046,21 @@ export function ToasterSandboxFormModal({
     }
     if (prefill.start_date) setStartDate(prefill.start_date);
     if (prefill.end_date) setEndDate(prefill.end_date);
+    const effStart = prefill.start_date || startDate;
+    const effEnd = prefill.end_date || endDate;
+    const isSingleInit = Boolean(effStart && effEnd && effStart === effEnd);
     if (prefill.arrival_time) setArrivalTime(prefill.arrival_time);
+    else if (isSingleInit) setArrivalTime('10:00');
     if (prefill.departure_time) setDepartureTime(prefill.departure_time);
+    else if (isSingleInit) setDepartureTime('18:00');
+    if (prefill.chambers_used !== undefined && prefill.chambers_used !== null) {
+      setChambersUsed(Math.max(0, Number(prefill.chambers_used)));
+      setChambersManual(true);
+    } else {
+      setChambersUsed(isSingleInit ? 0 : 1);
+      setChambersManual(false);
+    }
+    if (isSingleInit) setSelectedRooms([]);
     setSelectedMembers(
       Array.isArray(prefill.selected_members) && prefill.selected_members.length > 0
         ? prefill.selected_members
@@ -2065,9 +2086,23 @@ export function ToasterSandboxFormModal({
   }, [isOpen, prefill, activeMemberName]);
 
   useEffect(() => {
-    setChambersUsed((prev) => Math.max(1, Math.min(maxRooms, Number(prev) || 1)));
+    setChambersUsed((prev) => {
+      const n = Number(prev);
+      return Number.isNaN(n) ? 0 : Math.max(0, Math.min(maxRooms, n));
+    });
     setSelectedRooms((prev) => prev.filter((rn) => availableRooms.some((ar) => ar.name === rn)));
   }, [building, maxRooms]);
+
+  useEffect(() => {
+    const isSingle = Boolean(startDate && endDate && startDate === endDate);
+    if (!chambersManual && selectedRooms.length === 0) {
+      setChambersUsed(isSingle ? 0 : 1);
+    }
+    if (isSingle && arrivalTime && departureTime && departureTime <= arrivalTime) {
+      setArrivalTime('10:00');
+      setDepartureTime('18:00');
+    }
+  }, [startDate, endDate]);
 
   if (!isOpen) return null;
 
@@ -2081,11 +2116,10 @@ export function ToasterSandboxFormModal({
   const header = titles[type] || titles.stay;
 
   const toggleRoomChip = (roomName) => {
+    setChambersManual(true);
     setSelectedRooms((prev) => {
       const next = prev.includes(roomName) ? prev.filter((r) => r !== roomName) : [...prev, roomName];
-      if (next.length > 0) {
-        setChambersUsed(Math.min(maxRooms, next.length));
-      }
+      setChambersUsed(Math.min(maxRooms, next.length));
       return next;
     });
   };
@@ -2121,7 +2155,7 @@ export function ToasterSandboxFormModal({
           selected_members: selectedMembers,
           external_guests: externalGuests,
           guest_count: totalOccupants,
-          chambers_used: Math.max(1, Math.min(maxRooms, Number(chambersUsed) || 1)),
+          chambers_used: Math.max(0, Math.min(maxRooms, Number.isNaN(Number(chambersUsed)) ? 0 : Number(chambersUsed))),
           selected_rooms: selectedRooms,
           activate_dhw: effDhw,
           activate_heating: activateHeating,
@@ -2337,19 +2371,27 @@ export function ToasterSandboxFormModal({
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="font-bold text-slate-700 block mb-1">Chambres (max {maxRooms})</label>
+                  <label className="font-bold text-slate-700 block mb-1">Chambres (0 à {maxRooms})</label>
                   <input
                     type="number"
-                    min="1"
+                    min="0"
                     max={maxRooms}
                     value={chambersUsed}
-                    onChange={(e) => setChambersUsed(Math.max(1, Math.min(maxRooms, Number(e.target.value) || 1)))}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      const safe = Number.isNaN(n) ? 0 : Math.max(0, Math.min(maxRooms, n));
+                      setChambersManual(true);
+                      setChambersUsed(safe);
+                      if (safe === 0) setSelectedRooms([]);
+                    }}
                     className="w-full h-9 px-3 rounded-xl border border-slate-200"
                   />
                 </div>
                 <div className="flex items-end">
                   <span className="text-[11px] text-slate-500 pb-2">
-                    Presbytère : 5 ch. • Rosings : 2 ch.
+                    {Number(chambersUsed) === 0
+                      ? 'Aucune chambre (passage à la journée)'
+                      : 'Presbytère : 5 ch. • Rosings : 2 ch.'}
                   </span>
                 </div>
               </div>
@@ -2357,6 +2399,21 @@ export function ToasterSandboxFormModal({
               <div>
                 <label className="font-bold text-slate-700 block mb-1.5">Chambres précises (optionnel)</label>
                 <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChambersManual(true);
+                      setChambersUsed(0);
+                      setSelectedRooms([]);
+                    }}
+                    className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer transition-colors ${
+                      Number(chambersUsed) === 0 && selectedRooms.length === 0
+                        ? 'bg-emerald-700 text-white border-emerald-700'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-emerald-400'
+                    }`}
+                  >
+                    {Number(chambersUsed) === 0 && selectedRooms.length === 0 ? '✓ ' : ''}Aucune chambre (journée)
+                  </button>
                   {availableRooms.map((r) => {
                     const active = selectedRooms.includes(r.name);
                     return (
