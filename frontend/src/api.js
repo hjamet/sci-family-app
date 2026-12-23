@@ -2335,6 +2335,7 @@ export async function createTricountExpense(payload) {
     method: 'POST',
     headers: getAuthJsonHeaders(),
     body: JSON.stringify(payload),
+    silentError: true,
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -2348,6 +2349,7 @@ export async function createTricountSettlement(payload) {
     method: 'POST',
     headers: getAuthJsonHeaders(),
     body: JSON.stringify(payload),
+    silentError: true,
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -2360,6 +2362,7 @@ export async function deleteTricountExpense(entryId) {
   const res = await fetch(`${API_BASE}/tricount/expenses/${entryId}`, {
     method: 'DELETE',
     headers: getAuthHeaders(),
+    silentError: true,
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -2373,6 +2376,7 @@ export async function updateMyIban(iban) {
     method: 'PUT',
     headers: getAuthJsonHeaders(),
     body: JSON.stringify({ iban }),
+    silentError: true,
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));

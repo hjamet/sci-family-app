@@ -1305,6 +1305,7 @@ class MemberSettingsResponse(BaseModel):
     notif_calls_for_funds: Optional[bool] = None
     notif_invoice_approval_request: bool = False
     monthly_contribution: Optional[float] = 50.0
+    iban: Optional[str] = None
     is_coordinator: Optional[bool] = False
     # Aliases for legacy compatibility
     notify_new_task: bool = True
