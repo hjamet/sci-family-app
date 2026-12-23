@@ -59,6 +59,7 @@ class MemberBase(BaseModel):
     notif_calls_for_funds: Optional[bool] = None
     notif_invoice_approval_request: bool = False
     monthly_contribution: float = 50.0
+    iban: Optional[str] = None
     include_in_leaderboard: Optional[bool] = True
 
 class MemberCreate(MemberBase):
@@ -89,6 +90,7 @@ class MemberUpdate(BaseModel):
     notif_calls_for_funds: Optional[bool] = None
     notif_invoice_approval_request: Optional[bool] = None
     monthly_contribution: Optional[float] = None
+    iban: Optional[str] = None
     include_in_leaderboard: Optional[bool] = None
 
 class MemberResponse(MemberBase):
@@ -128,6 +130,7 @@ class MemberSettingsResponse(BaseModel):
     notif_calls_for_funds: Optional[bool] = None
     notif_invoice_approval_request: bool = False
     monthly_contribution: Optional[float] = 50.0
+    iban: Optional[str] = None
     is_coordinator: Optional[bool] = False
     include_in_leaderboard: Optional[bool] = True
 
@@ -158,6 +161,7 @@ class MemberSettingsUpdate(BaseModel):
     notif_calls_for_funds: Optional[bool] = None
     notif_invoice_approval_request: Optional[bool] = None
     monthly_contribution: Optional[float] = None
+    iban: Optional[str] = None
     include_in_leaderboard: Optional[bool] = None
 
 class ChangePasswordRequest(BaseModel):
@@ -1240,6 +1244,7 @@ class BankStatusResponse(BaseModel):
 class ProfileUpdateRequest(BaseModel):
     email: Optional[str] = None
     name: Optional[str] = None
+    iban: Optional[str] = None
     notif_task_assigned: Optional[bool] = None
     notif_task_completed: Optional[bool] = None
     notif_vote_needed: Optional[bool] = None

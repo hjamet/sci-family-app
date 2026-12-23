@@ -2316,3 +2316,69 @@ export async function assignReconciliation(transactionId, memberId, notes = null
   return res.json();
 }
 
+// ============================================================================
+// COMPTES DE SÉJOUR (TRICOUNT FAMILIAL & IBAN PERSONNEL)
+// ============================================================================
+export async function fetchTricount() {
+  const res = await fetch(`${API_BASE}/tricount`, {
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, 'Erreur lors du chargement des comptes de séjour.'));
+  }
+  return res.json();
+}
+
+export async function createTricountExpense(payload) {
+  const res = await fetch(`${API_BASE}/tricount/expenses`, {
+    method: 'POST',
+    headers: getAuthJsonHeaders(),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, "Erreur lors de l'enregistrement de la dépense."));
+  }
+  return res.json();
+}
+
+export async function createTricountSettlement(payload) {
+  const res = await fetch(`${API_BASE}/tricount/settlements`, {
+    method: 'POST',
+    headers: getAuthJsonHeaders(),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, "Erreur lors de l'enregistrement du remboursement."));
+  }
+  return res.json();
+}
+
+export async function deleteTricountExpense(entryId) {
+  const res = await fetch(`${API_BASE}/tricount/expenses/${entryId}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, 'Erreur lors de la suppression de cette ligne.'));
+  }
+  return res.json();
+}
+
+export async function updateMyIban(iban) {
+  const res = await fetch(`${API_BASE}/tricount/iban`, {
+    method: 'PUT',
+    headers: getAuthJsonHeaders(),
+    body: JSON.stringify({ iban }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, "Erreur lors de l'enregistrement de l'IBAN."));
+  }
+  return res.json();
+}
+
+

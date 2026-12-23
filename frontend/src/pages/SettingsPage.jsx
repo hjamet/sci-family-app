@@ -100,6 +100,8 @@ export default function SettingsPage({ currentUser }) {
   });
   const [emailInput, setEmailInput] = useState('');
   const [emailLoading, setEmailLoading] = useState(false);
+  const [ibanInput, setIbanInput] = useState('');
+  const [ibanLoading, setIbanLoading] = useState(false);
 
   // --- États Sécurité & Mot de Passe ---
   const [newPassword, setNewPassword] = useState('');
@@ -194,6 +196,7 @@ export default function SettingsPage({ currentUser }) {
           is_coordinator: Boolean(userProfile?.is_coordinator),
         });
         setEmailInput(resolvedEmail);
+        setIbanInput(userProfile?.iban || '');
 
         // Chargement de la liste des associés pour le réglage de classement (coordinateurs)
         fetchMembersList()
@@ -294,6 +297,26 @@ export default function SettingsPage({ currentUser }) {
       showToast(err.message || "Erreur lors de la mise à jour de l'e-mail.", "error");
     } finally {
       setEmailLoading(false);
+    }
+  };
+
+  // --- Actions Section 1b : Enregistrement de l'IBAN personnel (remboursements séjours) ---
+  const handleSaveIban = async (e) => {
+    e.preventDefault();
+    try {
+      setIbanLoading(true);
+      const res = await updateUserProfile({ iban: ibanInput.trim() });
+      setIbanInput(res?.iban || '');
+      showToast(
+        res?.iban
+          ? 'IBAN personnel enregistré pour les remboursements entre associés.'
+          : 'IBAN personnel effacé.',
+        'success'
+      );
+    } catch (err) {
+      showToast(err.message || "Erreur lors de l'enregistrement de l'IBAN.", 'error');
+    } finally {
+      setIbanLoading(false);
     }
   };
 
@@ -522,6 +545,58 @@ export default function SettingsPage({ currentUser }) {
                 <>
                   <Save className="w-4 h-4" />
                   <span>Enregistrer l'adresse e-mail</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+
+        {/* Formulaire IBAN personnel (remboursements entre associés) */}
+        <form onSubmit={handleSaveIban} className="space-y-4 border-t border-slate-100 pt-6 mt-6">
+          <div>
+            <label
+              htmlFor="iban-input"
+              className="block text-xs font-bold text-slate-800 uppercase tracking-wide mb-1.5"
+            >
+              IBAN personnel (comptes de séjour)
+            </label>
+            <div className="relative">
+              <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                <Landmark className="w-4 h-4" />
+              </div>
+              <input
+                id="iban-input"
+                type="text"
+                value={ibanInput}
+                onChange={(e) => setIbanInput(e.target.value)}
+                placeholder="FR76 3000 6000 0112 3456 7890 189"
+                autoComplete="off"
+                className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all"
+              />
+            </div>
+            <p className="text-xs text-slate-500 mt-2 flex items-start gap-1.5">
+              <Info className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+              <span>
+                Enregistré une seule fois, affiché automatiquement lorsqu'un associé doit vous rembourser une dépense de séjour.
+              </span>
+            </p>
+          </div>
+
+          <div className="pt-2 flex justify-end">
+            <button
+              type="submit"
+              disabled={ibanLoading}
+              className="px-5 py-2.5 rounded-xl bg-primary hover:bg-emerald-800 text-white font-semibold text-sm shadow-sm transition-all flex items-center gap-2 active:scale-98 disabled:opacity-50 cursor-pointer"
+            >
+              {ibanLoading ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>Enregistrement en cours...</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-4 h-4" />
+                  <span>Enregistrer l'IBAN</span>
                 </>
               )}
             </button>

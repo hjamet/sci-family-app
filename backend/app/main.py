@@ -22,14 +22,14 @@ from sqlalchemy.orm import Session, selectinload, joinedload
 from sqlalchemy import func, or_, and_
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 
-from .database import engine, Base, get_db, ensure_tasks_presence_schema_once, ensure_tasks_shop_schema_once, ensure_error_logs_schema_once, ensure_email_preview_schema_once
+from .database import engine, Base, get_db, ensure_tasks_presence_schema_once, ensure_tasks_shop_schema_once, ensure_error_logs_schema_once, ensure_email_preview_schema_once, ensure_tricount_schema_once
 from .models import (
     Property, User, Member, Issue, Comment, IssueComment, Reservation, Project,
     ProjectVote, ProjectComment, AdminDocument, DocumentCategory, MemberAvailability,
     VademecumItem, MaintenanceTask, StayTaskAssignment, Task, TaskComment, Log,
     BankAccount, BankTransaction, BankAuthSession, MemberSettings, ThermalSettings,
     Notification, AppRelease, MemberReleaseView,
-    CallForFunds, MemberExpense, MemberLedgerEntry, AppErrorLog, EmailPreviewLog
+    CallForFunds, MemberExpense, MemberLedgerEntry, AppErrorLog, EmailPreviewLog, TricountExpense
 )
 from .schemas import (
     LoginRequest, PropertyResponse, UserResponse, MemberResponse, TokenResponse,
@@ -252,6 +252,11 @@ try:
 except Exception as err_schema_exc:
     logger.error(f"[STARTUP SCHEMA] Impossible de vérifier/appliquer la table app_error_logs : {err_schema_exc}", exc_info=True)
 
+try:
+    ensure_tricount_schema_once(engine)
+except Exception as tricount_schema_exc:
+    logger.error(f"[STARTUP SCHEMA] Impossible de vérifier/appliquer le schéma Tricount : {tricount_schema_exc}", exc_info=True)
+
 if not is_vercel or force_init:
     try:
         Base.metadata.create_all(bind=engine)
@@ -289,10 +294,13 @@ app.add_middleware(
 
 from .routers.toaster import router as toaster_router
 from .routers.error_logs import router as error_logs_router
+from .routers.tricount import router as tricount_router
 from .services.error_log_service import record_error_log
+from .services.tricount_service import normalize_and_validate_iban, format_iban_display
 
 app.include_router(toaster_router)
 app.include_router(error_logs_router)
+app.include_router(tricount_router)
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -1833,6 +1841,7 @@ def get_auth_profile(current_user: User = Depends(get_current_user)):
         "prenom": current_user.prenom,
         "name": current_user.name,
         "email": current_user.email,
+        "iban": format_iban_display(getattr(current_user, "iban", None)),
         "notif_task_assigned": getattr(current_user, "notif_task_assigned", True),
         "notif_task_completed": getattr(current_user, "notif_task_completed", True),
         "notif_vote_needed": getattr(current_user, "notif_vote_needed", True),
@@ -1878,6 +1887,11 @@ def update_auth_profile(
         current_user.email = email_clean or None
     if data.name is not None and data.name.strip():
         current_user.name = data.name.strip()
+    if data.iban is not None:
+        try:
+            current_user.iban = normalize_and_validate_iban(data.iban)
+        except ValueError as iban_err:
+            raise HTTPException(status_code=400, detail=str(iban_err))
 
     # Notification preferences on Member table
     if data.notif_task_assigned is not None:
@@ -1951,6 +1965,7 @@ def update_auth_profile(
         "prenom": current_user.prenom,
         "name": current_user.name,
         "email": current_user.email,
+        "iban": format_iban_display(getattr(current_user, "iban", None)),
         "notif_task_assigned": getattr(current_user, "notif_task_assigned", True),
         "notif_task_completed": getattr(current_user, "notif_task_completed", True),
         "notif_vote_needed": getattr(current_user, "notif_vote_needed", True),

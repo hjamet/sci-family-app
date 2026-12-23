@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
 import { FuelInteractiveGraph } from '../pages/VademecumPage';
 import WhatsAppPollView from './common/WhatsAppPollView';
 import TaskCard from './common/TaskCard';
@@ -1789,6 +1790,104 @@ function SharedDiscussionThreadWidget({
   );
 }
 
+function SharedTricountWidget({ data }) {
+  const [copiedKey, setCopiedKey] = useState(null);
+  const settlements = Array.isArray(data?.settlements) ? data.settlements : [];
+  const expenses = Array.isArray(data?.expenses) ? data.expenses.slice(0, 4) : [];
+
+  const fmtEuro = (v) =>
+    new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(v || 0)) + ' €';
+
+  const copyIban = async (ibanCompact, key) => {
+    if (!ibanCompact) return;
+    try {
+      await navigator.clipboard.writeText(ibanCompact);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
+    } catch (_) {}
+  };
+
+  return (
+    <div className="mt-2.5 w-full max-w-2xl rounded-[10px] bg-[#FAF8F2] border border-[#D6CEBE] overflow-hidden">
+      <div className="px-4 py-3 border-b border-[#E6DFD2] flex items-center justify-between gap-2">
+        <span className="font-serif text-base font-semibold text-[#1E1C1A]">
+          Comptes de séjour
+        </span>
+        <Link
+          to="/comptes"
+          className="text-xs font-medium text-[#1B4D3E] hover:underline"
+        >
+          Ouvrir Comptes
+        </Link>
+      </div>
+
+      <div className="p-4 space-y-3">
+        {settlements.length === 0 ? (
+          <div className="text-sm text-[#6B655D]">Tout est équilibré.</div>
+        ) : (
+          <div className="space-y-2.5">
+            {settlements.map((s) => {
+              const key = `${s.from_member_id}-${s.to_member_id}`;
+              return (
+                <div
+                  key={key}
+                  className="rounded-[8px] border border-[#DFD8C8] bg-[#EFECE2]/45 px-3 py-2.5 space-y-1.5"
+                >
+                  <div className="text-sm text-[#1E1C1A]">
+                    <span className="font-semibold">{s.from_prenom}</span>
+                    <span className="text-[#6B655D]"> doit </span>
+                    <span className="font-mono font-semibold tabular-nums">{fmtEuro(s.amount)}</span>
+                    <span className="text-[#6B655D]"> à </span>
+                    <span className="font-semibold">{s.to_prenom}</span>
+                  </div>
+                  {s.has_to_iban ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs text-[#1E1C1A] select-all break-all">
+                        {s.to_iban}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyIban(s.to_iban_compact || s.to_iban, key)}
+                        className="px-2 py-0.5 rounded-[6px] bg-[#FAF8F2] hover:bg-[#DCECE3] border border-[#D6CEBE] text-[11px] font-medium text-[#1B4D3E] shrink-0 cursor-pointer"
+                      >
+                        {copiedKey === key ? 'Copié' : 'Copier'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-[#8C857B]">
+                      IBAN non renseigné par {s.to_prenom}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {expenses.length > 0 && (
+          <div className="pt-2 border-t border-[#E6DFD2] space-y-1.5">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D]">
+              Dernières écritures
+            </div>
+            {expenses.map((exp) => (
+              <div key={exp.id} className="flex items-center justify-between gap-3 text-xs">
+                <span className="text-[#1E1C1A] truncate">
+                  {exp.entry_type === 'settlement'
+                    ? `Remboursement · ${exp.paid_by_prenom} → ${((exp.participants || [])[0]?.prenom) || ''}`
+                    : `${exp.title} (${exp.paid_by_prenom})`}
+                </span>
+                <span className="font-mono text-[#1E1C1A] tabular-nums shrink-0">
+                  {fmtEuro(exp.amount)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ToasterComponentRenderer({
   components = [],
   activeMemberName = 'Henri Jamet',
@@ -1856,6 +1955,9 @@ export function ToasterComponentRenderer({
           }
           if (cid === 'treasury_overview_card') {
             return <SharedTreasuryWidget key={idx} data={comp} />;
+          }
+          if (cid === 'tricount_card') {
+            return <SharedTricountWidget key={idx} data={comp} />;
           }
           if (cid === 'document_viewer_card') {
             return (

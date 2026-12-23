@@ -12,6 +12,7 @@ import VademecumPage from './components/VademecumPage';
 import SettingsPage from './pages/SettingsPage';
 import StatistiquesPage from './pages/StatistiquesPage';
 import ToasterPage from './pages/ToasterPage';
+import TricountPage from './pages/TricountPage';
 import BookingModal from './components/BookingModal';
 import VoteRoofModal from './components/VoteRoofModal';
 import TaskDetailModal from './components/TaskDetailModal';
@@ -135,6 +136,7 @@ export default function App() {
     if (path === '/tableau-de-bord' || path === '/dashboard') return 'home';
     if (path === '/reservations' || path === '/calendrier') return 'calendrier';
     if (path === '/tasks' || path === '/taches' || path === '/votes' || path === '/projets') return 'tasks';
+    if (path === '/comptes' || path === '/tricount') return 'comptes';
     if (path === '/admin') return 'admin';
     if (path === '/vademecum' || path === '/sejour' || path === '/energie' || path === '/chauffage') return 'sejour';
     if (path === '/parametres' || path === '/settings') return 'parametres';
@@ -227,6 +229,8 @@ export default function App() {
       taches: '/taches',
       votes: '/taches',
       projets: '/taches',
+      comptes: '/comptes',
+      tricount: '/comptes',
       admin: '/admin',
       vademecum: '/sejour',
       sejour: '/sejour',
@@ -401,6 +405,15 @@ export default function App() {
           />
           <Route path="/votes" element={<Navigate to="/taches" replace />} />
           <Route path="/projets" element={<Navigate to="/taches" replace />} />
+          <Route
+            path="/comptes"
+            element={
+              <TricountPage
+                currentUser={currentUser}
+              />
+            }
+          />
+          <Route path="/tricount" element={<Navigate to="/comptes" replace />} />
           <Route
             path="/admin"
             element={

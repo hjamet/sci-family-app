@@ -121,6 +121,7 @@ TOOL_HUMAN_LABELS: Dict[str, Dict[str, str]] = {
     "read_heating_and_pool_status": {"label": "Relevé chauffage Presbytère, cuve fioul & piscine", "icon": "thermostat"},
     "read_documents_and_contracts": {"label": "Recherche dans les documents officiels de la SCI", "icon": "folder_open"},
     "read_vademecum": {"label": "Consultation du Vademecum pratique du domaine", "icon": "menu_book"},
+    "read_tricount": {"label": "Consultation des comptes de séjour (Tricount) & IBAN", "icon": "account_balance_wallet"},
     "show_discussion_thread": {"label": "Affichage du fil de discussion interactif", "icon": "forum"},
     "inspect_ui_skill": {"label": "Chargement du guide de composant / règle métier", "icon": "auto_stories"},
     "display_ui_component": {"label": "Affichage d'un composant interactif dans la conversation", "icon": "widgets"},
@@ -132,6 +133,7 @@ TOOL_HUMAN_LABELS: Dict[str, Dict[str, str]] = {
     "propose_comment_action": {"label": "Préparation d'un message dans un fil de discussion", "icon": "chat"},
     "propose_poll_or_vote_action": {"label": "Préparation d'un vote ou nouveau scrutin", "icon": "ballot"},
     "propose_vademecum_action": {"label": "Préparation d'une fiche Vademecum", "icon": "edit_note"},
+    "propose_tricount_action": {"label": "Préparation d'une écriture sur les comptes de séjour (Tricount)", "icon": "account_balance_wallet"},
 }
 
 
@@ -156,6 +158,7 @@ TOASTER_FUNCTION_DECLARATIONS: List[Dict[str, Any]] = [
                         "'leaderboard_card' (classement officiel d'équité tâches vs séjours), "
                         "'custom_chart_card' (graphique personnalisé bar / horizontal_bar / line / pie), "
                         "'vademecum_card' (fiches pratiques du Vademecum avec codes copiables), "
+                        "'tricount_card' (comptes de séjour : qui doit combien à qui, IBAN copiables et dépenses partagées), "
                         "ou 'action_modal_buttons'."
                     ),
                 },
@@ -182,14 +185,14 @@ TOASTER_FUNCTION_DECLARATIONS: List[Dict[str, Any]] = [
         "name": "inspect_ui_skill",
         "description": (
             "Charge à la demande les spécifications détaillées d'un domaine ou d'un composant interactif "
-            "('ui_components', 'sejours_et_chauffage', 'taches_et_artisans', 'votes_et_ag', 'tresorerie_et_documents', 'vademecum')."
+            "('ui_components', 'sejours_et_chauffage', 'taches_et_artisans', 'votes_et_ag', 'tresorerie_et_documents', 'vademecum', 'tricount')."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "skill_id": {
                     "type": "STRING",
-                    "description": "'ui_components', 'sejours_et_chauffage', 'taches_et_artisans', 'votes_et_ag', 'tresorerie_et_documents' ou 'vademecum'.",
+                    "description": "'ui_components', 'sejours_et_chauffage', 'taches_et_artisans', 'votes_et_ag', 'tresorerie_et_documents', 'vademecum' ou 'tricount'.",
                 },
             },
             "required": ["skill_id"],
@@ -559,6 +562,45 @@ TOASTER_FUNCTION_DECLARATIONS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "read_tricount",
+        "description": (
+            "LECTURE SEULE : consulte les comptes de séjour partagés entre associés (Tricount / onglet Comptes) : "
+            "qui doit combien à qui, IBAN personnels enregistrés de chaque associé, soldes nets et historique des dépenses/remboursements."
+        ),
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
+    {
+        "name": "propose_tricount_action",
+        "description": (
+            "Propose une action sur les comptes de séjour partagés entre associés (Tricount / onglet Comptes, distinct des factures SCI) : "
+            "'add_expense' (ajouter une dépense partagée, ex. courses, repas, essence), "
+            "'settle' (enregistrer un remboursement entre deux associés), "
+            "'set_iban' (enregistrer ou modifier l'IBAN personnel de l'associé connecté pour ses futurs remboursements), "
+            "ou 'delete_expense' (supprimer une écriture existante par entry_id)."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "operation": {"type": "STRING", "description": "'add_expense', 'settle', 'set_iban' ou 'delete_expense'."},
+                "title": {"type": "STRING", "description": "Intitulé court de la dépense (ex. 'Courses Intermarché', 'Boulangerie'). Requis pour add_expense."},
+                "amount": {"type": "NUMBER", "description": "Montant en euros (> 0). Requis pour add_expense et settle."},
+                "paid_by": {"type": "STRING", "description": "Prénom/nom de la personne qui a payé (défaut : associé connecté)."},
+                "participants": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": "Prénoms/noms des personnes concernées par le partage (ex. ['Henri', 'Eugénie', 'Marguerite'], ou ['Tous'] pour les 7 associés).",
+                },
+                "from_member": {"type": "STRING", "description": "Pour settle : personne qui rembourse (défaut : associé connecté)."},
+                "to_member": {"type": "STRING", "description": "Pour settle : personne remboursée (bénéficiaire)."},
+                "iban": {"type": "STRING", "description": "Pour set_iban : IBAN personnel complet (ex. 'FR76 ...' ou 'CH...')."},
+                "expense_date": {"type": "STRING", "description": "Date YYYY-MM-DD (optionnel, défaut aujourd'hui)."},
+                "entry_id": {"type": "INTEGER", "description": "Pour delete_expense : ID de l'écriture Tricount à supprimer."},
+                "assistant_message": {"type": "STRING", "description": "Réponse fluide en français naturel."},
+            },
+            "required": ["operation", "assistant_message"],
+        },
+    },
+    {
         "name": "propose_vademecum_action",
         "description": (
             "Propose de créer ('create') ou mettre à jour ('update') une fiche pratique du Vademecum "
@@ -592,6 +634,7 @@ READ_ONLY_TOOL_NAMES = {
     "read_heating_and_pool_status",
     "read_documents_and_contracts",
     "read_vademecum",
+    "read_tricount",
     "show_discussion_thread",
     "inspect_ui_skill",
     "display_ui_component",
@@ -622,6 +665,7 @@ Enrichis tes réponses avec les composants interactifs natifs :
 - `leaderboard_card` : classement participatif & équité officiel des associés (tâches réalisées + créations validées vs jours de séjour). Les **6 participants actifs** au Magasin de tâches, aux tâches collectives, au classement et aux relances sont **Henri, Joséphine, Hortense, Marguerite, Eugénie et Élisabeth** (Élisabeth est incluse directement comme les autres, jamais regroupée sous « les parents » ; seul Frédéric est exempté de corvées). À afficher dès qu'on demande le classement, l'équité ou le leaderboard !
 - `custom_chart_card` : graphique SVG sur mesure (`bar`, `horizontal_bar`, `line`, `pie`) que tu peux composer librement à partir de n'importe quelles données chiffrées réelles de la SCI (dépenses, solde Swan, nuitées par associé, points de tâches, etc.).
 - `vademecum_card` : cartes pratiques du Vademecum avec codes copiables en 1 clic (`search_query`, `category`, `building`, `item_id`). Appelle `read_vademecum` et/ou `vademecum_card` dès qu'on pose une question pratique sur la maison (Wi-Fi, clés, poubelles, disjoncteurs, artisans, piscine, chauffage).
+- `tricount_card` : comptes de séjour partagés entre associés (onglet **Comptes**, `/comptes`) : affiche directement « qui doit combien à qui », l'IBAN enregistré du destinataire copiable en 1 clic et les dernières dépenses partagées. Appelle `display_ui_component('tricount_card')` dès qu'on demande qui doit quoi, les comptes de séjour, les remboursements entre personnes ou l'IBAN d'un associé. Distingue toujours clairement les **dépenses de séjour partagées entre personnes** (`propose_tricount_action` : courses, repas, activités, remboursements entre membres, enregistrement de son IBAN personnel) des **factures / avances pour la SCI** (`propose_invoice_or_document_upload` : travaux, fioul, piscine, matériel de la maison remboursé via le CCA / compte Swan).
 - `document_viewer_card` : aperçu et téléchargement PDF officiel.
 - `discussion_thread_card` (ou outil direct **`show_discussion_thread(target_type='task'|'vote', target_id=...)`**) : affiche le fil de discussion complet d'une tâche ou d'un scrutin directement dans la conversation avec une zone de réponse en direct (+ mentions `@`). Appelle `show_discussion_thread` dès que l'utilisateur veut consulter un fil de discussion, répondre à un message ou voir les échanges sur une tâche ou un scrutin (et aussi pour les fils contenant des messages non lus dans `read_my_pending_actions`) !
 - `action_modal_buttons` : boutons d'ouverture de formulaires (`'stay'`, `'task'`, `'poll'`, `'document'`, `'vademecum'`).
@@ -632,6 +676,7 @@ LISTE EXHAUSTIVE « CE QUE J'AI À FAIRE » (`read_my_pending_actions`) :
   2. Votes à valider (si coordinateur) ou scrutins ouverts où il n'a pas encore voté / attribués ; affiche `poll_status_card` s'il y en a.
   3. Messages le concernant dans les messageries des tâches ou votes (mentions `@...` ou nouveaux messages sur des tâches/votes attribués) ; affiche aussitôt `show_discussion_thread` pour le(s) fil(s) concerné(s) afin qu'il puisse y répondre directement !
   4. Frais ou cotisations à payer (solde CCA débiteur / appels de fonds ouverts) ; affiche `treasury_overview_card` s'il y a un montant à régler.
+  5. Remboursements de séjour en attente (Tricount / `tricount_debts`) ; affiche `tricount_card` s'il doit rembourser un autre associé.
 
 COHÉRENCE STRICTE DES CYCLES DE VIE & VALIDATION EXPLICITE DES ACTIONS RÉELLES :
 - Tu opères directement sur le vrai portail de la SCI (base PostgreSQL, chauffage ViCare, piscine Klereo, bibliothèque documentaire Google Drive).
@@ -692,6 +737,7 @@ def _build_system_prompt(
     stays = state.get("stays") or []
     tasks = state.get("tasks") or []
     votes = state.get("open_votes") or []
+    tricount = state.get("tricount") or {}
     docs_count = state.get("documents_count") or 0
     doc_categories = state.get("document_categories") or []
     vad_count = state.get("vademecum_count") or 0
@@ -741,8 +787,26 @@ def _build_system_prompt(
     pending_summary_txt = (
         f"Total={pending.get('total_count', 0)} "
         f"(tâches={pending_counts.get('tasks', 0)}, votes={pending_counts.get('votes', 0)}, "
-        f"messages/mentions={pending_counts.get('messages', 0)}, frais à payer={pending_counts.get('fees', 0)} / {float(pending.get('total_fees_due_eur') or 0.0):.2f} €)"
+        f"messages/mentions={pending_counts.get('messages', 0)}, frais SCI={pending_counts.get('fees', 0)} / {float(pending.get('total_fees_due_eur') or 0.0):.2f} €, "
+        f"remboursements séjour Tricount={pending_counts.get('tricount_debts', 0)})"
     )
+
+    tc_settlements = tricount.get("settlements") or []
+    tc_expenses = tricount.get("expenses") or []
+    tc_members = tricount.get("members") or []
+    tc_settlements_txt = "\n".join(
+        f"  - {s['from_prenom']} doit {float(s['amount']):.2f} € à {s['to_prenom']} "
+        f"(IBAN de {s['to_prenom']}: {s['to_iban'] or 'non renseigné'})"
+        for s in tc_settlements
+    ) or "  (Tout est équilibré — aucun remboursement en attente)"
+    tc_ibans_txt = " | ".join(
+        f"{m['prenom']}: {m['iban'] if m.get('iban') else 'non renseigné'}"
+        for m in tc_members
+    )
+    tc_recent_txt = "\n".join(
+        f"  - #{e['id']} [{e['expense_date']}] {e['title']} ({float(e['amount']):.2f} €) — payé par {e['paid_by_prenom']}"
+        for e in tc_expenses[:6]
+    ) or "  (Aucune dépense enregistrée)"
 
     doc_cats_txt = ", ".join(str(c) for c in doc_categories[:20]) if doc_categories else "Actes & Statuts, Assurances & Police, Chauffage, Eau & Assainissement, Fiscalité & Impôts, Procès-Verbaux AG, Travaux & Factures, Factures, Courriers & Mairie, Autre"
 
@@ -789,7 +853,14 @@ TÂCHES DU DOMAINE :
 {tasks_txt}
 
 SCRUTINS & SONDAGES :
-{votes_txt}{attach_info}"""
+{votes_txt}
+
+COMPTES DE SÉJOUR (TRICOUNT — ONGLET /comptes) :
+- Remboursements à effectuer :
+{tc_settlements_txt}
+- IBAN personnels enregistrés : {tc_ibans_txt}
+- Dernières écritures :
+{tc_recent_txt}{attach_info}"""
 
     return f"{STATIC_TOASTER_SYSTEM_PREFIX}\n{dynamic_context}"
 
@@ -1546,6 +1617,154 @@ def _build_action_card(
             "payload": payload,
         }
 
+    if func_name == "propose_tricount_action":
+        operation = str(args.get("operation") or "add_expense").strip().lower()
+        tc_members = (state.get("tricount") or {}).get("members") or []
+        all_names = [m["prenom"] for m in tc_members] if tc_members else [
+            "Henri", "Marguerite", "Hortense", "Joséphine", "Eugénie", "Frédéric", "Élisabeth"
+        ]
+        today_str = datetime.utcnow().strftime("%Y-%m-%d")
+        expense_date = _normalize_date_2026(args.get("expense_date")) or today_str
+
+        if operation in ("set_iban", "iban", "update_iban"):
+            raw_iban = str(args.get("iban") or "").strip()
+            iban_error = None
+            formatted_iban = raw_iban
+            if raw_iban:
+                from ..services.tricount_service import format_iban_display, normalize_and_validate_iban
+                try:
+                    compact_iban = normalize_and_validate_iban(raw_iban)
+                    formatted_iban = format_iban_display(compact_iban) or ""
+                except ValueError as err:
+                    iban_error = str(err)
+            if not raw_iban or iban_error:
+                missing.append(
+                    {
+                        "key": "iban",
+                        "label": "Votre IBAN personnel",
+                        "question": iban_error or "Quel IBAN souhaitez-vous enregistrer pour recevoir vos remboursements ?",
+                        "options": [],
+                    }
+                )
+            else:
+                deduced.append({"key": "iban", "label": "IBAN personnel", "value": formatted_iban, "raw_value": formatted_iban})
+            return {
+                "action_type": "tricount",
+                "title": f"Enregistrer l'IBAN de {member_prenom}",
+                "deduced_fields": deduced,
+                "missing_fields": missing,
+                "ready_to_execute": len(missing) == 0,
+                "payload": {
+                    "operation": "set_iban",
+                    "iban": formatted_iban,
+                },
+            }
+
+        if operation in ("settle", "reimburse", "remboursement", "settlement"):
+            from_m = _sanitize_family_titles(str(args.get("from_member") or args.get("paid_by") or member_prenom).strip())
+            to_m = _sanitize_family_titles(str(args.get("to_member") or "").strip())
+            try:
+                amt = round(float(args.get("amount") or 0.0), 2)
+            except (TypeError, ValueError):
+                amt = 0.0
+            deduced.append({"key": "from_member", "label": "De", "value": from_m, "raw_value": from_m})
+            if to_m:
+                deduced.append({"key": "to_member", "label": "À", "value": to_m, "raw_value": to_m})
+            else:
+                missing.append(
+                    {
+                        "key": "to_member",
+                        "label": "Personne remboursée",
+                        "question": "Qui avez-vous remboursé ?",
+                        "options": [{"label": p, "value": p} for p in all_names if p.lower() != from_m.lower()],
+                    }
+                )
+            if amt > 0:
+                deduced.append({"key": "amount", "label": "Montant (€)", "value": f"{amt:.2f} €", "raw_value": amt})
+            else:
+                missing.append(
+                    {
+                        "key": "amount",
+                        "label": "Montant (€)",
+                        "question": "Quel montant a été remboursé ?",
+                        "options": [],
+                    }
+                )
+            deduced.append({"key": "expense_date", "label": "Date", "value": expense_date, "raw_value": expense_date})
+            return {
+                "action_type": "tricount",
+                "title": f"Remboursement : {from_m} → {to_m or '…'} ({amt:.2f} €)",
+                "deduced_fields": deduced,
+                "missing_fields": missing,
+                "ready_to_execute": len(missing) == 0,
+                "payload": {
+                    "operation": "settle",
+                    "from_member": from_m,
+                    "to_member": to_m,
+                    "amount": amt,
+                    "expense_date": expense_date,
+                },
+            }
+
+        if operation in ("delete", "delete_expense", "remove"):
+            eid = args.get("entry_id")
+            if eid is not None and str(eid).isdigit():
+                deduced.append({"key": "entry_id", "label": "Écriture #", "value": int(eid), "raw_value": int(eid), "readonly": True})
+            else:
+                missing.append({"key": "entry_id", "label": "Écriture à supprimer", "question": "Quelle écriture souhaitez-vous supprimer ?", "options": []})
+            title_lbl = str(args.get("title") or (f"Écriture #{eid}" if eid else "Écriture")).strip()
+            return {
+                "action_type": "tricount",
+                "title": f"Supprimer des comptes : « {title_lbl} »",
+                "deduced_fields": deduced,
+                "missing_fields": missing,
+                "ready_to_execute": len(missing) == 0,
+                "payload": {
+                    "operation": "delete_expense",
+                    "entry_id": int(eid) if eid is not None and str(eid).isdigit() else None,
+                    "title": title_lbl,
+                },
+            }
+
+        # Default: add_expense
+        title_val = str(args.get("title") or "").strip()
+        try:
+            amt = round(float(args.get("amount") or 0.0), 2)
+        except (TypeError, ValueError):
+            amt = 0.0
+        paid_by = _sanitize_family_titles(str(args.get("paid_by") or member_prenom).strip())
+        raw_parts = args.get("participants")
+        parts_list = [_sanitize_family_titles(x) for x in parse_str_list(raw_parts)] if raw_parts else []
+        if not parts_list or any(p.lower() in ("tous", "tout le monde", "all", "famille") for p in parts_list):
+            parts_list = list(all_names)
+
+        if title_val:
+            deduced.append({"key": "title", "label": "Intitulé", "value": title_val, "raw_value": title_val})
+        else:
+            missing.append({"key": "title", "label": "Intitulé", "question": "Pour quelle dépense s'agit-il (ex. Courses, Boulangerie) ?", "options": []})
+        if amt > 0:
+            deduced.append({"key": "amount", "label": "Montant (€)", "value": f"{amt:.2f} €", "raw_value": amt})
+        else:
+            missing.append({"key": "amount", "label": "Montant (€)", "question": "Quel est le montant total dépensé en euros ?", "options": []})
+        deduced.append({"key": "paid_by", "label": "Payé par", "value": paid_by, "raw_value": paid_by})
+        deduced.append({"key": "participants", "label": "Partagé entre", "value": ", ".join(parts_list), "raw_value": parts_list})
+        deduced.append({"key": "expense_date", "label": "Date", "value": expense_date, "raw_value": expense_date})
+        return {
+            "action_type": "tricount",
+            "title": f"Dépense partagée : « {title_val or 'Nouvelle dépense'} » ({amt:.2f} €)",
+            "deduced_fields": deduced,
+            "missing_fields": missing,
+            "ready_to_execute": len(missing) == 0,
+            "payload": {
+                "operation": "add_expense",
+                "title": title_val,
+                "amount": amt,
+                "paid_by": paid_by,
+                "participants": parts_list,
+                "expense_date": expense_date,
+            },
+        }
+
     if func_name == "propose_vademecum_action":
         operation = str(args.get("operation") or ("update" if args.get("item_id") else "create")).lower()
         item_id = args.get("item_id")
@@ -1727,6 +1946,7 @@ def _describe_tool_call(fc_name: str, fc_args: Dict[str, Any]) -> Tuple[str, str
             "leaderboard_card": "Affichage du classement participatif",
             "custom_chart_card": "Génération d'un graphique personnalisé",
             "vademecum_card": "Affichage des fiches du Vademecum",
+            "tricount_card": "Affichage des comptes de séjour (Tricount) & IBAN",
             "action_modal_buttons": "Affichage des boutons de formulaire",
         }
         label = comp_names.get(cid, label)

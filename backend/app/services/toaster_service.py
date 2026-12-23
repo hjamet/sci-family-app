@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, defer
 
+from ..database import ensure_tricount_schema_once
 from ..models import (
     AdminDocument,
     BankAccount,
@@ -32,10 +33,21 @@ from ..models import (
     Task,
     TaskComment,
     ThermalSettings,
+    TricountExpense,
     VademecumItem,
 )
 from .call_for_funds_service import reconcile_open_calls_for_member
 from .treasury_service import add_ledger_entry, get_member_treasury_summary
+from .tricount_service import (
+    compute_tricount_state,
+    create_tricount_expense,
+    create_tricount_settlement,
+    delete_tricount_entry,
+    format_iban_display,
+    normalize_and_validate_iban,
+    resolve_member_by_id_or_name,
+    update_member_iban,
+)
 from .workload_balancer import (
     TASK_MICRO_ACTION_POINTS,
     _member_matches_key,
@@ -1448,11 +1460,17 @@ def compute_member_pending_actions(
             }
         )
 
+    # 5. Remboursements de séjour en attente (Tricount)
+    ensure_tricount_schema_once()
+    tricount_state = compute_tricount_state(prod_db, active_member_id=active_member.id)
+    pending_tricount_debts = list(tricount_state.get("my_debts") or [])
+
     counts = {
         "tasks": len(pending_tasks),
         "votes": len(pending_votes),
         "messages": len(pending_messages),
         "fees": len(pending_fees),
+        "tricount_debts": len(pending_tricount_debts),
     }
     total_count = sum(counts.values())
     total_fees_due = round(abs(cca_balance), 2) if cca_balance < -0.01 else 0.0
@@ -1469,6 +1487,7 @@ def compute_member_pending_actions(
         "votes": pending_votes,
         "messages": pending_messages,
         "fees": pending_fees,
+        "tricount_debts": pending_tricount_debts,
     }
 
 
@@ -1715,6 +1734,7 @@ def get_toaster_state(prod_db: Session, member_id: Optional[int] = None) -> Dict
             "nom": format_member_display_name(active_member),
             "name": format_member_display_name(active_member),
             "email": active_member.email,
+            "iban": format_iban_display(getattr(active_member, "iban", None)),
             "role": active_member.role,
             "is_coordinator": bool(active_member.is_coordinator),
             "monthly_contribution": float(active_member.monthly_contribution or 50.0),
@@ -1722,6 +1742,12 @@ def get_toaster_state(prod_db: Session, member_id: Optional[int] = None) -> Dict
         }
         if active_member
         else None
+    )
+
+    ensure_tricount_schema_once()
+    tricount_state = compute_tricount_state(
+        prod_db,
+        active_member_id=active_member.id if active_member else None,
     )
 
     pending_actions = compute_member_pending_actions(
@@ -1743,6 +1769,7 @@ def get_toaster_state(prod_db: Session, member_id: Optional[int] = None) -> Dict
         "open_votes": polls_list,
         "heating_telemetry": heating_data,
         "pending_actions": pending_actions,
+        "tricount": tricount_state,
     }
 
     return {
@@ -1761,6 +1788,7 @@ def get_toaster_state(prod_db: Session, member_id: Optional[int] = None) -> Dict
         "open_votes": polls_list,
         "heating_telemetry": heating_data,
         "pending_actions": pending_actions,
+        "tricount": tricount_state,
         "room_catalog": DOMAIN_ROOMS,
     }
 
@@ -2861,6 +2889,109 @@ def execute_toaster_action(
             extra_return["comment_id"] = new_c.id
             extra_return["task_id"] = target_task.id
             confirmation_msg = f"Message publié dans le fil de la tâche #{target_task.id} « {target_task.title} »."
+    elif norm_type in ("tricount", "propose_tricount_action", "comptes"):
+        ensure_tricount_schema_once()
+        op = str(merged_payload.get("operation") or "add_expense").strip().lower()
+        if op in ("set_iban", "iban", "update_iban"):
+            raw_iban = merged_payload.get("iban")
+            formatted_iban = update_member_iban(prod_db, member, str(raw_iban or ""))
+            extra_return["iban"] = formatted_iban
+            if formatted_iban:
+                confirmation_msg = (
+                    f"IBAN enregistré pour {member_prenom} ({formatted_iban}). "
+                    "Il s'affichera désormais automatiquement lorsque quelqu'un devra vous rembourser."
+                )
+            else:
+                confirmation_msg = f"IBAN retiré du profil de {member_prenom}."
+        elif op in ("settle", "reimburse", "remboursement", "settlement"):
+            from_raw = merged_payload.get("from_member") or merged_payload.get("paid_by") or merged_payload.get("from_member_id")
+            to_raw = merged_payload.get("to_member") or merged_payload.get("to_member_id")
+            from_m = (
+                resolve_member_by_id_or_name(
+                    prod_db,
+                    member_id=int(from_raw) if str(from_raw or "").isdigit() else None,
+                    member_name=str(from_raw) if from_raw and not str(from_raw).isdigit() else None,
+                )
+                or member
+            )
+            to_m = resolve_member_by_id_or_name(
+                prod_db,
+                member_id=int(to_raw) if str(to_raw or "").isdigit() else None,
+                member_name=str(to_raw) if to_raw and not str(to_raw).isdigit() else None,
+            )
+            if not to_m:
+                raise ValueError("Destinataire du remboursement introuvable.")
+            amt = float(merged_payload.get("amount") or 0.0)
+            entry = create_tricount_settlement(
+                prod_db,
+                from_member_id=from_m.id,
+                to_member_id=to_m.id,
+                amount=amt,
+                expense_date=merged_payload.get("expense_date"),
+                created_by_member_id=member.id,
+            )
+            extra_return["tricount_entry_id"] = entry.id
+            confirmation_msg = (
+                f"Remboursement de {amt:.2f} € enregistré ({format_member_prenom(from_m)} → {format_member_prenom(to_m)})."
+            )
+        elif op in ("delete", "delete_expense", "remove"):
+            entry_id = merged_payload.get("entry_id") or merged_payload.get("expense_id")
+            if not entry_id or not str(entry_id).isdigit():
+                raise ValueError("Identifiant d'écriture Tricount manquant pour la suppression.")
+            deleted = delete_tricount_entry(prod_db, entry_id=int(entry_id), actor=member)
+            extra_return["deleted_entry"] = deleted
+            confirmation_msg = f"Écriture « {deleted['title']} » ({float(deleted['amount']):.2f} €) supprimée des comptes."
+        else:
+            title_val = str(merged_payload.get("title") or "").strip()
+            amt = float(merged_payload.get("amount") or 0.0)
+            payer_raw = merged_payload.get("paid_by") or merged_payload.get("paid_by_member_id")
+            payer = (
+                resolve_member_by_id_or_name(
+                    prod_db,
+                    member_id=int(payer_raw) if str(payer_raw or "").isdigit() else None,
+                    member_name=str(payer_raw) if payer_raw and not str(payer_raw).isdigit() else None,
+                )
+                or member
+            )
+            raw_parts = merged_payload.get("participant_ids") or merged_payload.get("participants")
+            all_members = prod_db.query(Member).order_by(Member.id.asc()).all()
+            part_ids: List[int] = []
+            if isinstance(raw_parts, list) and raw_parts:
+                for p in raw_parts:
+                    if isinstance(p, int) or (isinstance(p, str) and p.strip().isdigit()):
+                        part_ids.append(int(p))
+                    elif str(p).strip().lower() in ("tous", "tout le monde", "all", "famille"):
+                        part_ids = [m.id for m in all_members]
+                        break
+                    else:
+                        rm = resolve_member_by_id_or_name(prod_db, member_name=str(p))
+                        if rm:
+                            part_ids.append(rm.id)
+            elif isinstance(raw_parts, str) and raw_parts.strip():
+                if raw_parts.strip().lower() in ("tous", "tout le monde", "all", "famille"):
+                    part_ids = [m.id for m in all_members]
+                else:
+                    for token in re.split(r"[,;/]+|\bet\b", raw_parts):
+                        rm = resolve_member_by_id_or_name(prod_db, member_name=token.strip())
+                        if rm:
+                            part_ids.append(rm.id)
+            if not part_ids:
+                part_ids = [m.id for m in all_members]
+            entry = create_tricount_expense(
+                prod_db,
+                title=title_val,
+                amount=amt,
+                paid_by_member_id=payer.id,
+                participant_ids=part_ids,
+                expense_date=merged_payload.get("expense_date"),
+                reservation_id=merged_payload.get("reservation_id"),
+                created_by_member_id=member.id,
+            )
+            extra_return["tricount_entry_id"] = entry.id
+            confirmation_msg = (
+                f"Dépense « {entry.title} » de {amt:.2f} € enregistrée (payée par {format_member_prenom(payer)}, "
+                f"partagée entre {len(set(part_ids))} personne(s))."
+            )
     else:
         raise ValueError(f"Type d'action non supporté : {action_type}")
 
@@ -2986,6 +3117,10 @@ def execute_toaster_read_tool(
         tt = args.get("target_type") or ("vote" if args.get("project_id") else "task")
         tid = args.get("target_id") or args.get("task_id") or args.get("project_id")
         return _build_discussion_thread_payload(prod_db, tt, tid)
+
+    if tool_name == "read_tricount":
+        ensure_tricount_schema_once()
+        return compute_tricount_state(prod_db, active_member_id=member_id)
 
     if tool_name == "read_my_pending_actions":
         target_member = resolve_member(prod_db, member_id=member_id)
@@ -3442,6 +3577,7 @@ def execute_toaster_read_tool(
                         "renders": "Graphique SVG interactif sur mesure construit à la volée à partir des données réelles de la SCI.",
                     },
                     "vademecum_card": {"props": {"item_id": "int", "search_query": "str", "category": "str", "building": "str"}, "renders": "Fiches pratiques du Vademecum avec codes copiables en 1 clic."},
+                    "tricount_card": {"props": {}, "renders": "Comptes de séjour (Tricount) : qui doit combien à qui, IBAN copiables en 1 clic et dernières dépenses partagées."},
                     "action_modal_buttons": {"props": {"buttons": [{"modal_type": "'stay'|'task'|'poll'|'document'|'vademecum'", "label": "str", "prefill": {}}]}},
                 },
             },
@@ -3478,6 +3614,16 @@ def execute_toaster_read_tool(
             "vademecum": {
                 "skill_id": "vademecum",
                 "summary": f"Le Vademecum regroupe les fiches pratiques (Wi-Fi, clés, chauffage, piscine, déchets, artisans, urgences) dans les catégories : {', '.join(VADEMECUM_CATEGORIES)}. Utiliser read_vademecum pour lire, display_ui_component('vademecum_card') pour afficher les fiches et propose_vademecum_action pour créer ou modifier une fiche.",
+            },
+            "tricount": {
+                "skill_id": "tricount",
+                "summary": (
+                    "Onglet Comptes (/comptes) : partage des dépenses de séjour entre associés (courses, repas, activités) "
+                    "distinct de la comptabilité officielle de la SCI (Swan / CCA). Utiliser read_tricount pour lire les soldes "
+                    "et remboursements, display_ui_component('tricount_card') pour afficher « qui doit combien à qui » avec les IBAN copiables, "
+                    "et propose_tricount_action pour ajouter une dépense ('add_expense'), enregistrer un remboursement ('settle'), "
+                    "sauvegarder l'IBAN personnel d'un associé ('set_iban') ou supprimer une écriture ('delete_expense')."
+                ),
             },
         }
         return skills_catalog.get(skill_id, {"available_skills": list(skills_catalog.keys()), "ui_components_guide": skills_catalog["ui_components"]})
@@ -3891,6 +4037,18 @@ def execute_toaster_read_tool(
                 docs_out = (search_res.get("documents") or [])[:8]
             ui_payload = {"component_id": "document_viewer_card", "documents": docs_out}
             return {"status": "rendered_in_chat", "component_id": "document_viewer_card", "documents_rendered_count": len(docs_out), "_ui_component": ui_payload}
+
+        if comp_id in ("tricount_card", "tricount", "comptes", "remboursements"):
+            ensure_tricount_schema_once()
+            tc = compute_tricount_state(prod_db, active_member_id=member_id)
+            ui_payload = {"component_id": "tricount_card", **tc}
+            return {
+                "status": "rendered_in_chat",
+                "component_id": "tricount_card",
+                "settlements_count": len(tc.get("settlements") or []),
+                "expenses_count": tc.get("expenses_count", 0),
+                "_ui_component": ui_payload,
+            }
 
         if comp_id in ("discussion_thread_card", "discussion", "chat_thread", "thread"):
             tt = props.get("target_type") or ("vote" if props.get("project_id") else "task")

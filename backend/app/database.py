@@ -311,6 +311,12 @@ def init_db(target_engine=None, force_init: bool = False):
         import logging
         logging.getLogger("sci_api").warning(f"Notice auto-migration database.py (email_preview): {preview_mig_err}")
 
+    try:
+        ensure_tricount_schema_once(eng)
+    except Exception as tricount_mig_err:
+        import logging
+        logging.getLogger("sci_api").warning(f"Notice auto-migration database.py (tricount): {tricount_mig_err}")
+
 _TASKS_PRESENCE_SCHEMA_READY = False
 
 
@@ -739,6 +745,93 @@ def ensure_email_preview_schema_once(target_engine=None) -> bool:
                 conn.commit()
 
     _EMAIL_PREVIEW_SCHEMA_READY = True
+    return True
+
+
+_TRICOUNT_SCHEMA_READY = False
+
+
+def ensure_tricount_schema_once(target_engine=None) -> bool:
+    """
+    Vérification lecture seule (zéro verrou DDL dès que le schéma existe) de la colonne
+    `members.iban` et de la table `tricount_expenses` (dépenses partagées de séjour & remboursements).
+    """
+    global _TRICOUNT_SCHEMA_READY
+    if _TRICOUNT_SCHEMA_READY:
+        return True
+
+    eng = target_engine or engine
+    from sqlalchemy import text
+    with eng.connect() as conn:
+        if eng.dialect.name == "sqlite":
+            has_members = conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type='table' AND name='members'")
+            ).fetchone()
+            if has_members:
+                existing_m_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(members)")).fetchall()}
+                if "iban" not in existing_m_cols:
+                    conn.execute(text("ALTER TABLE members ADD COLUMN iban VARCHAR(64);"))
+                    conn.commit()
+
+            has_tricount = conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type='table' AND name='tricount_expenses'")
+            ).fetchone()
+            if not has_tricount:
+                conn.execute(text("""
+                    CREATE TABLE IF NOT EXISTS tricount_expenses (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        title VARCHAR(255) NOT NULL,
+                        amount FLOAT NOT NULL,
+                        expense_date VARCHAR(20) NOT NULL,
+                        paid_by_member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+                        participants_json TEXT NOT NULL,
+                        entry_type VARCHAR(20) NOT NULL DEFAULT 'expense',
+                        reservation_id INTEGER REFERENCES reservations(id) ON DELETE SET NULL,
+                        created_by_member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
+                        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    );
+                """))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_paid_by ON tricount_expenses (paid_by_member_id);"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_created_at ON tricount_expenses (created_at);"))
+                conn.commit()
+        else:
+            has_iban = conn.execute(text("""
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'members'
+                  AND column_name = 'iban'
+            """)).fetchone()
+            has_table = conn.execute(text("""
+                SELECT 1
+                FROM information_schema.tables
+                WHERE table_schema = current_schema()
+                  AND table_name = 'tricount_expenses'
+            """)).fetchone()
+            if not has_iban or not has_table:
+                conn.execute(text("SET LOCAL lock_timeout = '5s';"))
+                if not has_iban:
+                    conn.execute(text("ALTER TABLE members ADD COLUMN IF NOT EXISTS iban VARCHAR(64);"))
+                if not has_table:
+                    conn.execute(text("""
+                        CREATE TABLE IF NOT EXISTS tricount_expenses (
+                            id SERIAL PRIMARY KEY,
+                            title VARCHAR(255) NOT NULL,
+                            amount DOUBLE PRECISION NOT NULL,
+                            expense_date VARCHAR(20) NOT NULL,
+                            paid_by_member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+                            participants_json TEXT NOT NULL,
+                            entry_type VARCHAR(20) NOT NULL DEFAULT 'expense',
+                            reservation_id INTEGER REFERENCES reservations(id) ON DELETE SET NULL,
+                            created_by_member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
+                            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                        );
+                    """))
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_paid_by ON tricount_expenses (paid_by_member_id);"))
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_created_at ON tricount_expenses (created_at);"))
+                conn.commit()
+
+    _TRICOUNT_SCHEMA_READY = True
     return True
 
 

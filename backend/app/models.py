@@ -40,6 +40,7 @@ class Member(Base):
     notif_calls_for_funds = synonym("notif_new_invoices")
     notif_invoice_approval_request = Column(Boolean, default=False, nullable=True)
     payment_reference = Column(String(50), unique=True, index=True, nullable=True)  # ex: "HLV-HENRI"
+    iban = Column(String(64), nullable=True)  # IBAN personnel enregistré une fois pour les remboursements entre associés (Tricount)
     include_in_leaderboard = Column(Boolean, default=True, nullable=False, server_default="1")  # Inclusion dans le classement & relances d'équité (5 enfants=True ; parents Élisabeth & Frédéric=False par défaut, purement facultatif)
     last_rank_reminder_at = Column(DateTime, nullable=True)  # Dernier e-mail de relance « dernier au classement » (cadence mensuelle)
     was_last_in_leaderboard = Column(Boolean, default=False, nullable=False, server_default="0")  # Transition vers la dernière place du classement
@@ -686,6 +687,26 @@ class EmailPreviewLog(Base):
     status = Column(String(40), nullable=False, default="preview_only")
     reason = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+class TricountExpense(Base):
+    """Dépense de séjour partagée ou remboursement direct entre associés (Tricount)."""
+    __tablename__ = "tricount_expenses"
+
+    id = Column(Integer, primary_key=True, index=True)
+    title = Column(String(255), nullable=False)
+    amount = Column(Float, nullable=False)
+    expense_date = Column(String(20), nullable=False)  # YYYY-MM-DD
+    paid_by_member_id = Column(Integer, ForeignKey("members.id", ondelete="CASCADE"), nullable=False, index=True)
+    participants_json = Column(Text, nullable=False)  # JSON list[int] des member_ids bénéficiaires (1 seul ID si entry_type='settlement')
+    entry_type = Column(String(20), default="expense", nullable=False, server_default="expense")  # 'expense' | 'settlement'
+    reservation_id = Column(Integer, ForeignKey("reservations.id", ondelete="SET NULL"), nullable=True, index=True)
+    created_by_member_id = Column(Integer, ForeignKey("members.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    paid_by = relationship("Member", foreign_keys=[paid_by_member_id])
+    created_by = relationship("Member", foreign_keys=[created_by_member_id])
+    reservation = relationship("Reservation", foreign_keys=[reservation_id])
 
 
 

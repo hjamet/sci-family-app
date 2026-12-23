@@ -383,6 +383,7 @@ const ACTION_TYPE_META = {
   poll: { icon: 'how_to_vote', badge: 'Scrutin & Vote', color: 'bg-purple-100 text-purple-900 border-purple-300' },
   vademecum: { icon: 'menu_book', badge: 'Vademecum', color: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
   treasury: { icon: 'account_balance', badge: 'Trésorerie & CCA', color: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
+  tricount: { icon: 'account_balance_wallet', badge: 'Comptes de séjour', color: 'bg-[#DCECE3] text-[#153C30] border-[#B7D5C5]' },
 };
 
 const DOCUMENT_ARCHIVE_CATEGORIES_FALLBACK = [
@@ -399,7 +400,7 @@ const DOCUMENT_ARCHIVE_CATEGORIES_FALLBACK = [
 ];
 
 const PENDING_ACTIONS_PROMPT =
-  "Liste tout ce que j'ai à faire actuellement : mes tâches à valider ou qui me sont attribuées, mes votes à valider ou sur lesquels je dois voter, les messages qui me concernent dans les messageries (mentions ou nouveaux messages sur des tâches ou votes attribués), et mes frais ou cotisations à payer.";
+  "Liste tout ce que j'ai à faire actuellement : mes tâches à valider ou qui me sont attribuées, mes votes à valider ou sur lesquels je dois voter, les messages qui me concernent dans les messageries (mentions ou nouveaux messages sur des tâches ou votes attribués), mes frais ou cotisations à payer, et mes remboursements entre associés dans les comptes de séjour.";
 
 const EXAMPLE_QUESTIONS = [
   {
@@ -432,7 +433,7 @@ const EXAMPLE_QUESTIONS = [
   },
 ];
 
-function resolveMemberIdFromUser(user, membersList = STATUTORY_MEMBERS_FALLBACK) {
+function resolveMemberIdFromUser(user, membersOptions = STATUTORY_MEMBERS_FALLBACK) {
   if (!user) return null;
   if (typeof user === 'object' && user.id != null && Number.isFinite(Number(user.id))) {
     return Number(user.id);
@@ -447,7 +448,7 @@ function resolveMemberIdFromUser(user, membersList = STATUTORY_MEMBERS_FALLBACK)
     : firstToken === 'papa'
       ? 'frederic'
       : firstToken;
-  const found = (membersList || []).find((m) => {
+  const found = (membersOptions || []).find((m) => {
     const mp = sanitizeFamilyLabel(m.prenom || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
     const mn = sanitizeFamilyLabel(m.name || m.nom || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
     return mp === canonical || mp === norm || (canonical && mn.includes(canonical));
@@ -1015,6 +1016,19 @@ export default function ToasterPage({ currentUser }) {
 
       if (rawCard.action_type === 'task') {
         basePayload.checklist = [];
+      }
+
+      if (rawCard.action_type === 'tricount') {
+        if (!basePayload.operation) basePayload.operation = 'add_expense';
+        if (basePayload.operation === 'add_expense') {
+          if (!Array.isArray(basePayload.participants)) {
+            const rp = basePayload.participants;
+            basePayload.participants =
+              typeof rp === 'string' && rp.trim()
+                ? rp.split(',').map((s) => s.trim()).filter(Boolean)
+                : [];
+          }
+        }
       }
 
       if (rawCard.action_type === 'document') {
@@ -2749,6 +2763,16 @@ export default function ToasterPage({ currentUser }) {
               const docMissingVote = isDocumentCard && docOperation === 'link_vote' && !card.payload?.project_id;
 
               const isVademecumCard = card?.action_type === 'vademecum';
+              const isTricountCard = card?.action_type === 'tricount';
+              const tricountOp = isTricountCard ? card.payload?.operation || 'add_expense' : null;
+              const tricountInvalid =
+                isTricountCard &&
+                ((tricountOp === 'add_expense' &&
+                  (!String(card.payload?.title || '').trim() || !(Number(card.payload?.amount) > 0))) ||
+                  (tricountOp === 'settle' &&
+                    (!String(card.payload?.to_member || '').trim() || !(Number(card.payload?.amount) > 0))) ||
+                  (tricountOp === 'set_iban' && !String(card.payload?.iban || '').trim()) ||
+                  (tricountOp === 'delete_expense' && !card.payload?.entry_id));
 
               // Exclure des puces vertes génériques les champs qui disposent d'un éditeur structuré dédié
               const STAY_DEDICATED_KEYS = new Set([
@@ -2766,7 +2790,7 @@ export default function ToasterPage({ currentUser }) {
                 'target_temperature',
               ]);
               const chipFields = card
-                ? isTaskCreateCard || isTaskUpdateCard || isCommentCard || isPollSetupCard || isDocumentCard
+                ? isTaskCreateCard || isTaskUpdateCard || isCommentCard || isPollSetupCard || isDocumentCard || isTricountCard
                   ? []
                   : card.deduced_fields.filter((f) => {
                       if (isStayCard && STAY_DEDICATED_KEYS.has(f.key)) return false;
@@ -2790,7 +2814,8 @@ export default function ToasterPage({ currentUser }) {
                 docMissingFile ||
                 docMissingTitle ||
                 docMissingTask ||
-                docMissingVote;
+                docMissingVote ||
+                tricountInvalid;
 
               return (
                 <div
@@ -4314,6 +4339,253 @@ export default function ToasterPage({ currentUser }) {
                               {Math.max(1, Math.round((card.localFileObj.size || 0) / 1024))} Ko
                             </span>
                           </label>
+                        )}
+
+                        {/* Éditeur structuré : Comptes de séjour (Tricount & IBAN) */}
+                        {isTricountCard && (
+                          <div className="space-y-3 p-3.5 rounded-[10px] bg-[#FAF8F2] border border-[#D6CEBE]">
+                            {tricountOp === 'add_expense' && (
+                              <>
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                  <div className="sm:col-span-2">
+                                    <label className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] block mb-1">
+                                      Intitulé
+                                    </label>
+                                    <input
+                                      type="text"
+                                      disabled={card.executed}
+                                      value={card.payload?.title || ''}
+                                      onChange={(e) =>
+                                        updateCardInMessage(msg.id, (c) => ({
+                                          ...c,
+                                          payload: { ...(c.payload || {}), title: e.target.value },
+                                        }))
+                                      }
+                                      className="w-full px-2.5 py-1.5 rounded-[6px] bg-white border border-[#D6CEBE] text-xs text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] block mb-1">
+                                      Montant (€)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      min="0.01"
+                                      disabled={card.executed}
+                                      value={card.payload?.amount ?? ''}
+                                      onChange={(e) =>
+                                        updateCardInMessage(msg.id, (c) => ({
+                                          ...c,
+                                          payload: { ...(c.payload || {}), amount: e.target.value ? Number(e.target.value) : '' },
+                                        }))
+                                      }
+                                      className="w-full px-2.5 py-1.5 rounded-[6px] bg-white border border-[#D6CEBE] font-mono text-xs text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                  <div>
+                                    <label className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] block mb-1">
+                                      Payé par
+                                    </label>
+                                    <select
+                                      disabled={card.executed}
+                                      value={card.payload?.paid_by || formatAssociatePrenom(activeMemberObj)}
+                                      onChange={(e) =>
+                                        updateCardInMessage(msg.id, (c) => ({
+                                          ...c,
+                                          payload: { ...(c.payload || {}), paid_by: e.target.value },
+                                        }))
+                                      }
+                                      className="w-full px-2.5 py-1.5 rounded-[6px] bg-white border border-[#D6CEBE] text-xs text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
+                                    >
+                                      {membersOptions.map((m) => {
+                                        const p = formatAssociatePrenom(m);
+                                        return (
+                                          <option key={m.id} value={p}>
+                                            {p}
+                                          </option>
+                                        );
+                                      })}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] block mb-1">
+                                      Date
+                                    </label>
+                                    <input
+                                      type="date"
+                                      disabled={card.executed}
+                                      value={card.payload?.expense_date || ''}
+                                      onChange={(e) =>
+                                        updateCardInMessage(msg.id, (c) => ({
+                                          ...c,
+                                          payload: { ...(c.payload || {}), expense_date: e.target.value },
+                                        }))
+                                      }
+                                      className="w-full px-2.5 py-1.5 rounded-[6px] bg-white border border-[#D6CEBE] text-xs text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
+                                    />
+                                  </div>
+                                </div>
+
+                                <div>
+                                  <div className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] mb-1.5">
+                                    Partagé entre
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {membersOptions.map((m) => {
+                                      const p = formatAssociatePrenom(m);
+                                      const currentParts = Array.isArray(card.payload?.participants)
+                                        ? card.payload.participants
+                                        : [];
+                                      const isSelected =
+                                        currentParts.length === 0 ||
+                                        currentParts.some((x) => String(x).toLowerCase() === p.toLowerCase());
+                                      return (
+                                        <button
+                                          key={m.id}
+                                          type="button"
+                                          disabled={card.executed}
+                                          onClick={() =>
+                                            updateCardInMessage(msg.id, (c) => {
+                                              const allPrenoms = membersOptions.map((mm) => formatAssociatePrenom(mm));
+                                              const prev =
+                                                Array.isArray(c.payload?.participants) && c.payload.participants.length > 0
+                                                  ? [...c.payload.participants]
+                                                  : [...allPrenoms];
+                                              const exists = prev.some((x) => String(x).toLowerCase() === p.toLowerCase());
+                                              const next = exists
+                                                ? prev.filter((x) => String(x).toLowerCase() !== p.toLowerCase())
+                                                : [...prev, p];
+                                              return {
+                                                ...c,
+                                                payload: {
+                                                  ...(c.payload || {}),
+                                                  participants: next.length > 0 ? next : [p],
+                                                },
+                                              };
+                                            })
+                                          }
+                                          className={`px-2.5 py-1 rounded-[6px] text-xs font-medium border transition-colors cursor-pointer ${
+                                            isSelected
+                                              ? 'bg-[#DCECE3] text-[#153C30] border-[#1B4D3E]/40'
+                                              : 'bg-white text-[#6B655D] border-[#D6CEBE]'
+                                          }`}
+                                        >
+                                          {p}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              </>
+                            )}
+
+                            {tricountOp === 'settle' && (
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <div>
+                                  <label className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] block mb-1">
+                                    De
+                                  </label>
+                                  <select
+                                    disabled={card.executed}
+                                    value={card.payload?.from_member || formatAssociatePrenom(activeMemberObj)}
+                                    onChange={(e) =>
+                                      updateCardInMessage(msg.id, (c) => ({
+                                        ...c,
+                                        payload: { ...(c.payload || {}), from_member: e.target.value },
+                                      }))
+                                    }
+                                    className="w-full px-2.5 py-1.5 rounded-[6px] bg-white border border-[#D6CEBE] text-xs text-[#1E1C1A]"
+                                  >
+                                    {membersOptions.map((m) => {
+                                      const p = formatAssociatePrenom(m);
+                                      return (
+                                        <option key={m.id} value={p}>
+                                          {p}
+                                        </option>
+                                      );
+                                    })}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] block mb-1">
+                                    Vers
+                                  </label>
+                                  <select
+                                    disabled={card.executed}
+                                    value={card.payload?.to_member || ''}
+                                    onChange={(e) =>
+                                      updateCardInMessage(msg.id, (c) => ({
+                                        ...c,
+                                        payload: { ...(c.payload || {}), to_member: e.target.value },
+                                      }))
+                                    }
+                                    className="w-full px-2.5 py-1.5 rounded-[6px] bg-white border border-[#D6CEBE] text-xs text-[#1E1C1A]"
+                                  >
+                                    <option value="">Sélectionner…</option>
+                                    {membersOptions.map((m) => {
+                                      const p = formatAssociatePrenom(m);
+                                      return (
+                                        <option key={m.id} value={p}>
+                                          {p}
+                                        </option>
+                                      );
+                                    })}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] block mb-1">
+                                    Montant (€)
+                                  </label>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0.01"
+                                    disabled={card.executed}
+                                    value={card.payload?.amount ?? ''}
+                                    onChange={(e) =>
+                                      updateCardInMessage(msg.id, (c) => ({
+                                        ...c,
+                                        payload: { ...(c.payload || {}), amount: e.target.value ? Number(e.target.value) : '' },
+                                      }))
+                                    }
+                                    className="w-full px-2.5 py-1.5 rounded-[6px] bg-white border border-[#D6CEBE] font-mono text-xs text-[#1E1C1A]"
+                                  />
+                                </div>
+                              </div>
+                            )}
+
+                            {tricountOp === 'set_iban' && (
+                              <div>
+                                <label className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] block mb-1">
+                                  IBAN personnel
+                                </label>
+                                <input
+                                  type="text"
+                                  disabled={card.executed}
+                                  value={card.payload?.iban || ''}
+                                  onChange={(e) =>
+                                    updateCardInMessage(msg.id, (c) => ({
+                                      ...c,
+                                      payload: { ...(c.payload || {}), iban: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="FR76 …"
+                                  className="w-full px-2.5 py-1.5 rounded-[6px] bg-white border border-[#D6CEBE] font-mono text-xs text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
+                                />
+                              </div>
+                            )}
+
+                            {tricountOp === 'delete_expense' && (
+                              <div className="text-xs text-[#1E1C1A]">
+                                Suppression de la ligne #{card.payload?.entry_id}
+                                {card.payload?.title ? ` — ${card.payload.title}` : ''}.
+                              </div>
+                            )}
+                          </div>
                         )}
 
                         {/* Ann. 10 : Contenu éditable pour les fiches Vademecum */}
