@@ -895,12 +895,19 @@ def create_tricount_group(
                     recipient_names=recipient_names,
                     initial_expense=parsed_init_expense,
                 )
-                group.email_notified_at = datetime.utcnow()
-                db.commit()
+                mail_status = res_mail.get("status") if isinstance(res_mail, dict) else None
+                was_sent = mail_status in ("sent", "simulated")
+                if was_sent:
+                    group.email_notified_at = datetime.utcnow()
+                    db.commit()
+                else:
+                    logger.warning(
+                        f"[tricount] E-mail création pot commun #{group.id} non envoyé (status={mail_status})"
+                    )
                 email_result = {
-                    "sent": res_mail.get("status") in ("sent", "simulated"),
-                    "status": res_mail.get("status"),
-                    "recipients": recipient_names,
+                    "sent": was_sent,
+                    "status": mail_status,
+                    "recipients": recipient_names if was_sent else [],
                 }
             except Exception as mail_exc:
                 logger.warning(f"[tricount] E-mail création pot commun #{group.id} non bloquant : {mail_exc}")

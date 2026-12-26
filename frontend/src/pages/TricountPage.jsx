@@ -372,7 +372,7 @@ export default function TricountPage({ currentUser }) {
         handleSelectGroup(res.id);
       }
       setIsCreateGroupOpen(false);
-      const emailed = res?.email_info?.recipients || [];
+      const emailed = res?.email_info?.sent ? res?.email_info?.recipients || [] : [];
       const initNote = initialExpensePayload
         ? ` avec votre dépense de ${formatEuro(initialExpensePayload.amount)}`
         : '';
