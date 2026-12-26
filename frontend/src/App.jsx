@@ -13,6 +13,7 @@ import SettingsPage from './pages/SettingsPage';
 import StatistiquesPage from './pages/StatistiquesPage';
 import ToasterPage from './pages/ToasterPage';
 import TricountPage from './pages/TricountPage';
+import TricountInvitePage from './pages/TricountInvitePage';
 import BookingModal from './components/BookingModal';
 import VoteRoofModal from './components/VoteRoofModal';
 import TaskDetailModal from './components/TaskDetailModal';
@@ -136,7 +137,7 @@ export default function App() {
     if (path === '/tableau-de-bord' || path === '/dashboard') return 'home';
     if (path === '/reservations' || path === '/calendrier') return 'calendrier';
     if (path === '/tasks' || path === '/taches' || path === '/votes' || path === '/projets') return 'tasks';
-    if (path === '/comptes' || path === '/tricount') return 'comptes';
+    if (path.startsWith('/tricount') || path.startsWith('/comptes')) return 'tricount';
     if (path === '/admin') return 'admin';
     if (path === '/vademecum' || path === '/sejour' || path === '/energie' || path === '/chauffage') return 'sejour';
     if (path === '/parametres' || path === '/settings') return 'parametres';
@@ -229,8 +230,8 @@ export default function App() {
       taches: '/taches',
       votes: '/taches',
       projets: '/taches',
-      comptes: '/comptes',
-      tricount: '/comptes',
+      comptes: '/tricount',
+      tricount: '/tricount',
       admin: '/admin',
       vademecum: '/sejour',
       sejour: '/sejour',
@@ -270,6 +271,23 @@ export default function App() {
   // Mode maintenance : bloque les accès famille tant que le bypass coordinateur (Henri) n'est pas activé
   if (MAINTENANCE_MODE && !maintenanceBypass) {
     return <MaintenanceScreen onEnableBypass={handleEnableMaintenanceBypass} />;
+  }
+
+  // Accès public autonome pour un invité extérieur via son lien Tricount unique (sans connexion SCI)
+  const isExternalTricountInviteRoute =
+    location.pathname.startsWith('/tricount/invite/') ||
+    location.pathname.startsWith('/comptes/invite/');
+
+  if (isExternalTricountInviteRoute) {
+    return (
+      <>
+        <GlobalErrorAlert />
+        <Routes>
+          <Route path="/tricount/invite/:token" element={<TricountInvitePage />} />
+          <Route path="/comptes/invite/:token" element={<TricountInvitePage />} />
+        </Routes>
+      </>
+    );
   }
 
   // Login Route handling
@@ -406,14 +424,14 @@ export default function App() {
           <Route path="/votes" element={<Navigate to="/taches" replace />} />
           <Route path="/projets" element={<Navigate to="/taches" replace />} />
           <Route
-            path="/comptes"
+            path="/tricount"
             element={
               <TricountPage
                 currentUser={currentUser}
               />
             }
           />
-          <Route path="/tricount" element={<Navigate to="/comptes" replace />} />
+          <Route path="/comptes" element={<Navigate to="/tricount" replace />} />
           <Route
             path="/admin"
             element={

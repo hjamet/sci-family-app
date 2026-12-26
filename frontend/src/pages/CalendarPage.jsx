@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { fetchReservations, getCachedData, invalidateApiCache } from '../api';
 import BookingModal from '../components/BookingModal';
+import PageHeroBanner, { HeroActionButton } from '../components/common/PageHeroBanner';
 import { StayCardSkeleton } from '../components/SkeletonLoaders';
 
 const ASSOCIATES_LIST = [
@@ -455,69 +456,43 @@ export default function CalendarPage({ properties, currentUser = 'Henri Jamet' }
     <div className="flex flex-col w-full pb-16 space-y-6">
       
       {/* ========================================================================= */}
-      {/* 1. EN-TÊTE HARMONISÉ HERO                                                 */}
+      {/* 1. EN-TÊTE HARMONISÉ CARNET DE DOMAINE                                    */}
       {/* ========================================================================= */}
-      <section className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-50/80 via-yellow-50/60 to-amber-50/70 border border-amber-200/60 dark:bg-amber-950/20 dark:border-amber-800/40 p-6 sm:p-8 shadow-sm mb-6 print:hidden">
-        {/* Subtle decorative glow */}
-        <div className="absolute -right-24 -top-24 w-96 h-96 rounded-full bg-amber-200/40 dark:bg-amber-800/10 blur-3xl pointer-events-none"></div>
-        <div className="absolute -left-12 -bottom-12 w-64 h-64 rounded-full bg-yellow-200/30 dark:bg-yellow-800/10 blur-2xl pointer-events-none"></div>
-
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1.5 max-w-3xl">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100/90 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200 font-label-sm text-xs font-semibold uppercase tracking-wider">
-              <span className="w-2 h-2 rounded-full bg-amber-600 dark:bg-amber-400 animate-pulse"></span>
-              DOMAINE D'HELLENVILLIERS • PLANNING
-            </span>
-            <h1 className="font-display-lg text-2xl sm:text-3xl lg:text-display-lg text-forest-deep dark:text-amber-50 tracking-tight font-bold mt-2">
-              Calendrier des Séjours
-            </h1>
-            <p className="font-body-md text-sm sm:text-base text-on-surface-variant dark:text-amber-200/80 leading-relaxed">
-              Réservations des associés, occupation des demeures et calendrier {selectedYear || currentDate.getFullYear()}.
-            </p>
-          </div>
-
-          {/* Boutons d'Action Rapide */}
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 shrink-0 pt-2 md:pt-0 print:hidden">
-            <button
-              type="button"
-              onClick={() => navigate('/sejour')}
-              className="group flex items-center justify-center gap-2 px-4 py-3.5 rounded-DEFAULT bg-white dark:bg-slate-900 border-2 border-slate-300 text-on-surface hover:bg-slate-50 dark:hover:bg-slate-800 font-label-lg text-sm sm:text-base font-bold shadow-sm hover:shadow-md transition-all duration-200 cursor-pointer whitespace-nowrap"
-              title="Accéder à la page Séjour et voir le prochain séjour"
-            >
-              <span className="material-symbols-outlined text-[22px] text-primary group-hover:scale-110 transition-transform">
-                cottage
-              </span>
-              <span>Voir mon prochain séjour</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="group flex items-center justify-center gap-2 px-4 py-3.5 rounded-DEFAULT bg-white dark:bg-slate-900 border-2 border-slate-300 text-on-surface hover:bg-slate-50 dark:hover:bg-slate-800 font-label-lg text-sm sm:text-base font-bold shadow-sm hover:shadow-md transition-all duration-200 cursor-pointer whitespace-nowrap"
-              title="Exporter la vue calendrier actuellement sélectionnée en PDF"
-            >
-              <span className="material-symbols-outlined text-[22px] text-primary group-hover:scale-110 transition-transform">
-                picture_as_pdf
-              </span>
-              <span>Exporter PDF</span>
-            </button>
-
-            <button
-              type="button"
+      <PageHeroBanner
+        tone="calendrier"
+        eyebrow="Domaine d’Hellenvilliers · Planning"
+        eyebrowIcon="calendar_month"
+        title="Calendrier des Séjours"
+        subtitle={`Réservations des associés, occupation des demeures et calendrier ${selectedYear || currentDate.getFullYear()}.`}
+        className="print:hidden"
+        actions={
+          <>
+            <HeroActionButton
+              icon="event_available"
+              label="Nouveau séjour"
+              variant="amber"
               onClick={() => {
                 setEditingReservation(null);
                 setIsBookingOpen(true);
               }}
-              className="group flex items-center justify-center gap-2 px-5 py-3.5 rounded-DEFAULT bg-white dark:bg-slate-900 border-2 border-primary text-primary hover:bg-sage-soft font-label-lg text-sm sm:text-base font-bold shadow-sm hover:shadow-md transition-all duration-200 cursor-pointer whitespace-nowrap"
-            >
-              <span className="material-symbols-outlined text-[22px] group-hover:scale-110 transition-transform">
-                event_available
-              </span>
-              <span>+ Nouveau séjour</span>
-            </button>
-          </div>
-        </div>
-      </section>
+            />
+            <HeroActionButton
+              icon="cottage"
+              label="Voir mon prochain séjour"
+              variant="sage"
+              title="Accéder à la page Séjour et voir le prochain séjour"
+              onClick={() => navigate('/sejour')}
+            />
+            <HeroActionButton
+              icon="picture_as_pdf"
+              label="Exporter PDF"
+              variant="sand"
+              title="Exporter la vue calendrier actuellement sélectionnée en PDF"
+              onClick={() => window.print()}
+            />
+          </>
+        }
+      />
 
       {/* Barre de Contrôles & Filtres Horizontale */}
       <section className="w-full print:hidden">

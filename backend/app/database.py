@@ -753,8 +753,9 @@ _TRICOUNT_SCHEMA_READY = False
 
 def ensure_tricount_schema_once(target_engine=None) -> bool:
     """
-    Vérification lecture seule (zéro verrou DDL dès que le schéma existe) de la colonne
-    `members.iban` et de la table `tricount_expenses` (dépenses partagées de séjour & remboursements).
+    Vérification lecture seule (zéro verrou DDL dès que le schéma existe) des tables
+    Tricount par séjour/événement (`tricount_groups`, `tricount_participants`, `tricount_expenses`)
+    et de la colonne `members.iban`.
     """
     global _TRICOUNT_SCHEMA_READY
     if _TRICOUNT_SCHEMA_READY:
@@ -773,6 +774,38 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                     conn.execute(text("ALTER TABLE members ADD COLUMN iban VARCHAR(64);"))
                     conn.commit()
 
+            conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS tricount_groups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title VARCHAR(255) NOT NULL,
+                    description TEXT,
+                    reservation_id INTEGER REFERENCES reservations(id) ON DELETE SET NULL,
+                    created_by_member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
+                    status VARCHAR(30) NOT NULL DEFAULT 'open',
+                    email_notified_at DATETIME,
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+            """))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_groups_res ON tricount_groups (reservation_id);"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_groups_created_at ON tricount_groups (created_at);"))
+
+            conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS tricount_participants (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    group_id INTEGER NOT NULL REFERENCES tricount_groups(id) ON DELETE CASCADE,
+                    member_id INTEGER REFERENCES members(id) ON DELETE CASCADE,
+                    display_name VARCHAR(120) NOT NULL,
+                    email VARCHAR(255),
+                    is_external BOOLEAN NOT NULL DEFAULT 0,
+                    invite_token VARCHAR(64) UNIQUE,
+                    iban VARCHAR(64),
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+            """))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_participants_group ON tricount_participants (group_id);"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_participants_member ON tricount_participants (member_id);"))
+            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_tricount_participants_token ON tricount_participants (invite_token) WHERE invite_token IS NOT NULL;"))
+
             has_tricount = conn.execute(
                 text("SELECT name FROM sqlite_master WHERE type='table' AND name='tricount_expenses'")
             ).fetchone()
@@ -780,20 +813,36 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                 conn.execute(text("""
                     CREATE TABLE IF NOT EXISTS tricount_expenses (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        group_id INTEGER REFERENCES tricount_groups(id) ON DELETE CASCADE,
                         title VARCHAR(255) NOT NULL,
                         amount FLOAT NOT NULL,
                         expense_date VARCHAR(20) NOT NULL,
-                        paid_by_member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
-                        participants_json TEXT NOT NULL,
+                        paid_by_member_id INTEGER REFERENCES members(id) ON DELETE CASCADE,
+                        paid_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE CASCADE,
+                        participants_json TEXT NOT NULL DEFAULT '[]',
+                        participant_ids_json TEXT,
                         entry_type VARCHAR(20) NOT NULL DEFAULT 'expense',
                         reservation_id INTEGER REFERENCES reservations(id) ON DELETE SET NULL,
                         created_by_member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
+                        created_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE SET NULL,
                         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                     );
                 """))
-                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_paid_by ON tricount_expenses (paid_by_member_id);"))
-                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_created_at ON tricount_expenses (created_at);"))
-                conn.commit()
+            else:
+                existing_e_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(tricount_expenses)")).fetchall()}
+                if "group_id" not in existing_e_cols:
+                    conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN group_id INTEGER REFERENCES tricount_groups(id) ON DELETE CASCADE;"))
+                if "paid_by_participant_id" not in existing_e_cols:
+                    conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN paid_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE CASCADE;"))
+                if "participant_ids_json" not in existing_e_cols:
+                    conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN participant_ids_json TEXT;"))
+                if "created_by_participant_id" not in existing_e_cols:
+                    conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN created_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE SET NULL;"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_group ON tricount_expenses (group_id);"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_paid_by ON tricount_expenses (paid_by_member_id);"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_paid_by_part ON tricount_expenses (paid_by_participant_id);"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_created_at ON tricount_expenses (created_at);"))
+            conn.commit()
         else:
             has_iban = conn.execute(text("""
                 SELECT 1
@@ -802,33 +851,107 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                   AND table_name = 'members'
                   AND column_name = 'iban'
             """)).fetchone()
-            has_table = conn.execute(text("""
-                SELECT 1
-                FROM information_schema.tables
-                WHERE table_schema = current_schema()
-                  AND table_name = 'tricount_expenses'
-            """)).fetchone()
-            if not has_iban or not has_table:
+            existing_tables = {
+                r[0]
+                for r in conn.execute(text("""
+                    SELECT table_name
+                    FROM information_schema.tables
+                    WHERE table_schema = current_schema()
+                      AND table_name IN ('tricount_groups', 'tricount_participants', 'tricount_expenses')
+                """)).fetchall()
+            }
+            existing_exp_cols = {}
+            if "tricount_expenses" in existing_tables:
+                for r in conn.execute(text("""
+                    SELECT column_name, is_nullable
+                    FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = 'tricount_expenses'
+                """)).fetchall():
+                    existing_exp_cols[r[0]] = r[1]
+
+            needs_ddl = (
+                not has_iban
+                or "tricount_groups" not in existing_tables
+                or "tricount_participants" not in existing_tables
+                or "tricount_expenses" not in existing_tables
+                or "group_id" not in existing_exp_cols
+                or "paid_by_participant_id" not in existing_exp_cols
+                or "participant_ids_json" not in existing_exp_cols
+                or "created_by_participant_id" not in existing_exp_cols
+                or existing_exp_cols.get("paid_by_member_id") == "NO"
+            )
+
+            if needs_ddl:
                 conn.execute(text("SET LOCAL lock_timeout = '5s';"))
                 if not has_iban:
                     conn.execute(text("ALTER TABLE members ADD COLUMN IF NOT EXISTS iban VARCHAR(64);"))
-                if not has_table:
+                if "tricount_groups" not in existing_tables:
                     conn.execute(text("""
-                        CREATE TABLE IF NOT EXISTS tricount_expenses (
+                        CREATE TABLE IF NOT EXISTS tricount_groups (
                             id SERIAL PRIMARY KEY,
                             title VARCHAR(255) NOT NULL,
-                            amount DOUBLE PRECISION NOT NULL,
-                            expense_date VARCHAR(20) NOT NULL,
-                            paid_by_member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
-                            participants_json TEXT NOT NULL,
-                            entry_type VARCHAR(20) NOT NULL DEFAULT 'expense',
+                            description TEXT,
                             reservation_id INTEGER REFERENCES reservations(id) ON DELETE SET NULL,
                             created_by_member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
+                            status VARCHAR(30) NOT NULL DEFAULT 'open',
+                            email_notified_at TIMESTAMP,
                             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                         );
                     """))
-                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_paid_by ON tricount_expenses (paid_by_member_id);"))
-                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_created_at ON tricount_expenses (created_at);"))
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_groups_res ON tricount_groups (reservation_id);"))
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_groups_created_at ON tricount_groups (created_at);"))
+                if "tricount_participants" not in existing_tables:
+                    conn.execute(text("""
+                        CREATE TABLE IF NOT EXISTS tricount_participants (
+                            id SERIAL PRIMARY KEY,
+                            group_id INTEGER NOT NULL REFERENCES tricount_groups(id) ON DELETE CASCADE,
+                            member_id INTEGER REFERENCES members(id) ON DELETE CASCADE,
+                            display_name VARCHAR(120) NOT NULL,
+                            email VARCHAR(255),
+                            is_external BOOLEAN NOT NULL DEFAULT FALSE,
+                            invite_token VARCHAR(64) UNIQUE,
+                            iban VARCHAR(64),
+                            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                        );
+                    """))
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_participants_group ON tricount_participants (group_id);"))
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_participants_member ON tricount_participants (member_id);"))
+                    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_tricount_participants_token ON tricount_participants (invite_token) WHERE invite_token IS NOT NULL;"))
+                if "tricount_expenses" not in existing_tables:
+                    conn.execute(text("""
+                        CREATE TABLE IF NOT EXISTS tricount_expenses (
+                            id SERIAL PRIMARY KEY,
+                            group_id INTEGER REFERENCES tricount_groups(id) ON DELETE CASCADE,
+                            title VARCHAR(255) NOT NULL,
+                            amount DOUBLE PRECISION NOT NULL,
+                            expense_date VARCHAR(20) NOT NULL,
+                            paid_by_member_id INTEGER REFERENCES members(id) ON DELETE CASCADE,
+                            paid_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE CASCADE,
+                            participants_json TEXT NOT NULL DEFAULT '[]',
+                            participant_ids_json TEXT,
+                            entry_type VARCHAR(20) NOT NULL DEFAULT 'expense',
+                            reservation_id INTEGER REFERENCES reservations(id) ON DELETE SET NULL,
+                            created_by_member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
+                            created_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE SET NULL,
+                            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                        );
+                    """))
+                else:
+                    if "group_id" not in existing_exp_cols:
+                        conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN IF NOT EXISTS group_id INTEGER REFERENCES tricount_groups(id) ON DELETE CASCADE;"))
+                    if "paid_by_participant_id" not in existing_exp_cols:
+                        conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN IF NOT EXISTS paid_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE CASCADE;"))
+                    if "participant_ids_json" not in existing_exp_cols:
+                        conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN IF NOT EXISTS participant_ids_json TEXT;"))
+                    if "created_by_participant_id" not in existing_exp_cols:
+                        conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN IF NOT EXISTS created_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE SET NULL;"))
+                    if existing_exp_cols.get("paid_by_member_id") == "NO":
+                        conn.execute(text("ALTER TABLE tricount_expenses ALTER COLUMN paid_by_member_id DROP NOT NULL;"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_group ON tricount_expenses (group_id);"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_paid_by ON tricount_expenses (paid_by_member_id);"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_paid_by_part ON tricount_expenses (paid_by_participant_id);"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_created_at ON tricount_expenses (created_at);"))
                 conn.commit()
 
     _TRICOUNT_SCHEMA_READY = True

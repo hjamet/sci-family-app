@@ -1792,16 +1792,41 @@ function SharedDiscussionThreadWidget({
 
 function SharedTricountWidget({ data }) {
   const [copiedKey, setCopiedKey] = useState(null);
-  const settlements = Array.isArray(data?.settlements) ? data.settlements : [];
-  const expenses = Array.isArray(data?.expenses) ? data.expenses.slice(0, 4) : [];
+  const groups = Array.isArray(data?.groups) ? data.groups : [];
+  const [selectedGid, setSelectedGid] = useState(
+    data?.active_group_id || (groups[0]?.id ?? null)
+  );
+
+  const activeGroup =
+    groups.find((g) => Number(g.id) === Number(selectedGid)) ||
+    data?.active_group ||
+    groups[0] ||
+    null;
+
+  const settlements = Array.isArray(activeGroup?.settlements ?? data?.settlements)
+    ? (activeGroup?.settlements ?? data?.settlements)
+    : [];
+  const completedSettlements = Array.isArray(
+    activeGroup?.completed_settlements ?? data?.completed_settlements
+  )
+    ? (activeGroup?.completed_settlements ?? data?.completed_settlements)
+    : [];
+  const externalGuests = Array.isArray(activeGroup?.external_guests)
+    ? activeGroup.external_guests
+    : [];
+  const expenses = Array.isArray(activeGroup?.expenses ?? data?.expenses)
+    ? (activeGroup?.expenses ?? data?.expenses).slice(0, 4)
+    : [];
 
   const fmtEuro = (v) =>
-    new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(v || 0)) + ' €';
+    new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(
+      Number(v || 0)
+    ) + ' €';
 
-  const copyIban = async (ibanCompact, key) => {
-    if (!ibanCompact) return;
+  const copyText = async (val, key) => {
+    if (!val) return;
     try {
-      await navigator.clipboard.writeText(ibanCompact);
+      await navigator.clipboard.writeText(val);
       setCopiedKey(key);
       setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
     } catch (_) {}
@@ -1809,36 +1834,77 @@ function SharedTricountWidget({ data }) {
 
   return (
     <div className="mt-2.5 w-full max-w-2xl rounded-[10px] bg-[#FAF8F2] border border-[#D6CEBE] overflow-hidden">
-      <div className="px-4 py-3 border-b border-[#E6DFD2] flex items-center justify-between gap-2">
-        <span className="font-serif text-base font-semibold text-[#1E1C1A]">
-          Comptes de séjour
-        </span>
+      <div className="px-4 py-3 border-b border-[#E6DFD2] flex items-center justify-between gap-2 bg-gradient-to-r from-[#EDF3F6] to-[#FAF8F2]">
+        <div className="min-w-0">
+          <span className="font-serif text-base font-semibold text-[#153C30] block truncate">
+            {activeGroup ? `Tricount · ${activeGroup.title}` : 'Tricount & Pots communs'}
+          </span>
+          {activeGroup?.reservation_label && (
+            <span className="text-[11px] text-[#535B55] block truncate">
+              {activeGroup.reservation_label}
+            </span>
+          )}
+        </div>
         <Link
-          to="/comptes"
-          className="text-xs font-medium text-[#1B4D3E] hover:underline"
+          to={activeGroup ? `/tricount?group=${activeGroup.id}` : '/tricount'}
+          className="text-xs font-semibold text-[#1B4D3E] hover:underline shrink-0"
         >
-          Ouvrir Comptes
+          Ouvrir Tricount
         </Link>
       </div>
 
+      {groups.length > 1 && (
+        <div className="px-4 py-2 border-b border-[#E6DFD2] bg-[#F4F1E8] flex flex-wrap gap-1.5">
+          {groups.map((g) => {
+            const active = activeGroup && Number(g.id) === Number(activeGroup.id);
+            return (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => setSelectedGid(g.id)}
+                className={`px-2.5 py-1 rounded-[6px] text-xs font-medium border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#1B4D3E] text-[#FAF8F2] border-[#1B4D3E]'
+                    : 'bg-white text-[#1E1C1A] border-[#D6CEBE] hover:border-[#1B4D3E]/50'
+                }`}
+              >
+                {g.title}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <div className="p-4 space-y-3">
-        {settlements.length === 0 ? (
-          <div className="text-sm text-[#6B655D]">Tout est équilibré.</div>
+        {!activeGroup && groups.length === 0 && settlements.length === 0 ? (
+          <div className="text-sm text-[#6B655D]">
+            Aucun pot commun ouvert actuellement. Demandez-moi d&apos;en créer un pour un séjour !
+          </div>
+        ) : settlements.length === 0 ? (
+          <div className="text-sm text-[#153C30] flex items-center gap-1.5">
+            <span className="material-symbols-outlined text-[17px] text-[#1B4D3E]">check_circle</span>
+            <span>Tout est équilibré sur ce pot commun.</span>
+          </div>
         ) : (
           <div className="space-y-2.5">
             {settlements.map((s) => {
-              const key = `${s.from_member_id}-${s.to_member_id}`;
+              const key = `${s.from_participant_id || s.from_member_id}-${s.to_participant_id || s.to_member_id}`;
               return (
                 <div
                   key={key}
                   className="rounded-[8px] border border-[#DFD8C8] bg-[#EFECE2]/45 px-3 py-2.5 space-y-1.5"
                 >
-                  <div className="text-sm text-[#1E1C1A]">
-                    <span className="font-semibold">{s.from_prenom}</span>
-                    <span className="text-[#6B655D]"> doit </span>
-                    <span className="font-mono font-semibold tabular-nums">{fmtEuro(s.amount)}</span>
-                    <span className="text-[#6B655D]"> à </span>
-                    <span className="font-semibold">{s.to_prenom}</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-sm text-[#1E1C1A]">
+                      <span className="font-semibold">{s.from_prenom}</span>
+                      <span className="text-[#6B655D]"> doit </span>
+                      <span className="font-mono font-semibold tabular-nums">{fmtEuro(s.amount)}</span>
+                      <span className="text-[#6B655D]"> à </span>
+                      <span className="font-semibold">{s.to_prenom}</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-[#FBF4E4] border border-[#E5D09D] text-[#6E490D] text-[10px] font-semibold shrink-0">
+                      Pas encore fait
+                    </span>
                   </div>
                   {s.has_to_iban ? (
                     <div className="flex items-center justify-between gap-2">
@@ -1847,7 +1913,7 @@ function SharedTricountWidget({ data }) {
                       </span>
                       <button
                         type="button"
-                        onClick={() => copyIban(s.to_iban_compact || s.to_iban, key)}
+                        onClick={() => copyText(s.to_iban_compact || s.to_iban, key)}
                         className="px-2 py-0.5 rounded-[6px] bg-[#FAF8F2] hover:bg-[#DCECE3] border border-[#D6CEBE] text-[11px] font-medium text-[#1B4D3E] shrink-0 cursor-pointer"
                       >
                         {copiedKey === key ? 'Copié' : 'Copier'}
@@ -1857,6 +1923,53 @@ function SharedTricountWidget({ data }) {
                     <div className="text-xs text-[#8C857B]">
                       IBAN non renseigné par {s.to_prenom}
                     </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {completedSettlements.length > 0 && (
+          <div className="pt-2 border-t border-[#E6DFD2] space-y-1.5">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D]">
+              Remboursements effectués
+            </div>
+            {completedSettlements.slice(0, 4).map((cs) => (
+              <div
+                key={cs.entry_id}
+                className="flex items-center justify-between gap-2 text-xs text-[#153C30]"
+              >
+                <span className="truncate">
+                  {cs.from_prenom} → {cs.to_prenom} ({fmtEuro(cs.amount)})
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-[#E5EFE9] border border-[#BBD2C5] text-[#153C30] text-[10px] font-semibold shrink-0">
+                  C&apos;est fait
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {externalGuests.length > 0 && (
+          <div className="pt-2 border-t border-[#E6DFD2] space-y-1.5">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D]">
+              Liens d&apos;invitation extérieurs
+            </div>
+            {externalGuests.map((eg) => {
+              const link = eg.invite_url || (eg.invite_token ? `${window.location.origin}/tricount/invite/${eg.invite_token}` : null);
+              const k = `ext-${eg.id}`;
+              return (
+                <div key={eg.id} className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-[#1E3A4A]">{eg.prenom}</span>
+                  {link && (
+                    <button
+                      type="button"
+                      onClick={() => copyText(link, k)}
+                      className="px-2 py-0.5 rounded-[6px] bg-[#E8EFF3] hover:bg-[#D7E4EC] border border-[#BFD1DD] text-[11px] font-medium text-[#1E3A4A] cursor-pointer"
+                    >
+                      {copiedKey === k ? 'Lien copié' : 'Copier son lien'}
+                    </button>
                   )}
                 </div>
               );

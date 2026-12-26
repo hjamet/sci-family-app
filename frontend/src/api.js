@@ -2317,15 +2317,57 @@ export async function assignReconciliation(transactionId, memberId, notes = null
 }
 
 // ============================================================================
-// COMPTES DE SÉJOUR (TRICOUNT FAMILIAL & IBAN PERSONNEL)
+// TRICOUNT & POTS COMMUNS PAR SÉJOUR (+ LIENS D'INVITATION EXTÉRIEURS & IBAN)
 // ============================================================================
-export async function fetchTricount() {
-  const res = await fetch(`${API_BASE}/tricount`, {
+export async function fetchTricount(groupId = null) {
+  const qs = groupId ? `?group_id=${encodeURIComponent(groupId)}` : '';
+  const res = await fetch(`${API_BASE}/tricount${qs}`, {
     headers: getAuthHeaders(),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(parseApiError(err, 'Erreur lors du chargement des comptes de séjour.'));
+    throw new Error(parseApiError(err, 'Erreur lors du chargement du Tricount.'));
+  }
+  return res.json();
+}
+
+export async function createTricountGroup(payload) {
+  const res = await fetch(`${API_BASE}/tricount/groups`, {
+    method: 'POST',
+    headers: getAuthJsonHeaders(),
+    body: JSON.stringify(payload),
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, 'Erreur lors de la création du pot commun.'));
+  }
+  return res.json();
+}
+
+export async function deleteTricountGroup(groupId) {
+  const res = await fetch(`${API_BASE}/tricount/groups/${groupId}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, 'Erreur lors de la suppression du pot commun.'));
+  }
+  return res.json();
+}
+
+export async function addTricountExternalGuest(groupId, payload) {
+  const res = await fetch(`${API_BASE}/tricount/groups/${groupId}/guests`, {
+    method: 'POST',
+    headers: getAuthJsonHeaders(),
+    body: JSON.stringify(payload),
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, "Erreur lors de l'ajout de la personne extérieure."));
   }
   return res.json();
 }
@@ -2371,10 +2413,77 @@ export async function deleteTricountExpense(entryId) {
   return res.json();
 }
 
-export async function updateMyIban(iban) {
-  const res = await fetch(`${API_BASE}/tricount/iban`, {
+export async function updateMyIban(iban, groupId = null) {
+  const qs = groupId ? `?group_id=${encodeURIComponent(groupId)}` : '';
+  const res = await fetch(`${API_BASE}/tricount/iban${qs}`, {
     method: 'PUT',
     headers: getAuthJsonHeaders(),
+    body: JSON.stringify({ iban }),
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, "Erreur lors de l'enregistrement de l'IBAN."));
+  }
+  return res.json();
+}
+
+// Routes publiques pour personne extérieure (jeton individuel unique, sans connexion SCI)
+export async function fetchTricountInvite(token) {
+  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}`, {
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, "Lien d'invitation introuvable ou expiré."));
+  }
+  return res.json();
+}
+
+export async function createTricountInviteExpense(token, payload) {
+  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}/expenses`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, "Erreur lors de l'enregistrement de la dépense."));
+  }
+  return res.json();
+}
+
+export async function createTricountInviteSettlement(token, payload) {
+  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}/settlements`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, "Erreur lors de l'enregistrement du remboursement."));
+  }
+  return res.json();
+}
+
+export async function deleteTricountInviteExpense(token, entryId) {
+  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}/expenses/${entryId}`, {
+    method: 'DELETE',
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, 'Erreur lors de la suppression de cette ligne.'));
+  }
+  return res.json();
+}
+
+export async function updateTricountInviteIban(token, iban) {
+  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}/iban`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ iban }),
     silentError: true,
   });

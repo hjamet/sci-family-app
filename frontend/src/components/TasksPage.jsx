@@ -23,6 +23,7 @@ import VoteRoofModal from './VoteRoofModal';
 import { CardSkeleton, TasksContainerSkeleton, VoteCardSkeleton } from './SkeletonLoaders';
 import CustomSelect from './CustomSelect';
 import TaskCard from './common/TaskCard';
+import PageHeroBanner, { HeroActionButton } from './common/PageHeroBanner';
 import WhatsAppPollView from './common/WhatsAppPollView';
 
 const AUTHENTIC_ASSOCIATES = [
@@ -1048,48 +1049,39 @@ export default function TasksPage({ currentUser = 'Henri Jamet' }) {
     <div className="flex flex-col w-full pb-16 space-y-5 min-w-0">
 
       {/* ========================================================================= */}
-      {/* 1. EN-TÊTE CARNET DE DOMAINE                                              */}
+      {/* 1. EN-TÊTE HARMONISÉ CARNET DE DOMAINE                                    */}
       {/* ========================================================================= */}
-      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-3 border-b border-[#D6CEBE]">
-        <div className="space-y-1 min-w-0">
-          <h1 className="font-serif text-2xl sm:text-3xl text-[#153C30] tracking-tight font-semibold">
-            Magasin de tâches &amp; Votes
-          </h1>
-          <p className="text-xs sm:text-sm text-[#56615B]">
-            Validation immédiate à la création comme à la clôture · prenez librement une tâche dont la valeur grimpe avec l’attente.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
-          <button
-            onClick={handleOpenCreateTask}
-            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs sm:text-sm font-semibold shadow-xs transition-colors cursor-pointer whitespace-nowrap"
-            type="button"
-          >
-            <span className="material-symbols-outlined text-[18px]">add</span>
-            <span>Nouvelle tâche</span>
-          </button>
-
-          <button
-            onClick={handleOpenCreateVote}
-            className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-[#FFFDF9] border border-[#D6CEBE] text-[#1C2320] hover:bg-[#E5EFE9] hover:border-[#C5D8CD] text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
-            type="button"
-          >
-            <span className="material-symbols-outlined text-[18px] text-[#1B4D3E]">how_to_vote</span>
-            <span>Proposer un vote</span>
-          </button>
-
-          <button
-            onClick={() => window.print()}
-            className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-[#FFFDF9] border border-[#D6CEBE] text-[#56615B] hover:text-[#153C30] hover:bg-[#E5EFE9] transition-colors cursor-pointer"
-            type="button"
-            title="Imprimer / Exporter en PDF"
-            aria-label="Exporter PDF"
-          >
-            <span className="material-symbols-outlined text-[19px]">print</span>
-          </button>
-        </div>
-      </header>
+      <PageHeroBanner
+        tone="taches"
+        eyebrow="Domaine d’Hellenvilliers · Entraide & Scrutins"
+        eyebrowIcon="checklist"
+        title="Tâches & Votes"
+        subtitle="Validation immédiate à la création comme à la clôture · prenez librement une tâche dont la valeur grimpe avec l’attente."
+        className="print:hidden"
+        actions={
+          <>
+            <HeroActionButton
+              icon="add_task"
+              label="Nouvelle tâche"
+              variant="sage"
+              onClick={handleOpenCreateTask}
+            />
+            <HeroActionButton
+              icon="how_to_vote"
+              label="Proposer un vote"
+              variant="sand"
+              onClick={handleOpenCreateVote}
+            />
+            <HeroActionButton
+              icon="print"
+              label="Exporter PDF"
+              variant="leaf"
+              title="Imprimer / Exporter en PDF"
+              onClick={() => window.print()}
+            />
+          </>
+        }
+      />
 
       {/* ========================================================================= */}
       {/* 2. BANDEAU COMPACT ÉQUILIBRE DES POINTS (LIVE, ZERO DUMMY DATA)           */}

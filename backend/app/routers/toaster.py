@@ -564,37 +564,54 @@ TOASTER_FUNCTION_DECLARATIONS: List[Dict[str, Any]] = [
     {
         "name": "read_tricount",
         "description": (
-            "LECTURE SEULE : consulte les comptes de séjour partagés entre associés (Tricount / onglet Comptes) : "
-            "qui doit combien à qui, IBAN personnels enregistrés de chaque associé, soldes nets et historique des dépenses/remboursements."
-        ),
-        "parameters": {"type": "OBJECT", "properties": {}},
-    },
-    {
-        "name": "propose_tricount_action",
-        "description": (
-            "Propose une action sur les comptes de séjour partagés entre associés (Tricount / onglet Comptes, distinct des factures SCI) : "
-            "'add_expense' (ajouter une dépense partagée, ex. courses, repas, essence), "
-            "'settle' (enregistrer un remboursement entre deux associés), "
-            "'set_iban' (enregistrer ou modifier l'IBAN personnel de l'associé connecté pour ses futurs remboursements), "
-            "ou 'delete_expense' (supprimer une écriture existante par entry_id)."
+            "LECTURE SEULE : consulte les pots communs / Tricounts par séjour ou événement (onglet Tricount, /tricount) : "
+            "liste des pots communs ouverts, participants (associés SCI et invités extérieurs avec liens uniques), "
+            "qui doit combien à qui, IBAN enregistrés, remboursements effectués (« c'est fait ») et dépenses."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "operation": {"type": "STRING", "description": "'add_expense', 'settle', 'set_iban' ou 'delete_expense'."},
-                "title": {"type": "STRING", "description": "Intitulé court de la dépense (ex. 'Courses Intermarché', 'Boulangerie'). Requis pour add_expense."},
+                "group_id": {"type": "INTEGER", "description": "ID précis d'un pot commun Tricount à consulter (optionnel)."},
+            },
+        },
+    },
+    {
+        "name": "propose_tricount_action",
+        "description": (
+            "Propose une action sur les pots communs / Tricounts (onglet Tricount, /tricount, distinct des factures SCI) — toujours soumise à confirmation explicite avant exécution : "
+            "'create_group' (créer un nouveau Tricount / pot commun lié à un séjour ou événement, ajoutant automatiquement les participants du séjour + éventuelles personnes extérieures avec lien unique, et envoyant un e-mail d'invitation aux associés concernés une fois confirmé), "
+            "'add_guest' (ajouter une personne extérieure à un Tricount existant et générer son lien d'invitation unique), "
+            "'add_expense' (ajouter une dépense partagée dans un Tricount, ex. courses, repas), "
+            "'settle' (marquer un remboursement comme effectué « c'est fait » entre deux participants), "
+            "'unsettle' ou 'delete_expense' (annuler un remboursement « pas encore fait » ou supprimer une écriture par entry_id), "
+            "ou 'set_iban' (enregistrer ou modifier l'IBAN personnel de l'associé connecté)."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "operation": {"type": "STRING", "description": "'create_group', 'add_guest', 'add_expense', 'settle', 'unsettle', 'delete_expense' ou 'set_iban'."},
+                "group_id": {"type": "INTEGER", "description": "ID du pot commun Tricount ciblé (pour add_expense, settle, add_guest). Défaut : le pot commun actif le plus récent."},
+                "group_title": {"type": "STRING", "description": "Nom du pot commun (requis pour create_group, ou pour cibler un groupe existant par nom)."},
+                "reservation_id": {"type": "INTEGER", "description": "Pour create_group : ID d'un séjour du calendrier auquel lier ce Tricount (pré-remplit automatiquement tous les participants du séjour)."},
+                "external_guests": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": "Pour create_group : prénoms/noms des personnes extérieures à inclure (chacune recevra un lien d'invitation unique).",
+                },
+                "guest_name": {"type": "STRING", "description": "Pour add_guest : prénom/nom de la personne extérieure à inviter."},
+                "title": {"type": "STRING", "description": "Intitulé court de la dépense (add_expense) ou titre du pot commun (create_group)."},
                 "amount": {"type": "NUMBER", "description": "Montant en euros (> 0). Requis pour add_expense et settle."},
-                "paid_by": {"type": "STRING", "description": "Prénom/nom de la personne qui a payé (défaut : associé connecté)."},
+                "paid_by": {"type": "STRING", "description": "Prénom/nom du participant (associé ou invité extérieur) qui a payé (défaut : associé connecté)."},
                 "participants": {
                     "type": "ARRAY",
                     "items": {"type": "STRING"},
-                    "description": "Prénoms/noms des personnes concernées par le partage (ex. ['Henri', 'Eugénie', 'Marguerite'], ou ['Tous'] pour les 7 associés).",
+                    "description": "Prénoms/noms des participants concernés (associés SCI pour create_group, ou participants du pot pour add_expense ; ['Tous'] = tous).",
                 },
                 "from_member": {"type": "STRING", "description": "Pour settle : personne qui rembourse (défaut : associé connecté)."},
                 "to_member": {"type": "STRING", "description": "Pour settle : personne remboursée (bénéficiaire)."},
                 "iban": {"type": "STRING", "description": "Pour set_iban : IBAN personnel complet (ex. 'FR76 ...' ou 'CH...')."},
                 "expense_date": {"type": "STRING", "description": "Date YYYY-MM-DD (optionnel, défaut aujourd'hui)."},
-                "entry_id": {"type": "INTEGER", "description": "Pour delete_expense : ID de l'écriture Tricount à supprimer."},
+                "entry_id": {"type": "INTEGER", "description": "Pour delete_expense ou unsettle : ID de l'écriture Tricount."},
                 "assistant_message": {"type": "STRING", "description": "Réponse fluide en français naturel."},
             },
             "required": ["operation", "assistant_message"],
@@ -665,7 +682,7 @@ Enrichis tes réponses avec les composants interactifs natifs :
 - `leaderboard_card` : classement participatif & équité officiel des associés (tâches réalisées + créations validées vs jours de séjour). Les **6 participants actifs** au Magasin de tâches, aux tâches collectives, au classement et aux relances sont **Henri, Joséphine, Hortense, Marguerite, Eugénie et Élisabeth** (Élisabeth est incluse directement comme les autres, jamais regroupée sous « les parents » ; seul Frédéric est exempté de corvées). À afficher dès qu'on demande le classement, l'équité ou le leaderboard !
 - `custom_chart_card` : graphique SVG sur mesure (`bar`, `horizontal_bar`, `line`, `pie`) que tu peux composer librement à partir de n'importe quelles données chiffrées réelles de la SCI (dépenses, solde Swan, nuitées par associé, points de tâches, etc.).
 - `vademecum_card` : cartes pratiques du Vademecum avec codes copiables en 1 clic (`search_query`, `category`, `building`, `item_id`). Appelle `read_vademecum` et/ou `vademecum_card` dès qu'on pose une question pratique sur la maison (Wi-Fi, clés, poubelles, disjoncteurs, artisans, piscine, chauffage).
-- `tricount_card` : comptes de séjour partagés entre associés (onglet **Comptes**, `/comptes`) : affiche directement « qui doit combien à qui », l'IBAN enregistré du destinataire copiable en 1 clic et les dernières dépenses partagées. Appelle `display_ui_component('tricount_card')` dès qu'on demande qui doit quoi, les comptes de séjour, les remboursements entre personnes ou l'IBAN d'un associé. Distingue toujours clairement les **dépenses de séjour partagées entre personnes** (`propose_tricount_action` : courses, repas, activités, remboursements entre membres, enregistrement de son IBAN personnel) des **factures / avances pour la SCI** (`propose_invoice_or_document_upload` : travaux, fioul, piscine, matériel de la maison remboursé via le CCA / compte Swan).
+- `tricount_card` : pots communs par séjour ou événement (onglet **Tricount**, `/tricount`) : affiche directement les pots communs ouverts, « qui doit combien à qui » avec l'IBAN copiable en 1 clic, le statut de remboursement (« c'est fait » / « pas encore fait »), les liens d'invitation uniques des personnes extérieures et les dernières dépenses partagées. Appelle `display_ui_component('tricount_card')` dès qu'on demande qui doit quoi, les pots communs, les remboursements entre personnes ou l'IBAN d'un associé. Distingue toujours clairement les **pots communs de séjour** (`propose_tricount_action` : `create_group` pour ouvrir un Tricount lié à un séjour avec e-mail envoyé uniquement après confirmation de la carte, `add_guest` pour un lien extérieur unique, `add_expense`, `settle` / `unsettle`, `set_iban`) des **factures / dépenses SCI** (`propose_invoice_or_document_upload` : matériel, travaux, fioul, piscine remboursés via le CCA / compte Swan).
 - `document_viewer_card` : aperçu et téléchargement PDF officiel.
 - `discussion_thread_card` (ou outil direct **`show_discussion_thread(target_type='task'|'vote', target_id=...)`**) : affiche le fil de discussion complet d'une tâche ou d'un scrutin directement dans la conversation avec une zone de réponse en direct (+ mentions `@`). Appelle `show_discussion_thread` dès que l'utilisateur veut consulter un fil de discussion, répondre à un message ou voir les échanges sur une tâche ou un scrutin (et aussi pour les fils contenant des messages non lus dans `read_my_pending_actions`) !
 - `action_modal_buttons` : boutons d'ouverture de formulaires (`'stay'`, `'task'`, `'poll'`, `'document'`, `'vademecum'`).
@@ -791,13 +808,23 @@ def _build_system_prompt(
         f"remboursements séjour Tricount={pending_counts.get('tricount_debts', 0)})"
     )
 
-    tc_settlements = tricount.get("settlements") or []
+    tc_groups = tricount.get("groups") or []
+    tc_all_settlements = tricount.get("all_settlements") or tricount.get("settlements") or []
     tc_expenses = tricount.get("expenses") or []
     tc_members = tricount.get("members") or []
+    tc_groups_txt = "\n".join(
+        f"  - Pot commun #{g['id']} « {g['title']} »"
+        f"{' (Séjour #' + str(g['reservation_id']) + ' ' + str(g['reservation_label']) + ')' if g.get('reservation_id') else ''}"
+        f" : {len(g.get('participants') or [])} participants "
+        f"({', '.join(p['prenom'] + (' [ext.]' if p.get('is_external') else '') for p in (g.get('participants') or []))}), "
+        f"total={float(g.get('total_expenses') or 0):.2f} €, "
+        f"{'équilibré' if g.get('is_balanced') else str(len(g.get('settlements') or [])) + ' remboursement(s) en attente'}"
+        for g in tc_groups[:10]
+    ) or "  (Aucun pot commun Tricount ouvert actuellement — proposer create_group pour en créer un lié à un séjour)"
     tc_settlements_txt = "\n".join(
-        f"  - {s['from_prenom']} doit {float(s['amount']):.2f} € à {s['to_prenom']} "
+        f"  - [{s.get('group_title') or 'Tricount'}] {s['from_prenom']} doit {float(s['amount']):.2f} € à {s['to_prenom']} "
         f"(IBAN de {s['to_prenom']}: {s['to_iban'] or 'non renseigné'})"
-        for s in tc_settlements
+        for s in tc_all_settlements
     ) or "  (Tout est équilibré — aucun remboursement en attente)"
     tc_ibans_txt = " | ".join(
         f"{m['prenom']}: {m['iban'] if m.get('iban') else 'non renseigné'}"
@@ -855,7 +882,9 @@ TÂCHES DU DOMAINE :
 SCRUTINS & SONDAGES :
 {votes_txt}
 
-COMPTES DE SÉJOUR (TRICOUNT — ONGLET /comptes) :
+TRICOUNT & POTS COMMUNS (ONGLET /tricount) :
+- Pots communs ouverts :
+{tc_groups_txt}
 - Remboursements à effectuer :
 {tc_settlements_txt}
 - IBAN personnels enregistrés : {tc_ibans_txt}
@@ -1619,12 +1648,113 @@ def _build_action_card(
 
     if func_name == "propose_tricount_action":
         operation = str(args.get("operation") or "add_expense").strip().lower()
-        tc_members = (state.get("tricount") or {}).get("members") or []
+        tc_state = state.get("tricount") or {}
+        tc_members = tc_state.get("members") or []
+        tc_groups = tc_state.get("groups") or []
+        tc_avail_res = tc_state.get("available_reservations") or []
         all_names = [m["prenom"] for m in tc_members] if tc_members else [
             "Henri", "Marguerite", "Hortense", "Joséphine", "Eugénie", "Frédéric", "Élisabeth"
         ]
         today_str = datetime.utcnow().strftime("%Y-%m-%d")
         expense_date = _normalize_date_2026(args.get("expense_date")) or today_str
+
+        def _pick_group():
+            raw_gid = args.get("group_id")
+            if raw_gid is not None and str(raw_gid).isdigit():
+                found = next((g for g in tc_groups if int(g["id"]) == int(raw_gid)), None)
+                if found:
+                    return found
+            raw_gtitle = str(args.get("group_title") or "").strip().lower()
+            if raw_gtitle:
+                found = next((g for g in tc_groups if raw_gtitle in str(g.get("title") or "").lower()), None)
+                if found:
+                    return found
+            return tc_state.get("active_group") or (tc_groups[0] if tc_groups else None)
+
+        if operation in ("create_group", "new_group", "create_tricount", "new_tricount", "create_pot"):
+            res_id = args.get("reservation_id")
+            matched_res = None
+            if res_id is not None and str(res_id).isdigit():
+                matched_res = next((r for r in tc_avail_res if int(r["id"]) == int(res_id)), None)
+
+            raw_title = str(args.get("group_title") or args.get("title") or "").strip()
+            if not raw_title and matched_res:
+                raw_title = matched_res.get("suggested_title") or matched_res.get("label") or ""
+
+            raw_parts = args.get("participants")
+            parts_list = [_sanitize_family_titles(x) for x in parse_str_list(raw_parts)] if raw_parts else []
+            if not parts_list and matched_res:
+                parts_list = list(matched_res.get("member_prenoms") or [])
+            if any(p.lower() in ("tous", "tout le monde", "all", "famille") for p in parts_list):
+                parts_list = list(all_names)
+            if not parts_list:
+                parts_list = [member_prenom]
+
+            raw_ext = args.get("external_guests")
+            ext_list = parse_str_list(raw_ext) if raw_ext else []
+            if not ext_list and matched_res:
+                ext_list = list(matched_res.get("external_guests") or [])
+
+            if raw_title:
+                deduced.append({"key": "group_title", "label": "Nom du pot commun", "value": raw_title, "raw_value": raw_title})
+            else:
+                missing.append({"key": "group_title", "label": "Nom du pot commun", "question": "Quel nom donner à ce Tricount (ex. Séjour de Pâques) ?", "options": []})
+
+            if matched_res:
+                deduced.append({"key": "reservation_id", "label": "Séjour lié", "value": matched_res["label"], "raw_value": matched_res["id"]})
+            deduced.append({"key": "participants", "label": "Associés participants", "value": ", ".join(parts_list), "raw_value": parts_list})
+            if ext_list:
+                deduced.append({"key": "external_guests", "label": "Personnes extérieures (liens uniques)", "value": ", ".join(ext_list), "raw_value": ext_list})
+            other_recipients = [p for p in parts_list if p.lower() != member_prenom.lower()]
+            deduced.append({
+                "key": "email_notice",
+                "label": "Notification e-mail",
+                "value": (
+                    f"Un e-mail d'invitation sera envoyé à {', '.join(other_recipients)} après votre confirmation."
+                    if other_recipients
+                    else "Aucun autre associé à notifier par e-mail."
+                ),
+                "readonly": True,
+            })
+            return {
+                "action_type": "tricount",
+                "title": f"Créer un Tricount : « {raw_title or 'Nouveau pot commun'} »",
+                "deduced_fields": deduced,
+                "missing_fields": missing,
+                "ready_to_execute": len(missing) == 0,
+                "payload": {
+                    "operation": "create_group",
+                    "group_title": raw_title,
+                    "reservation_id": matched_res["id"] if matched_res else None,
+                    "participants": parts_list,
+                    "external_guests": ext_list,
+                    "notify_by_email": True,
+                },
+            }
+
+        if operation in ("add_guest", "invite_guest", "add_external"):
+            target_group = _pick_group()
+            guest_name = str(args.get("guest_name") or args.get("title") or "").strip()
+            if target_group:
+                deduced.append({"key": "group_id", "label": "Pot commun", "value": target_group["title"], "raw_value": target_group["id"]})
+            else:
+                missing.append({"key": "group_id", "label": "Pot commun", "question": "Dans quel pot commun inviter cette personne ?", "options": []})
+            if guest_name:
+                deduced.append({"key": "guest_name", "label": "Personne extérieure", "value": guest_name, "raw_value": guest_name})
+            else:
+                missing.append({"key": "guest_name", "label": "Personne extérieure", "question": "Quel est le prénom ou nom de la personne extérieure ?", "options": []})
+            return {
+                "action_type": "tricount",
+                "title": f"Inviter {guest_name or 'un extérieur'} au Tricount",
+                "deduced_fields": deduced,
+                "missing_fields": missing,
+                "ready_to_execute": len(missing) == 0,
+                "payload": {
+                    "operation": "add_guest",
+                    "group_id": target_group["id"] if target_group else None,
+                    "guest_name": guest_name,
+                },
+            }
 
         if operation in ("set_iban", "iban", "update_iban"):
             raw_iban = str(args.get("iban") or "").strip()
@@ -1661,12 +1791,22 @@ def _build_action_card(
             }
 
         if operation in ("settle", "reimburse", "remboursement", "settlement"):
+            target_group = _pick_group()
+            group_part_names = (
+                [p["prenom"] for p in (target_group.get("participants") or [])]
+                if target_group
+                else all_names
+            )
             from_m = _sanitize_family_titles(str(args.get("from_member") or args.get("paid_by") or member_prenom).strip())
             to_m = _sanitize_family_titles(str(args.get("to_member") or "").strip())
             try:
                 amt = round(float(args.get("amount") or 0.0), 2)
             except (TypeError, ValueError):
                 amt = 0.0
+            if target_group:
+                deduced.append({"key": "group_id", "label": "Pot commun", "value": target_group["title"], "raw_value": target_group["id"]})
+            else:
+                missing.append({"key": "group_id", "label": "Pot commun", "question": "Pour quel Tricount enregistrer ce remboursement ?", "options": []})
             deduced.append({"key": "from_member", "label": "De", "value": from_m, "raw_value": from_m})
             if to_m:
                 deduced.append({"key": "to_member", "label": "À", "value": to_m, "raw_value": to_m})
@@ -1676,7 +1816,7 @@ def _build_action_card(
                         "key": "to_member",
                         "label": "Personne remboursée",
                         "question": "Qui avez-vous remboursé ?",
-                        "options": [{"label": p, "value": p} for p in all_names if p.lower() != from_m.lower()],
+                        "options": [{"label": p, "value": p} for p in group_part_names if p.lower() != from_m.lower()],
                     }
                 )
             if amt > 0:
@@ -1693,12 +1833,13 @@ def _build_action_card(
             deduced.append({"key": "expense_date", "label": "Date", "value": expense_date, "raw_value": expense_date})
             return {
                 "action_type": "tricount",
-                "title": f"Remboursement : {from_m} → {to_m or '…'} ({amt:.2f} €)",
+                "title": f"Marquer remboursé : {from_m} → {to_m or '…'} ({amt:.2f} €)",
                 "deduced_fields": deduced,
                 "missing_fields": missing,
                 "ready_to_execute": len(missing) == 0,
                 "payload": {
                     "operation": "settle",
+                    "group_id": target_group["id"] if target_group else None,
                     "from_member": from_m,
                     "to_member": to_m,
                     "amount": amt,
@@ -1706,16 +1847,20 @@ def _build_action_card(
                 },
             }
 
-        if operation in ("delete", "delete_expense", "remove"):
+        if operation in ("delete", "delete_expense", "remove", "unsettle"):
             eid = args.get("entry_id")
             if eid is not None and str(eid).isdigit():
                 deduced.append({"key": "entry_id", "label": "Écriture #", "value": int(eid), "raw_value": int(eid), "readonly": True})
             else:
-                missing.append({"key": "entry_id", "label": "Écriture à supprimer", "question": "Quelle écriture souhaitez-vous supprimer ?", "options": []})
+                missing.append({"key": "entry_id", "label": "Écriture à annuler", "question": "Quelle écriture souhaitez-vous supprimer ou marquer comme non remboursée ?", "options": []})
             title_lbl = str(args.get("title") or (f"Écriture #{eid}" if eid else "Écriture")).strip()
             return {
                 "action_type": "tricount",
-                "title": f"Supprimer des comptes : « {title_lbl} »",
+                "title": (
+                    f"Marquer « pas encore fait » : « {title_lbl} »"
+                    if operation == "unsettle"
+                    else f"Supprimer du Tricount : « {title_lbl} »"
+                ),
                 "deduced_fields": deduced,
                 "missing_fields": missing,
                 "ready_to_execute": len(missing) == 0,
@@ -1727,6 +1872,12 @@ def _build_action_card(
             }
 
         # Default: add_expense
+        target_group = _pick_group()
+        group_part_names = (
+            [p["prenom"] for p in (target_group.get("participants") or [])]
+            if target_group
+            else all_names
+        )
         title_val = str(args.get("title") or "").strip()
         try:
             amt = round(float(args.get("amount") or 0.0), 2)
@@ -1736,8 +1887,10 @@ def _build_action_card(
         raw_parts = args.get("participants")
         parts_list = [_sanitize_family_titles(x) for x in parse_str_list(raw_parts)] if raw_parts else []
         if not parts_list or any(p.lower() in ("tous", "tout le monde", "all", "famille") for p in parts_list):
-            parts_list = list(all_names)
+            parts_list = list(group_part_names)
 
+        if target_group:
+            deduced.append({"key": "group_id", "label": "Pot commun", "value": target_group["title"], "raw_value": target_group["id"]})
         if title_val:
             deduced.append({"key": "title", "label": "Intitulé", "value": title_val, "raw_value": title_val})
         else:
@@ -1757,6 +1910,7 @@ def _build_action_card(
             "ready_to_execute": len(missing) == 0,
             "payload": {
                 "operation": "add_expense",
+                "group_id": target_group["id"] if target_group else None,
                 "title": title_val,
                 "amount": amt,
                 "paid_by": paid_by,

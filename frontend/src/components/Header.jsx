@@ -45,7 +45,7 @@ const NAV_ITEMS = [
   { id: 'sejour', label: 'Séjour', path: '/sejour', icon: 'cottage' },
   { id: 'calendrier', label: 'Calendrier', path: '/calendrier', icon: 'calendar_month' },
   { id: 'taches', label: 'Tâches et Votes', path: '/taches', icon: 'checklist' },
-  { id: 'comptes', label: 'Comptes', path: '/comptes', icon: 'account_balance_wallet' },
+  { id: 'tricount', label: 'Tricount', path: '/tricount', icon: 'account_balance_wallet' },
   { id: 'admin', label: 'Administratif', path: '/admin', icon: 'folder_shared' },
 ];
 
@@ -155,7 +155,7 @@ export default function Header({
     if (item.id === 'sejour' && (activeTab === 'sejour' || activeTab === 'vademecum')) return true;
     if (item.id === 'calendrier' && (activeTab === 'calendrier' || activeTab === 'reservations')) return true;
     if (item.id === 'taches' && (activeTab === 'taches' || activeTab === 'tasks')) return true;
-    if (item.id === 'comptes' && (activeTab === 'comptes' || activeTab === 'tricount')) return true;
+    if (item.id === 'tricount' && (activeTab === 'comptes' || activeTab === 'tricount')) return true;
     if (item.id === 'admin' && activeTab === 'admin') return true;
     return false;
   };

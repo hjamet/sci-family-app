@@ -43,6 +43,7 @@ import CategoryManageModal, { COLOR_OPTIONS, EMOJI_PRESETS } from '../components
 import TaskDetailModal from '../components/TaskDetailModal';
 import SelectExistingDocumentModal from '../components/SelectExistingDocumentModal';
 import TaskCard from '../components/common/TaskCard';
+import PageHeroBanner, { HeroActionButton } from '../components/common/PageHeroBanner';
 import HeatingTemperatureChart from '../components/HeatingTemperatureChart';
 import BookingModal from '../components/BookingModal';
 import { ThermalMetricSkeleton, StayCardSkeleton } from '../components/SkeletonLoaders';
@@ -2115,40 +2116,29 @@ export default function VademecumPage({ properties, currentUser, reservations = 
       )}
 
       {/* ===================================================================== */}
-      {/* 1. EN-TÊTE HARMONISÉ HERO                                             */}
+      {/* 1. EN-TÊTE HARMONISÉ CARNET DE DOMAINE                                */}
       {/* ===================================================================== */}
-      <section className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-emerald-50/80 via-teal-50/60 to-emerald-50/70 border border-emerald-200/60 dark:bg-emerald-950/20 dark:border-emerald-800/40 p-6 sm:p-8 shadow-sm mb-6 w-full max-w-full">
-        {/* Subtle decorative glow */}
-        <div className="absolute -right-24 -top-24 w-96 h-96 rounded-full bg-emerald-200/40 dark:bg-emerald-900/15 blur-3xl pointer-events-none"></div>
-        <div className="absolute -left-12 -bottom-12 w-64 h-64 rounded-full bg-teal-200/30 dark:bg-teal-900/10 blur-2xl pointer-events-none"></div>
-
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1.5 max-w-3xl">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100/90 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200 font-label-sm text-xs font-semibold uppercase tracking-wider">
-              <span className="w-2 h-2 rounded-full bg-emerald-600 dark:bg-emerald-400 animate-pulse"></span>
-              VADÉMÉCUM &amp; CONFORT DU DOMAINE
-            </span>
-            <h1 className="font-display-lg text-2xl sm:text-3xl lg:text-display-lg text-forest-deep dark:text-emerald-50 tracking-tight font-bold mt-2">
-              Séjour &amp; Intendance
-            </h1>
-            <p className="font-body-md text-sm sm:text-base text-on-surface-variant dark:text-emerald-200/80 leading-relaxed">
-              Consignes d'arrivée et départ, équipements et confort thermique du domaine.
-            </p>
-          </div>
-
-          {/* Boutons d'Action Rapide (Annotation 9: Ouvre BookingModal) */}
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 shrink-0 pt-2 md:pt-0">
+      <PageHeroBanner
+        tone="sejour"
+        eyebrow="Vadémécum & Confort du Domaine"
+        eyebrowIcon="cottage"
+        title="Séjour & Intendance"
+        subtitle="Consignes d’arrivée et de départ, équipements, vadémécum pratique et confort thermique du domaine."
+        className="mb-6 w-full max-w-full"
+        actions={
+          <>
             {currentStay ? (
-              <button
+              <HeroActionButton
+                icon="edit_calendar"
+                label="Modifier le séjour"
+                variant="amber"
                 onClick={() => setIsEditStayOpen(true)}
-                className="group flex items-center justify-center gap-2 px-5 py-3.5 rounded-DEFAULT bg-white dark:bg-slate-900 border-2 border-outline-variant text-on-surface hover:bg-canvas-slate hover:border-outline font-label-lg text-sm sm:text-base font-semibold transition-all duration-200 shadow-sm cursor-pointer whitespace-nowrap"
-                type="button"
-              >
-                <span className="material-symbols-outlined text-[22px] text-primary group-hover:scale-110 transition-transform">edit_calendar</span>
-                <span>Modifier le séjour</span>
-              </button>
+              />
             ) : (
-              <button
+              <HeroActionButton
+                icon="calendar_month"
+                label="Planifier un séjour"
+                variant="amber"
                 onClick={() => {
                   if (typeof onOpenBooking === 'function') {
                     onOpenBooking();
@@ -2156,15 +2146,12 @@ export default function VademecumPage({ properties, currentUser, reservations = 
                     setIsEditStayOpen(true);
                   }
                 }}
-                className="group flex items-center justify-center gap-2 px-5 py-3.5 rounded-DEFAULT bg-white dark:bg-slate-900 border-2 border-outline-variant text-on-surface hover:bg-canvas-slate hover:border-outline font-label-lg text-sm sm:text-base font-semibold transition-all duration-200 shadow-sm cursor-pointer whitespace-nowrap"
-                type="button"
-              >
-                <span className="material-symbols-outlined text-[22px] text-primary group-hover:scale-110 transition-transform">calendar_month</span>
-                <span>Planifier un séjour</span>
-              </button>
+              />
             )}
-
-            <button
+            <HeroActionButton
+              icon="menu_book"
+              label="Vadémécum"
+              variant="sage"
               onClick={() => {
                 const el = document.getElementById('vademecum');
                 if (el) {
@@ -2173,24 +2160,16 @@ export default function VademecumPage({ properties, currentUser, reservations = 
                   window.location.hash = 'vademecum';
                 }
               }}
-              className="group flex items-center justify-center gap-2 px-5 py-3.5 rounded-DEFAULT bg-white dark:bg-slate-900 border-2 border-border-subtle text-forest-deep hover:bg-canvas-slate hover:border-primary font-label-lg text-sm sm:text-base font-semibold transition-all duration-200 shadow-sm cursor-pointer whitespace-nowrap"
-              type="button"
-            >
-              <span className="material-symbols-outlined text-[22px] text-primary group-hover:scale-110 transition-transform">menu_book</span>
-              <span>Vademecum</span>
-            </button>
-
-            <button
+            />
+            <HeroActionButton
+              icon="print"
+              label="Télécharger le livret (PDF)"
+              variant="sand"
               onClick={() => window.print()}
-              className="group flex items-center justify-center gap-2 px-5 py-3.5 rounded-DEFAULT bg-white dark:bg-slate-900 border-2 border-primary text-primary hover:bg-sage-soft font-label-lg text-sm sm:text-base font-bold shadow-sm hover:shadow-md transition-all duration-200 cursor-pointer whitespace-nowrap"
-              type="button"
-            >
-              <span className="material-symbols-outlined text-[22px] group-hover:scale-110 transition-transform">print</span>
-              <span>Télécharger le livret (PDF)</span>
-            </button>
-          </div>
-        </div>
-      </section>
+            />
+          </>
+        }
+      />
 
       {/* ===================================================================== */}
       {/* BARRE DE NAVIGATION MULTI-PAGES SÉJOURS & VUE DOMAINE (Annotation 2)  */}

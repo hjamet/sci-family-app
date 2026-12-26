@@ -21,6 +21,7 @@ import TaskDetailModal from './TaskDetailModal';
 import VoteRoofModal from './VoteRoofModal';
 import BookingModal from './BookingModal';
 import TaskCard from './common/TaskCard';
+import PageHeroBanner, { HeroActionButton } from './common/PageHeroBanner';
 import WhatsAppPollView from './common/WhatsAppPollView';
 import { extractParticipants } from '../pages/CalendarPage';
 import { VoteCardSkeleton, CompactStaySkeleton, CardSkeleton } from './SkeletonLoaders';
@@ -354,6 +355,8 @@ export default function DashboardPage({
       taches: '/taches',
       votes: '/taches',
       democratie: '/taches',
+      comptes: '/tricount',
+      tricount: '/tricount',
       admin: '/admin',
       administratif: '/admin',
       'finances-cca': '/admin',
@@ -374,6 +377,8 @@ export default function DashboardPage({
         setActiveTab('vademecum');
       } else if (cleanKey === 'energie') {
         setActiveTab('vademecum');
+      } else if (cleanKey === 'tricount' || cleanKey === 'comptes') {
+        setActiveTab('tricount');
       } else if (cleanKey === 'admin') {
         setActiveTab('admin');
       } else {
@@ -515,80 +520,57 @@ export default function DashboardPage({
     <div className="flex flex-col w-full space-y-space-lg sm:space-y-space-xl pb-16">
       
       {/* ==================== BANNIÈRE D'ACCUEIL CARNET DE DOMAINE ==================== */}
-      <section className="relative overflow-hidden rounded-xl bg-gradient-to-br from-[#F4F8F4] via-[#FAF8F2] to-[#F3ECDC] p-6 sm:p-space-lg lg:p-8 shadow-[0_2px_12px_-3px_rgba(27,77,62,0.08)] border border-[#D2DDCE]">
-        <div className="relative z-10 flex flex-col xl:flex-row xl:items-center justify-between gap-space-lg">
-          <div className="space-y-2 max-w-3xl">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#E5EFE9] border border-[#C5D8CD] text-[#1B4D3E] font-mono text-[11px] uppercase tracking-[0.12em] font-semibold">
-              <span className="material-symbols-outlined text-[14px]">forest</span>
-              Domaine d’Hellenvilliers · SCI Familiale
-            </span>
-            <h1 className="font-serif text-2xl sm:text-3xl lg:text-4xl text-[#153C30] tracking-tight font-semibold pt-1">
-              {userPrenom ? `Bonjour ${userPrenom},` : 'Bonjour,'}
-            </h1>
-            <p className="text-sm sm:text-base text-[#4A554F] leading-relaxed">
-              Retrouvez les prochains séjours, les tâches actives du domaine, le suivi énergétique et les scrutins familiaux.
-            </p>
-          </div>
-
-          {/* Grille 2x2 des 4 Boutons d'Action Rapide */}
-          <div className="grid grid-cols-2 gap-3 w-full sm:w-auto shrink-0 pt-space-xs xl:pt-0">
-            <button
-              type="button"
+      <PageHeroBanner
+        tone="dashboard"
+        eyebrow="Domaine d’Hellenvilliers · SCI Familiale"
+        eyebrowIcon="forest"
+        title={userPrenom ? `Bonjour ${userPrenom},` : 'Bonjour,'}
+        subtitle="Retrouvez les prochains séjours, les tâches actives du domaine, le suivi énergétique, les pots communs et les scrutins familiaux."
+        actionsClassName="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3 w-full xl:w-auto shrink-0"
+        actions={
+          <>
+            <HeroActionButton
+              icon="event_available"
+              label="Réserver un séjour"
+              variant="amber"
               onClick={() => {
                 if (onOpenBooking) onOpenBooking();
                 else navigateTo('/calendrier');
               }}
-              className="group rounded-xl p-3.5 flex items-center gap-2.5 text-left transition-all hover:-translate-y-0.5 hover:shadow-sm cursor-pointer bg-[#FBF4E4] hover:bg-[#F5E8C7] text-[#6E490D] border border-[#E5D09D]"
-            >
-              <span className="material-symbols-outlined text-[21px] shrink-0 text-[#9A6B19]">
-                event_available
-              </span>
-              <span className="text-xs sm:text-sm font-semibold leading-tight">
-                Réserver un séjour
-              </span>
-            </button>
-
-            <button
-              type="button"
+            />
+            <HeroActionButton
+              icon="add_task"
+              label="Nouvelle tâche"
+              variant="sage"
               onClick={handleOpenCreateTask}
-              className="group rounded-xl p-3.5 flex items-center gap-2.5 text-left transition-all hover:-translate-y-0.5 hover:shadow-sm cursor-pointer bg-[#E5EFE9] hover:bg-[#D4E6DC] text-[#153C30] border border-[#BBD2C5]"
-            >
-              <span className="material-symbols-outlined text-[21px] shrink-0 text-[#1B4D3E]">
-                add_task
-              </span>
-              <span className="text-xs sm:text-sm font-semibold leading-tight">
-                Nouvelle tâche
-              </span>
-            </button>
-
-            <button
-              type="button"
+            />
+            <HeroActionButton
+              icon="key"
+              label="Voir le Vadémécum"
+              variant="leaf"
               onClick={() => navigateTo('/sejour#vademecum')}
-              className="group rounded-xl p-3.5 flex items-center gap-2.5 text-left transition-all hover:-translate-y-0.5 hover:shadow-sm cursor-pointer bg-[#EDF4EE] hover:bg-[#DDECE0] text-[#1E4B39] border border-[#C3D8C8]"
-            >
-              <span className="material-symbols-outlined text-[21px] shrink-0 text-[#2E6B52]">
-                key
-              </span>
-              <span className="text-xs sm:text-sm font-semibold leading-tight">
-                Voir le Vadémécum
-              </span>
-            </button>
-
-            <button
-              type="button"
+            />
+            <HeroActionButton
+              icon="how_to_vote"
+              label="Proposer un vote"
+              variant="sand"
               onClick={handleOpenCreateVote}
-              className="group rounded-xl p-3.5 flex items-center gap-2.5 text-left transition-all hover:-translate-y-0.5 hover:shadow-sm cursor-pointer bg-[#F5EFE6] hover:bg-[#ECE1D1] text-[#4C3B28] border border-[#DACBB5]"
-            >
-              <span className="material-symbols-outlined text-[21px] shrink-0 text-[#7A5934]">
-                how_to_vote
-              </span>
-              <span className="text-xs sm:text-sm font-semibold leading-tight">
-                Proposer un vote
-              </span>
-            </button>
-          </div>
-        </div>
-      </section>
+            />
+            <HeroActionButton
+              icon="account_balance_wallet"
+              label="Tricount"
+              variant="slate"
+              onClick={() => navigateTo('/tricount')}
+            />
+            <HeroActionButton
+              icon="folder_shared"
+              label="Administratif"
+              variant="terracotta"
+              onClick={() => navigateTo('/admin')}
+            />
+          </>
+        }
+      />
 
 
       {/* ==================== BARRE D'ÉTAT COMPACTE (TRÉSORERIE & CHAUFFAGE) ==================== */}

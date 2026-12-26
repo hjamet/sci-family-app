@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import PageHeroBanner, { HeroActionButton } from '../components/common/PageHeroBanner';
 import {
   FileText, Landmark, ShieldCheck, Download, Copy, Check, Calculator,
   Euro, PieChart, Info, ArrowUpRight, CheckCircle2, UserCheck, AlertCircle, FileCheck,
@@ -102,6 +104,7 @@ export function SwanSepaQrCodeSvg({ size = 56, className = "" }) {
 }
 
 export default function AdminInfoPage({ currentUser }) {
+  const [searchParams, setSearchParams] = useSearchParams();
   const activeUser = currentUser || localStorage.getItem('sci_user') || 'Henri Jamet';
   const currentUserName = (
     currentUser && typeof currentUser === 'object'
@@ -216,6 +219,18 @@ export default function AdminInfoPage({ currentUser }) {
   // Modals Visibility
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [uploadModalMode, setUploadModalMode] = useState('document'); // 'document' | 'invoice'
+
+  // Ouverture automatique du dépôt de facture/dépense SCI via redirection depuis Tricount (?action=deposit-invoice)
+  useEffect(() => {
+    const action = searchParams.get('action');
+    if (action === 'deposit-invoice' || action === 'invoice') {
+      setUploadModalMode('invoice');
+      setIsUploadModalOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete('action');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
   const [isOperationModalOpen, setIsOperationModalOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState(null);
   const [isRenameModalOpen, setIsRenameModalOpen] = useState(false);
@@ -1219,54 +1234,37 @@ export default function AdminInfoPage({ currentUser }) {
     <div className="w-full pb-16 animate-in fade-in duration-200">
       
       {/* ========================================================================= */}
-      {/* 1. EN-TÊTE HARMONISÉ HERO                                                 */}
+      {/* 1. EN-TÊTE HARMONISÉ CARNET DE DOMAINE                                    */}
       {/* ========================================================================= */}
-      <section className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-rose-50/80 via-pink-50/60 to-purple-50/50 border border-rose-200/70 dark:bg-rose-950/20 dark:border-rose-800/40 p-6 sm:p-8 shadow-sm mb-6">
-        {/* Subtle decorative glow */}
-        <div className="absolute -right-24 -top-24 w-96 h-96 rounded-full bg-rose-200/40 dark:bg-rose-900/15 blur-3xl pointer-events-none"></div>
-        <div className="absolute -left-12 -bottom-12 w-64 h-64 rounded-full bg-pink-200/30 dark:bg-pink-900/10 blur-2xl pointer-events-none"></div>
-
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1.5 max-w-3xl">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-100/90 text-rose-900 dark:bg-rose-900/50 dark:text-rose-200 font-label-sm text-xs font-semibold uppercase tracking-wider">
-              <span className="w-2 h-2 rounded-full bg-rose-600 dark:bg-rose-400 animate-pulse"></span>
-              DOMAINE D'HELLENVILLIERS • ADMINISTRATION
-            </span>
-            <h1 className="font-display-lg text-2xl sm:text-3xl lg:text-display-lg text-forest-deep dark:text-rose-50 tracking-tight font-bold mt-2">
-              Administratif &amp; Documents
-            </h1>
-            <p className="font-body-md text-sm sm:text-base text-on-surface-variant dark:text-rose-200/80 leading-relaxed">
-              Portail Familial &amp; Patrimonial • Suivi budgétaire, actes notariés et pièces justificatives
-            </p>
-          </div>
-
-          {/* Quick Actions Buttons — Unification ergonomique */}
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 shrink-0 pt-2 md:pt-0">
-            <button
+      <PageHeroBanner
+        tone="admin"
+        eyebrow="Domaine d’Hellenvilliers · Administration"
+        eyebrowIcon="folder_shared"
+        title="Administratif & Documents"
+        subtitle="Portail familial et patrimonial · Suivi budgétaire, factures SCI, actes notariés et pièces justificatives."
+        className="mb-6"
+        actions={
+          <>
+            <HeroActionButton
               id="btn-open-upload-invoice-top"
-              type="button"
+              icon="receipt_long"
+              label="Déposer une facture ou dépense"
+              variant="sage"
               onClick={() => {
                 setUploadModalMode('invoice');
                 setIsUploadModalOpen(true);
               }}
-              className="group flex items-center justify-center gap-2 px-5 py-3.5 rounded-DEFAULT bg-primary text-on-primary hover:bg-forest-deep font-label-lg text-sm sm:text-base font-bold shadow-sm hover:shadow-md transition-all duration-200 cursor-pointer whitespace-nowrap"
-            >
-              <span className="material-symbols-outlined text-[22px] group-hover:scale-110 transition-transform">receipt_long</span>
-              <span>+ Déposer une facture ou dépense</span>
-            </button>
-
-            <button
+            />
+            <HeroActionButton
               id="btn-open-upload"
-              type="button"
+              icon="folder_open"
+              label="Archiver un autre document (RIB, CNI, PV)"
+              variant="sand"
               onClick={openDocumentUploadModal}
-              className="group flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-DEFAULT bg-white/80 dark:bg-slate-900 border border-outline-variant text-on-surface-variant hover:text-forest-deep hover:bg-canvas-slate hover:border-outline font-label-md text-xs sm:text-sm font-medium transition-all duration-200 cursor-pointer whitespace-nowrap"
-            >
-              <span className="material-symbols-outlined text-[18px]">folder_open</span>
-              <span>+ Archiver un autre document (RIB, CNI, PV)</span>
-            </button>
-          </div>
-        </div>
-      </section>
+            />
+          </>
+        }
+      />
 
       {/* ========================================================================= */}
       {/* SECTION PRIORITAIRE HAUT DE PAGE : MES DERNIÈRES FACTURES & RÈGLEMENTS    */}
@@ -1681,7 +1679,7 @@ export default function AdminInfoPage({ currentUser }) {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary hover:bg-forest-deep text-xs font-semibold shadow-xs transition-all cursor-pointer"
             >
               <span className="material-symbols-outlined text-[16px]">receipt_long</span>
-              <span>+ Déposer une facture</span>
+              <span>Déposer une facture</span>
             </button>
             <span className="text-xs font-semibold text-on-surface-variant bg-surface-container-low border border-border-subtle px-2.5 py-1.5 rounded-full font-tabular">
               {manualMemberExpenses.length} {manualMemberExpenses.length <= 1 ? 'facture' : 'factures'}

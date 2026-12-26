@@ -383,7 +383,7 @@ const ACTION_TYPE_META = {
   poll: { icon: 'how_to_vote', badge: 'Scrutin & Vote', color: 'bg-purple-100 text-purple-900 border-purple-300' },
   vademecum: { icon: 'menu_book', badge: 'Vademecum', color: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
   treasury: { icon: 'account_balance', badge: 'Trésorerie & CCA', color: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
-  tricount: { icon: 'account_balance_wallet', badge: 'Comptes de séjour', color: 'bg-[#DCECE3] text-[#153C30] border-[#B7D5C5]' },
+  tricount: { icon: 'account_balance_wallet', badge: 'Tricount', color: 'bg-[#DCECE3] text-[#153C30] border-[#B7D5C5]' },
 };
 
 const DOCUMENT_ARCHIVE_CATEGORIES_FALLBACK = [
@@ -2767,8 +2767,11 @@ export default function ToasterPage({ currentUser }) {
               const tricountOp = isTricountCard ? card.payload?.operation || 'add_expense' : null;
               const tricountInvalid =
                 isTricountCard &&
-                ((tricountOp === 'add_expense' &&
-                  (!String(card.payload?.title || '').trim() || !(Number(card.payload?.amount) > 0))) ||
+                ((tricountOp === 'create_group' &&
+                  !String(card.payload?.group_title || card.payload?.title || '').trim()) ||
+                  (tricountOp === 'add_guest' && !String(card.payload?.guest_name || '').trim()) ||
+                  (tricountOp === 'add_expense' &&
+                    (!String(card.payload?.title || '').trim() || !(Number(card.payload?.amount) > 0))) ||
                   (tricountOp === 'settle' &&
                     (!String(card.payload?.to_member || '').trim() || !(Number(card.payload?.amount) > 0))) ||
                   (tricountOp === 'set_iban' && !String(card.payload?.iban || '').trim()) ||
@@ -4341,9 +4344,134 @@ export default function ToasterPage({ currentUser }) {
                           </label>
                         )}
 
-                        {/* Éditeur structuré : Comptes de séjour (Tricount & IBAN) */}
+                        {/* Éditeur structuré : Tricount & Pots communs */}
                         {isTricountCard && (
                           <div className="space-y-3 p-3.5 rounded-[10px] bg-[#FAF8F2] border border-[#D6CEBE]">
+                            {tricountOp === 'create_group' && (
+                              <>
+                                <div>
+                                  <label className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] block mb-1">
+                                    Nom du pot commun
+                                  </label>
+                                  <input
+                                    type="text"
+                                    disabled={card.executed}
+                                    value={card.payload?.group_title || card.payload?.title || ''}
+                                    onChange={(e) =>
+                                      updateCardInMessage(msg.id, (c) => ({
+                                        ...c,
+                                        payload: { ...(c.payload || {}), group_title: e.target.value },
+                                      }))
+                                    }
+                                    placeholder="Ex. Séjour de Noël, Week-end de Pâques…"
+                                    className="w-full px-2.5 py-1.5 rounded-[6px] bg-white border border-[#D6CEBE] text-xs text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
+                                  />
+                                </div>
+
+                                <div>
+                                  <div className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] mb-1.5">
+                                    Associés SCI inclus
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {membersOptions.map((m) => {
+                                      const p = formatAssociatePrenom(m);
+                                      const currentParts = Array.isArray(card.payload?.participants)
+                                        ? card.payload.participants
+                                        : [];
+                                      const isSelected = currentParts.some(
+                                        (x) => String(x).toLowerCase() === p.toLowerCase()
+                                      );
+                                      return (
+                                        <button
+                                          key={m.id}
+                                          type="button"
+                                          disabled={card.executed}
+                                          onClick={() =>
+                                            updateCardInMessage(msg.id, (c) => {
+                                              const prev = Array.isArray(c.payload?.participants)
+                                                ? [...c.payload.participants]
+                                                : [];
+                                              const exists = prev.some(
+                                                (x) => String(x).toLowerCase() === p.toLowerCase()
+                                              );
+                                              const next = exists
+                                                ? prev.filter((x) => String(x).toLowerCase() !== p.toLowerCase())
+                                                : [...prev, p];
+                                              return {
+                                                ...c,
+                                                payload: { ...(c.payload || {}), participants: next },
+                                              };
+                                            })
+                                          }
+                                          className={`px-2.5 py-1 rounded-[6px] text-xs font-medium border transition-colors cursor-pointer ${
+                                            isSelected
+                                              ? 'bg-[#DCECE3] text-[#153C30] border-[#1B4D3E]/40'
+                                              : 'bg-white text-[#6B655D] border-[#D6CEBE]'
+                                          }`}
+                                        >
+                                          {p}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                <div>
+                                  <label className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] block mb-1">
+                                    Personnes extérieures (séparées par virgule — 1 lien unique par personne)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    disabled={card.executed}
+                                    value={
+                                      Array.isArray(card.payload?.external_guests)
+                                        ? card.payload.external_guests.join(', ')
+                                        : card.payload?.external_guests || ''
+                                    }
+                                    onChange={(e) =>
+                                      updateCardInMessage(msg.id, (c) => ({
+                                        ...c,
+                                        payload: {
+                                          ...(c.payload || {}),
+                                          external_guests: e.target.value
+                                            .split(',')
+                                            .map((s) => s.trim())
+                                            .filter(Boolean),
+                                        },
+                                      }))
+                                    }
+                                    placeholder="Optionnel : Annabelle, Antoine…"
+                                    className="w-full px-2.5 py-1.5 rounded-[6px] bg-white border border-[#D6CEBE] text-xs text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
+                                  />
+                                </div>
+
+                                <div className="rounded-[8px] bg-[#FBF4E4] border border-[#E5D09D] px-3 py-2 text-[11px] text-[#6E490D]">
+                                  Un e-mail d&apos;invitation sera envoyé aux autres associés sélectionnés uniquement après votre confirmation ci-dessous.
+                                </div>
+                              </>
+                            )}
+
+                            {tricountOp === 'add_guest' && (
+                              <div>
+                                <label className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] block mb-1">
+                                  Prénom / nom de la personne extérieure
+                                </label>
+                                <input
+                                  type="text"
+                                  disabled={card.executed}
+                                  value={card.payload?.guest_name || ''}
+                                  onChange={(e) =>
+                                    updateCardInMessage(msg.id, (c) => ({
+                                      ...c,
+                                      payload: { ...(c.payload || {}), guest_name: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="Ex. Annabelle"
+                                  className="w-full px-2.5 py-1.5 rounded-[6px] bg-white border border-[#D6CEBE] text-xs text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
+                                />
+                              </div>
+                            )}
+
                             {tricountOp === 'add_expense' && (
                               <>
                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">

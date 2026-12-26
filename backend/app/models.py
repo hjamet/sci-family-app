@@ -689,23 +689,67 @@ class EmailPreviewLog(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 
-class TricountExpense(Base):
-    """Dépense de séjour partagée ou remboursement direct entre associés (Tricount)."""
-    __tablename__ = "tricount_expenses"
+class TricountGroup(Base):
+    """Pot commun / Tricount dédié à un séjour ou un événement familial."""
+    __tablename__ = "tricount_groups"
 
     id = Column(Integer, primary_key=True, index=True)
     title = Column(String(255), nullable=False)
+    description = Column(Text, nullable=True)
+    reservation_id = Column(Integer, ForeignKey("reservations.id", ondelete="SET NULL"), nullable=True, index=True)
+    created_by_member_id = Column(Integer, ForeignKey("members.id", ondelete="SET NULL"), nullable=True)
+    status = Column(String(30), default="open", nullable=False, server_default="open")  # 'open' | 'archived'
+    email_notified_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    reservation = relationship("Reservation", foreign_keys=[reservation_id])
+    created_by = relationship("Member", foreign_keys=[created_by_member_id])
+    participants = relationship("TricountParticipant", back_populates="group", cascade="all, delete-orphan", order_by="TricountParticipant.id.asc()")
+    expenses = relationship("TricountExpense", back_populates="group", cascade="all, delete-orphan")
+
+
+class TricountParticipant(Base):
+    """Participant d'un pot commun Tricount (associé SCI ou personne extérieure invitée par lien unique)."""
+    __tablename__ = "tricount_participants"
+
+    id = Column(Integer, primary_key=True, index=True)
+    group_id = Column(Integer, ForeignKey("tricount_groups.id", ondelete="CASCADE"), nullable=False, index=True)
+    member_id = Column(Integer, ForeignKey("members.id", ondelete="CASCADE"), nullable=True, index=True)
+    display_name = Column(String(120), nullable=False)
+    email = Column(String(255), nullable=True)
+    is_external = Column(Boolean, default=False, nullable=False, server_default="0")
+    invite_token = Column(String(64), unique=True, index=True, nullable=True)
+    iban = Column(String(64), nullable=True)  # Utilisé pour les invités extérieurs (les associés lisent members.iban)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    group = relationship("TricountGroup", back_populates="participants")
+    member = relationship("Member", foreign_keys=[member_id])
+
+
+class TricountExpense(Base):
+    """Dépense de séjour partagée ou remboursement direct au sein d'un pot commun (Tricount)."""
+    __tablename__ = "tricount_expenses"
+
+    id = Column(Integer, primary_key=True, index=True)
+    group_id = Column(Integer, ForeignKey("tricount_groups.id", ondelete="CASCADE"), nullable=True, index=True)
+    title = Column(String(255), nullable=False)
     amount = Column(Float, nullable=False)
     expense_date = Column(String(20), nullable=False)  # YYYY-MM-DD
-    paid_by_member_id = Column(Integer, ForeignKey("members.id", ondelete="CASCADE"), nullable=False, index=True)
-    participants_json = Column(Text, nullable=False)  # JSON list[int] des member_ids bénéficiaires (1 seul ID si entry_type='settlement')
+    paid_by_member_id = Column(Integer, ForeignKey("members.id", ondelete="CASCADE"), nullable=True, index=True)
+    paid_by_participant_id = Column(Integer, ForeignKey("tricount_participants.id", ondelete="CASCADE"), nullable=True, index=True)
+    participants_json = Column(Text, nullable=False, default="[]")  # Legacy member_ids ou fallback
+    participant_ids_json = Column(Text, nullable=True)  # JSON list[int] des tricount_participants.id bénéficiaires
     entry_type = Column(String(20), default="expense", nullable=False, server_default="expense")  # 'expense' | 'settlement'
     reservation_id = Column(Integer, ForeignKey("reservations.id", ondelete="SET NULL"), nullable=True, index=True)
     created_by_member_id = Column(Integer, ForeignKey("members.id", ondelete="SET NULL"), nullable=True)
+    created_by_participant_id = Column(Integer, ForeignKey("tricount_participants.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
+    group = relationship("TricountGroup", back_populates="expenses", foreign_keys=[group_id])
     paid_by = relationship("Member", foreign_keys=[paid_by_member_id])
+    paid_by_participant = relationship("TricountParticipant", foreign_keys=[paid_by_participant_id])
     created_by = relationship("Member", foreign_keys=[created_by_member_id])
+    created_by_participant = relationship("TricountParticipant", foreign_keys=[created_by_participant_id])
     reservation = relationship("Reservation", foreign_keys=[reservation_id])
 
 

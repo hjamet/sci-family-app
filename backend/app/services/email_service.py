@@ -2416,4 +2416,72 @@ def send_last_place_reminder_email(
     )
 
 
+def send_tricount_created_email(
+    to_email: Union[str, List[str]],
+    group_title: str,
+    creator_name: str,
+    group_id: int,
+    stay_label: Optional[str] = None,
+    participants_names: Optional[List[str]] = None,
+    external_guests_names: Optional[List[str]] = None,
+    recipient_names: Optional[List[str]] = None,
+) -> dict:
+    """
+    Envoie un e-mail sobre aux associés concernés lors de la création confirmée d'un nouveau
+    pot commun (Tricount) pour les inviter à y saisir leurs dépenses partagées.
+    """
+    safe_title = escape_html_text(group_title)
+    safe_creator = escape_html_text(creator_name)
+    safe_stay = escape_html_text(stay_label) if stay_label else None
+    all_parts = [p for p in (participants_names or []) if p]
+    ext_parts = [p for p in (external_guests_names or []) if p]
+
+    stay_row = (
+        f'<p style="margin: 0 0 8px 0;"><strong>Séjour lié :</strong> {safe_stay}</p>'
+        if safe_stay
+        else ""
+    )
+    parts_row = (
+        f'<p style="margin: 0;"><strong>Participants :</strong> {escape_html_text(", ".join(all_parts))}</p>'
+        if all_parts
+        else ""
+    )
+    ext_note = (
+        f'<p style="margin: 12px 0 0 0; font-size: 13px; color: #535B55;">'
+        f'Personnes extérieures incluses ({escape_html_text(", ".join(ext_parts))}) : '
+        f'chacune dispose de son propre lien d\'invitation individuel sur la page Tricount.</p>'
+        if ext_parts
+        else ""
+    )
+
+    content_html = f"""
+    <p>Bonjour,</p>
+    <p><strong>{safe_creator}</strong> vient d'ouvrir un nouveau pot commun (Tricount) pour partager les dépenses de groupe :</p>
+    <div style="background-color: #FAF8F2; border: 1px solid #DDD5C7; border-left: 3px solid #1B4D3E; border-radius: 8px; padding: 16px 18px; margin: 18px 0;">
+        <p style="margin: 0 0 8px 0; font-size: 16px; font-weight: 700; color: #153C30;">{safe_title}</p>
+        {stay_row}
+        {parts_row}
+    </div>
+    <p>Vous pouvez dès maintenant y ajouter vos courses, repas et autres frais communs, puis suivre en un coup d'œil qui doit rembourser qui.</p>
+    {ext_note}
+    """
+
+    subject = f"[Domaine d'Hellenvilliers] Nouveau Tricount : {group_title}"
+    preheader = f"{creator_name} a créé le pot commun « {group_title} » — ajoutez vos dépenses."
+    html_body = render_email_layout(
+        title=f"Nouveau Tricount : {group_title}",
+        preheader=preheader,
+        content_html=content_html,
+        action_url=f"{APP_BASE_URL}/tricount?group={int(group_id)}",
+        action_label="Ouvrir le Tricount et ajouter mes dépenses",
+    )
+
+    return send_email(
+        to_email=to_email,
+        subject=subject,
+        html_content=html_body,
+    )
+
+
+
 

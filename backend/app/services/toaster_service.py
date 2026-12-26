@@ -34,17 +34,23 @@ from ..models import (
     TaskComment,
     ThermalSettings,
     TricountExpense,
+    TricountGroup,
+    TricountParticipant,
     VademecumItem,
 )
 from .call_for_funds_service import reconcile_open_calls_for_member
 from .treasury_service import add_ledger_entry, get_member_treasury_summary
 from .tricount_service import (
+    APP_BASE_URL,
+    add_external_guest_to_group,
     compute_tricount_state,
     create_tricount_expense,
+    create_tricount_group,
     create_tricount_settlement,
     delete_tricount_entry,
     format_iban_display,
     normalize_and_validate_iban,
+    resolve_group_participant,
     resolve_member_by_id_or_name,
     update_member_iban,
 )
@@ -2892,7 +2898,89 @@ def execute_toaster_action(
     elif norm_type in ("tricount", "propose_tricount_action", "comptes"):
         ensure_tricount_schema_once()
         op = str(merged_payload.get("operation") or "add_expense").strip().lower()
-        if op in ("set_iban", "iban", "update_iban"):
+        if op in ("create_group", "new_group", "create_tricount", "new_tricount", "create_pot"):
+            group_title = str(merged_payload.get("group_title") or merged_payload.get("title") or "").strip()
+            raw_res_id = merged_payload.get("reservation_id")
+            res_id_val = int(raw_res_id) if raw_res_id is not None and str(raw_res_id).isdigit() else None
+            raw_parts = merged_payload.get("member_ids") or merged_payload.get("participants")
+            all_members = prod_db.query(Member).order_by(Member.id.asc()).all()
+            member_ids: Optional[List[int]] = None
+            if isinstance(raw_parts, list) and raw_parts:
+                resolved_mids: List[int] = []
+                for p in raw_parts:
+                    if isinstance(p, int) or (isinstance(p, str) and p.strip().isdigit()):
+                        resolved_mids.append(int(p))
+                    elif str(p).strip().lower() in ("tous", "tout le monde", "all", "famille"):
+                        resolved_mids = [m.id for m in all_members]
+                        break
+                    else:
+                        rm = resolve_member_by_id_or_name(prod_db, member_name=str(p))
+                        if rm:
+                            resolved_mids.append(rm.id)
+                if resolved_mids:
+                    member_ids = sorted(set(resolved_mids))
+            raw_ext = merged_payload.get("external_guests")
+            ext_guests: List[Dict[str, Any]] = []
+            if isinstance(raw_ext, list):
+                for g in raw_ext:
+                    if isinstance(g, str) and g.strip():
+                        ext_guests.append({"name": g.strip()})
+                    elif isinstance(g, dict) and str(g.get("name") or "").strip():
+                        ext_guests.append({"name": str(g.get("name")).strip(), "email": g.get("email")})
+            elif isinstance(raw_ext, str) and raw_ext.strip():
+                for tok in re.split(r"[,;/]+", raw_ext):
+                    if tok.strip():
+                        ext_guests.append({"name": tok.strip()})
+            group, email_info = create_tricount_group(
+                prod_db,
+                title=group_title,
+                creator=member,
+                member_ids=member_ids,
+                external_guests=ext_guests,
+                reservation_id=res_id_val,
+                description=merged_payload.get("description"),
+                notify_by_email=bool(merged_payload.get("notify_by_email", True)),
+            )
+            extra_return["tricount_group_id"] = group.id
+            extra_return["email_info"] = email_info
+            notified_str = (
+                f" Un e-mail a été envoyé à {', '.join(email_info['recipients'])}."
+                if email_info.get("recipients")
+                else ""
+            )
+            ext_parts = prod_db.query(TricountParticipant).filter(
+                TricountParticipant.group_id == group.id,
+                TricountParticipant.is_external.is_(True),
+            ).all()
+            ext_str = ""
+            if ext_parts:
+                links_txt = ", ".join(
+                    f"{ep.display_name} ({APP_BASE_URL}/tricount/invite/{ep.invite_token})"
+                    for ep in ext_parts if ep.invite_token
+                )
+                ext_str = f" Liens individuels pour les personnes extérieures : {links_txt}."
+            confirmation_msg = f"Pot commun « {group.title} » créé.{notified_str}{ext_str}"
+        elif op in ("add_guest", "invite_guest", "add_external"):
+            raw_gid = merged_payload.get("group_id")
+            if not raw_gid or not str(raw_gid).isdigit():
+                latest_g = prod_db.query(TricountGroup).order_by(TricountGroup.created_at.desc(), TricountGroup.id.desc()).first()
+                if not latest_g:
+                    raise ValueError("Aucun pot commun ouvert pour y ajouter un invité extérieur.")
+                raw_gid = latest_g.id
+            guest_name = str(merged_payload.get("guest_name") or merged_payload.get("name") or "").strip()
+            guest = add_external_guest_to_group(
+                prod_db,
+                group_id=int(raw_gid),
+                display_name=guest_name,
+                email=merged_payload.get("email"),
+            )
+            invite_url = f"{APP_BASE_URL}/tricount/invite/{guest.invite_token}"
+            extra_return["invite_url"] = invite_url
+            confirmation_msg = (
+                f"{guest.display_name} a été ajouté(e) au pot commun. "
+                f"Lien d'invitation personnel à lui transmettre : {invite_url}"
+            )
+        elif op in ("set_iban", "iban", "update_iban"):
             raw_iban = merged_payload.get("iban")
             formatted_iban = update_member_iban(prod_db, member, str(raw_iban or ""))
             extra_return["iban"] = formatted_iban
@@ -2904,84 +2992,108 @@ def execute_toaster_action(
             else:
                 confirmation_msg = f"IBAN retiré du profil de {member_prenom}."
         elif op in ("settle", "reimburse", "remboursement", "settlement"):
-            from_raw = merged_payload.get("from_member") or merged_payload.get("paid_by") or merged_payload.get("from_member_id")
-            to_raw = merged_payload.get("to_member") or merged_payload.get("to_member_id")
-            from_m = (
-                resolve_member_by_id_or_name(
-                    prod_db,
-                    member_id=int(from_raw) if str(from_raw or "").isdigit() else None,
-                    member_name=str(from_raw) if from_raw and not str(from_raw).isdigit() else None,
-                )
-                or member
-            )
-            to_m = resolve_member_by_id_or_name(
+            raw_gid = merged_payload.get("group_id")
+            target_gid = int(raw_gid) if raw_gid is not None and str(raw_gid).isdigit() else None
+            if target_gid is None:
+                latest_g = prod_db.query(TricountGroup).order_by(TricountGroup.created_at.desc(), TricountGroup.id.desc()).first()
+                if not latest_g:
+                    raise ValueError("Aucun pot commun ouvert pour enregistrer ce remboursement.")
+                target_gid = latest_g.id
+            from_raw = merged_payload.get("from_member") or merged_payload.get("paid_by") or merged_payload.get("from_participant_id") or merged_payload.get("from_member_id")
+            to_raw = merged_payload.get("to_member") or merged_payload.get("to_participant_id") or merged_payload.get("to_member_id")
+            from_p = resolve_group_participant(
                 prod_db,
-                member_id=int(to_raw) if str(to_raw or "").isdigit() else None,
-                member_name=str(to_raw) if to_raw and not str(to_raw).isdigit() else None,
+                target_gid,
+                participant_id=int(from_raw) if str(from_raw or "").isdigit() else None,
+                name=str(from_raw) if from_raw and not str(from_raw).isdigit() else None,
+            ) or resolve_group_participant(prod_db, target_gid, member_id=member.id)
+            to_p = resolve_group_participant(
+                prod_db,
+                target_gid,
+                participant_id=int(to_raw) if str(to_raw or "").isdigit() else None,
+                name=str(to_raw) if to_raw and not str(to_raw).isdigit() else None,
             )
-            if not to_m:
-                raise ValueError("Destinataire du remboursement introuvable.")
+            if not from_p or not to_p:
+                raise ValueError("Participant introuvable dans ce pot commun pour ce remboursement.")
             amt = float(merged_payload.get("amount") or 0.0)
             entry = create_tricount_settlement(
                 prod_db,
-                from_member_id=from_m.id,
-                to_member_id=to_m.id,
+                group_id=target_gid,
+                from_participant_id=from_p.id,
+                to_participant_id=to_p.id,
                 amount=amt,
                 expense_date=merged_payload.get("expense_date"),
                 created_by_member_id=member.id,
             )
             extra_return["tricount_entry_id"] = entry.id
             confirmation_msg = (
-                f"Remboursement de {amt:.2f} € enregistré ({format_member_prenom(from_m)} → {format_member_prenom(to_m)})."
+                f"Remboursement de {amt:.2f} € marqué comme effectué ({from_p.display_name} → {to_p.display_name})."
             )
-        elif op in ("delete", "delete_expense", "remove"):
+        elif op in ("delete", "delete_expense", "remove", "unsettle"):
             entry_id = merged_payload.get("entry_id") or merged_payload.get("expense_id")
             if not entry_id or not str(entry_id).isdigit():
                 raise ValueError("Identifiant d'écriture Tricount manquant pour la suppression.")
             deleted = delete_tricount_entry(prod_db, entry_id=int(entry_id), actor=member)
             extra_return["deleted_entry"] = deleted
-            confirmation_msg = f"Écriture « {deleted['title']} » ({float(deleted['amount']):.2f} €) supprimée des comptes."
+            confirmation_msg = f"Écriture « {deleted['title']} » ({float(deleted['amount']):.2f} €) retirée du Tricount."
         else:
+            raw_gid = merged_payload.get("group_id")
+            target_gid = int(raw_gid) if raw_gid is not None and str(raw_gid).isdigit() else None
+            if target_gid is None:
+                latest_g = prod_db.query(TricountGroup).order_by(TricountGroup.created_at.desc(), TricountGroup.id.desc()).first()
+                if not latest_g:
+                    # Créer un pot commun par défaut si aucun n'existe encore
+                    latest_g, _ = create_tricount_group(
+                        prod_db,
+                        title=str(merged_payload.get("group_title") or "Pot commun familial"),
+                        creator=member,
+                        member_ids=[m.id for m in prod_db.query(Member).order_by(Member.id.asc()).all()],
+                        notify_by_email=False,
+                    )
+                target_gid = latest_g.id
             title_val = str(merged_payload.get("title") or "").strip()
             amt = float(merged_payload.get("amount") or 0.0)
-            payer_raw = merged_payload.get("paid_by") or merged_payload.get("paid_by_member_id")
-            payer = (
-                resolve_member_by_id_or_name(
-                    prod_db,
-                    member_id=int(payer_raw) if str(payer_raw or "").isdigit() else None,
-                    member_name=str(payer_raw) if payer_raw and not str(payer_raw).isdigit() else None,
-                )
-                or member
-            )
+            payer_raw = merged_payload.get("paid_by") or merged_payload.get("paid_by_participant_id") or merged_payload.get("paid_by_member_id")
+            payer_p = resolve_group_participant(
+                prod_db,
+                target_gid,
+                participant_id=int(payer_raw) if str(payer_raw or "").isdigit() else None,
+                name=str(payer_raw) if payer_raw and not str(payer_raw).isdigit() else None,
+            ) or resolve_group_participant(prod_db, target_gid, member_id=member.id)
+            group_parts = prod_db.query(TricountParticipant).filter(TricountParticipant.group_id == target_gid).all()
+            if not payer_p and group_parts:
+                payer_p = group_parts[0]
             raw_parts = merged_payload.get("participant_ids") or merged_payload.get("participants")
-            all_members = prod_db.query(Member).order_by(Member.id.asc()).all()
             part_ids: List[int] = []
             if isinstance(raw_parts, list) and raw_parts:
                 for p in raw_parts:
                     if isinstance(p, int) or (isinstance(p, str) and p.strip().isdigit()):
-                        part_ids.append(int(p))
+                        rp = resolve_group_participant(prod_db, target_gid, participant_id=int(p))
+                        if rp:
+                            part_ids.append(rp.id)
                     elif str(p).strip().lower() in ("tous", "tout le monde", "all", "famille"):
-                        part_ids = [m.id for m in all_members]
+                        part_ids = [gp.id for gp in group_parts]
                         break
                     else:
-                        rm = resolve_member_by_id_or_name(prod_db, member_name=str(p))
-                        if rm:
-                            part_ids.append(rm.id)
+                        rp = resolve_group_participant(prod_db, target_gid, name=str(p))
+                        if rp:
+                            part_ids.append(rp.id)
             elif isinstance(raw_parts, str) and raw_parts.strip():
                 if raw_parts.strip().lower() in ("tous", "tout le monde", "all", "famille"):
-                    part_ids = [m.id for m in all_members]
+                    part_ids = [gp.id for gp in group_parts]
                 else:
                     for token in re.split(r"[,;/]+|\bet\b", raw_parts):
-                        rm = resolve_member_by_id_or_name(prod_db, member_name=token.strip())
-                        if rm:
-                            part_ids.append(rm.id)
+                        rp = resolve_group_participant(prod_db, target_gid, name=token.strip())
+                        if rp:
+                            part_ids.append(rp.id)
             if not part_ids:
-                part_ids = [m.id for m in all_members]
+                part_ids = [gp.id for gp in group_parts]
             entry = create_tricount_expense(
                 prod_db,
+                group_id=target_gid,
                 title=title_val,
                 amount=amt,
-                paid_by_member_id=payer.id,
+                paid_by_participant_id=payer_p.id if payer_p else None,
                 participant_ids=part_ids,
                 expense_date=merged_payload.get("expense_date"),
                 reservation_id=merged_payload.get("reservation_id"),
@@ -2989,7 +3101,7 @@ def execute_toaster_action(
             )
             extra_return["tricount_entry_id"] = entry.id
             confirmation_msg = (
-                f"Dépense « {entry.title} » de {amt:.2f} € enregistrée (payée par {format_member_prenom(payer)}, "
+                f"Dépense « {entry.title} » de {amt:.2f} € enregistrée (payée par {payer_p.display_name if payer_p else member_prenom}, "
                 f"partagée entre {len(set(part_ids))} personne(s))."
             )
     else:
@@ -3120,7 +3232,9 @@ def execute_toaster_read_tool(
 
     if tool_name == "read_tricount":
         ensure_tricount_schema_once()
-        return compute_tricount_state(prod_db, active_member_id=member_id)
+        raw_gid = args.get("group_id")
+        gid = int(raw_gid) if raw_gid is not None and str(raw_gid).isdigit() else None
+        return compute_tricount_state(prod_db, active_member_id=member_id, selected_group_id=gid)
 
     if tool_name == "read_my_pending_actions":
         target_member = resolve_member(prod_db, member_id=member_id)
@@ -3618,11 +3732,13 @@ def execute_toaster_read_tool(
             "tricount": {
                 "skill_id": "tricount",
                 "summary": (
-                    "Onglet Comptes (/comptes) : partage des dépenses de séjour entre associés (courses, repas, activités) "
-                    "distinct de la comptabilité officielle de la SCI (Swan / CCA). Utiliser read_tricount pour lire les soldes "
-                    "et remboursements, display_ui_component('tricount_card') pour afficher « qui doit combien à qui » avec les IBAN copiables, "
-                    "et propose_tricount_action pour ajouter une dépense ('add_expense'), enregistrer un remboursement ('settle'), "
-                    "sauvegarder l'IBAN personnel d'un associé ('set_iban') ou supprimer une écriture ('delete_expense')."
+                    "Onglet Tricount (/tricount) : pots communs par séjour ou événement (courses, repas, activités de groupe), "
+                    "strictement distincts de la comptabilité officielle de la SCI (Swan / CCA / factures travaux & matériel). "
+                    "Utiliser read_tricount pour lire les pots communs, soldes, remboursements en attente et effectués, "
+                    "display_ui_component('tricount_card') pour afficher la carte interactive « qui doit combien à qui » avec IBAN copiable et statut « c'est fait / pas encore fait », "
+                    "et propose_tricount_action pour créer un pot commun lié à un séjour ('create_group', envoie un e-mail aux associés concernés uniquement après confirmation), "
+                    "inviter une personne extérieure avec un lien unique ('add_guest'), ajouter une dépense ('add_expense'), "
+                    "marquer un remboursement effectué ('settle') ou non effectué ('unsettle'/'delete_expense'), ou enregistrer son IBAN ('set_iban')."
                 ),
             },
         }
@@ -4040,11 +4156,14 @@ def execute_toaster_read_tool(
 
         if comp_id in ("tricount_card", "tricount", "comptes", "remboursements"):
             ensure_tricount_schema_once()
-            tc = compute_tricount_state(prod_db, active_member_id=member_id)
+            raw_gid = props.get("group_id")
+            gid = int(raw_gid) if raw_gid is not None and str(raw_gid).isdigit() else None
+            tc = compute_tricount_state(prod_db, active_member_id=member_id, selected_group_id=gid)
             ui_payload = {"component_id": "tricount_card", **tc}
             return {
                 "status": "rendered_in_chat",
                 "component_id": "tricount_card",
+                "groups_count": len(tc.get("groups") or []),
                 "settlements_count": len(tc.get("settlements") or []),
                 "expenses_count": tc.get("expenses_count", 0),
                 "_ui_component": ui_payload,
