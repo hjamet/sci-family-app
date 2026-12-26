@@ -85,15 +85,7 @@ def format_iban_display(iban: Optional[str]) -> Optional[str]:
     return " ".join(compact[i : i + 4] for i in range(0, len(compact), 4))
 
 
-def resolve_member_by_id_or_name(
-    db: Session,
-    member_id: Optional[int] = None,
-    member_name: Optional[str] = None,
-) -> Optional[Member]:
-    if member_id is not None:
-        m = db.query(Member).filter(Member.id == int(member_id)).first()
-        if m:
-            return m
+def _match_member_in_list(members: List[Member], member_name: Optional[str]) -> Optional[Member]:
     token = _norm_token(member_name)
     if not token:
         return None
@@ -112,7 +104,6 @@ def resolve_member_by_id_or_name(
     elif token in ("henri", "henri jamet"):
         token = "henri"
 
-    members = db.query(Member).order_by(Member.id.asc()).all()
     for m in members:
         p_norm = _norm_token(clean_display_prenom(m))
         n_norm = _norm_token(clean_display_name(m))
@@ -125,6 +116,21 @@ def resolve_member_by_id_or_name(
         if p_norm and (token.startswith(p_norm) or p_norm in token or token in n_norm):
             return m
     return None
+
+
+def resolve_member_by_id_or_name(
+    db: Session,
+    member_id: Optional[int] = None,
+    member_name: Optional[str] = None,
+) -> Optional[Member]:
+    if member_id is not None:
+        m = db.query(Member).filter(Member.id == int(member_id)).first()
+        if m:
+            return m
+    if not member_name:
+        return None
+    members = db.query(Member).order_by(Member.id.asc()).all()
+    return _match_member_in_list(members, member_name)
 
 
 def _format_reservation_label(res: Optional[Reservation]) -> Optional[str]:
@@ -173,10 +179,11 @@ def extract_reservation_participants(
                 seen_ext.add(key)
                 external_guests.append(clean_tok)
 
+    members_list = members_cache if members_cache is not None else db.query(Member).order_by(Member.id.asc()).all()
     member_ids: List[int] = []
     seen_mids = set()
     for tok in member_tokens:
-        found = resolve_member_by_id_or_name(db, member_name=tok)
+        found = _match_member_in_list(members_list, tok)
         if found and found.id not in seen_mids:
             seen_mids.add(found.id)
             member_ids.append(found.id)
