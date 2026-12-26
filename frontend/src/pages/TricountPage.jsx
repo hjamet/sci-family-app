@@ -963,7 +963,11 @@ export default function TricountPage({ currentUser }) {
                               >
                                 <span className="material-symbols-outlined text-[16px]">check_circle</span>
                                 <span>
-                                  {isSettling ? 'Enregistrement…' : "C'est fait, j'ai remboursé"}
+                                  {isSettling
+                                    ? 'Enregistrement…'
+                                    : isMyDebt
+                                      ? "C'est fait, j'ai remboursé"
+                                      : "C'est fait, remboursé"}
                                 </span>
                               </button>
                             </div>
@@ -1068,7 +1072,7 @@ export default function TricountPage({ currentUser }) {
                     onClick={openExpenseDrawer}
                     className="text-xs font-semibold text-[#1B4D3E] hover:underline cursor-pointer"
                   >
-                    + Ajouter une dépense
+                    Ajouter une dépense
                   </button>
                 </div>
 
