@@ -462,7 +462,9 @@ export default function TricountGroupWorkspace({
                     onClick={() => setManualTab('others')}
                     className="text-xs font-medium text-[#1B4D3E] hover:underline cursor-pointer"
                   >
-                    Consulter les {otherExpenses.length} dépense{otherExpenses.length > 1 ? 's' : ''} des autres ({formatEuro(otherExpensesTotal)})
+                    {otherExpenses.length === 1
+                      ? `Consulter la dépense des autres (${formatEuro(otherExpensesTotal)})`
+                      : `Consulter les ${otherExpenses.length} dépenses des autres (${formatEuro(otherExpensesTotal)})`}
                   </button>
                 )}
               </div>
