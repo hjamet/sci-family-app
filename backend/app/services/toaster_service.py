@@ -2940,6 +2940,18 @@ def execute_toaster_action(
                 for tok in re.split(r"[,;/]+", raw_ext):
                     if tok.strip():
                         ext_guests.append({"name": tok.strip()})
+            raw_init_exp = merged_payload.get("initial_expense")
+            if raw_init_exp is None and merged_payload.get("amount"):
+                try:
+                    amt_val = round(float(str(merged_payload.get("amount")).replace(",", ".")), 2)
+                except (ValueError, TypeError):
+                    amt_val = 0.0
+                if amt_val > 0:
+                    raw_init_exp = {
+                        "title": str(merged_payload.get("expense_title") or "Première dépense").strip(),
+                        "amount": amt_val,
+                        "expense_date": merged_payload.get("expense_date"),
+                    }
             group, email_info = create_tricount_group(
                 prod_db,
                 title=group_title,
@@ -2949,9 +2961,13 @@ def execute_toaster_action(
                 reservation_id=res_id_val,
                 description=merged_payload.get("description"),
                 notify_by_email=bool(merged_payload.get("notify_by_email", True)),
+                initial_expense=raw_init_exp if isinstance(raw_init_exp, dict) else None,
             )
             extra_return["tricount_group_id"] = group.id
             extra_return["email_info"] = email_info
+            init_exp_str = ""
+            if isinstance(raw_init_exp, dict) and float(raw_init_exp.get("amount") or 0.0) > 0:
+                init_exp_str = f" Dépense initiale enregistrée : « {raw_init_exp.get('title') or 'Première dépense'} » ({float(raw_init_exp['amount']):.2f} €)."
             notified_str = (
                 f" Un e-mail a été envoyé à {', '.join(email_info['recipients'])}."
                 if email_info.get("recipients")
@@ -2968,7 +2984,7 @@ def execute_toaster_action(
                     for ep in ext_parts if ep.invite_token
                 )
                 ext_str = f" Liens individuels pour les personnes extérieures : {links_txt}."
-            confirmation_msg = f"Pot commun « {group.title} » créé.{notified_str}{ext_str}"
+            confirmation_msg = f"Pot commun « {group.title} » créé.{init_exp_str}{notified_str}{ext_str}"
         elif op in ("add_guest", "invite_guest", "add_external"):
             raw_gid = merged_payload.get("group_id")
             if not raw_gid or not str(raw_gid).isdigit():

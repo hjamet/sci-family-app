@@ -30,6 +30,12 @@ class ExternalGuestInput(BaseModel):
     email: Optional[str] = Field(default=None, max_length=255)
 
 
+class InitialExpenseInput(BaseModel):
+    title: Optional[str] = Field(default=None, max_length=255)
+    amount: float = Field(..., gt=0)
+    expense_date: Optional[str] = None
+
+
 class TricountGroupCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = Field(default=None, max_length=1000)
@@ -37,6 +43,7 @@ class TricountGroupCreateRequest(BaseModel):
     member_ids: Optional[List[int]] = None
     external_guests: Optional[List[Union[str, ExternalGuestInput]]] = None
     notify_by_email: bool = True
+    initial_expense: Optional[InitialExpenseInput] = None
 
 
 class TricountExpenseCreateRequest(BaseModel):
@@ -114,6 +121,13 @@ def post_tricount_group(
             guests_payload.append({"name": g})
         else:
             guests_payload.append({"name": g.name, "email": g.email})
+    initial_expense_payload: Optional[Dict[str, Any]] = None
+    if body.initial_expense is not None:
+        initial_expense_payload = {
+            "title": body.initial_expense.title,
+            "amount": body.initial_expense.amount,
+            "expense_date": body.initial_expense.expense_date,
+        }
     try:
         group, email_info = create_tricount_group(
             db,
@@ -124,6 +138,7 @@ def post_tricount_group(
             reservation_id=body.reservation_id,
             description=body.description,
             notify_by_email=body.notify_by_email,
+            initial_expense=initial_expense_payload,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

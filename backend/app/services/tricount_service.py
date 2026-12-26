@@ -715,11 +715,13 @@ def create_tricount_group(
     reservation_id: Optional[int] = None,
     description: Optional[str] = None,
     notify_by_email: bool = True,
+    initial_expense: Optional[Dict[str, Any]] = None,
 ) -> Tuple[TricountGroup, Dict[str, Any]]:
     """
     Crée un pot commun (Tricount) lié à un séjour ou un événement, rattache automatiquement
-    les associés SCI sélectionnés et génère un lien d'invitation cryptographique unique par
-    personne extérieure. Envoie ensuite un e-mail sobre aux associés concernés (si activé).
+    les associés SCI sélectionnés, génère un lien d'invitation cryptographique unique par
+    personne extérieure, enregistre le cas échéant la dépense initiale du créateur (partagée
+    entre tous les participants) et envoie un e-mail sobre aux associés concernés (si activé).
     """
     res_obj = None
     if reservation_id is not None:
@@ -732,6 +734,25 @@ def create_tricount_group(
         clean_title = _format_reservation_label(res_obj) or "Séjour au Domaine"
     if not clean_title:
         raise ValueError("Indiquez un nom pour ce pot commun (ex. Week-end de Pâques).")
+
+    parsed_init_expense: Optional[Dict[str, Any]] = None
+    if initial_expense is not None:
+        raw_amt = initial_expense.get("amount")
+        try:
+            init_amt = round(float(raw_amt or 0.0), 2)
+        except (ValueError, TypeError):
+            raise ValueError("Le montant de la première dépense est invalide.")
+        if init_amt <= 0:
+            raise ValueError("Le montant de la première dépense doit être strictement supérieur à 0 €.")
+        init_title = str(initial_expense.get("title") or "").strip()[:255] or "Première dépense"
+        init_date = str(initial_expense.get("expense_date") or datetime.utcnow().strftime("%Y-%m-%d")).strip()[:10]
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", init_date):
+            init_date = datetime.utcnow().strftime("%Y-%m-%d")
+        parsed_init_expense = {
+            "title": init_title,
+            "amount": init_amt,
+            "expense_date": init_date,
+        }
 
     members = db.query(Member).order_by(Member.id.asc()).all()
     members_by_id = {m.id: m for m in members}
@@ -747,6 +768,10 @@ def create_tricount_group(
         selected_mids, auto_guests = extract_reservation_participants(db, res_obj, members_cache=members)
         if external_guests is None and auto_guests:
             external_guests = [{"name": g} for g in auto_guests]
+
+    # Si une première dépense est déclarée par le créateur, garantir sa présence comme payeur
+    if parsed_init_expense is not None and creator.id in members_by_id and creator.id not in selected_mids:
+        selected_mids.insert(0, creator.id)
 
     # S'assurer qu'au moins le créateur est inclus si aucun membre sélectionné
     if not selected_mids and not external_guests:
@@ -814,6 +839,31 @@ def create_tricount_group(
         db.add(p)
         created_parts.append(p)
 
+    db.flush()
+
+    if parsed_init_expense is not None:
+        creator_part = next((p for p in created_parts if p.member_id == creator.id), None)
+        if not creator_part:
+            raise ValueError("Impossible d'associer la première dépense au créateur du pot commun.")
+        all_pids = sorted(p.id for p in created_parts)
+        legacy_mids = [p.member_id for p in created_parts if p.member_id is not None]
+        init_entry = TricountExpense(
+            group_id=group.id,
+            title=parsed_init_expense["title"],
+            amount=parsed_init_expense["amount"],
+            expense_date=parsed_init_expense["expense_date"],
+            paid_by_member_id=creator.id,
+            paid_by_participant_id=creator_part.id,
+            participants_json=json.dumps(legacy_mids),
+            participant_ids_json=json.dumps(all_pids),
+            entry_type="expense",
+            reservation_id=res_obj.id if res_obj else None,
+            created_by_member_id=creator.id,
+            created_by_participant_id=creator_part.id,
+            created_at=datetime.utcnow(),
+        )
+        db.add(init_entry)
+
     db.commit()
     db.refresh(group)
 
@@ -843,6 +893,7 @@ def create_tricount_group(
                     participants_names=all_part_names,
                     external_guests_names=[g["name"] for g in clean_ext_guests],
                     recipient_names=recipient_names,
+                    initial_expense=parsed_init_expense,
                 )
                 group.email_notified_at = datetime.utcnow()
                 db.commit()

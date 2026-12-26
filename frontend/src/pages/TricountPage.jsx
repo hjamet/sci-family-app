@@ -81,6 +81,8 @@ export default function TricountPage({ currentUser }) {
   const [groupMemberIds, setGroupMemberIds] = useState([]);
   const [groupExtGuests, setGroupExtGuests] = useState([]); // [{ name }]
   const [groupExtInput, setGroupExtInput] = useState('');
+  const [groupInitAmount, setGroupInitAmount] = useState('');
+  const [groupInitTitle, setGroupInitTitle] = useState('');
   const [groupSaving, setGroupSaving] = useState(false);
   const [groupError, setGroupError] = useState(null);
 
@@ -242,6 +244,8 @@ export default function TricountPage({ currentUser }) {
     setGroupMemberIds(activeMemberId ? [Number(activeMemberId)] : members.map((m) => m.id));
     setGroupExtGuests([]);
     setGroupExtInput('');
+    setGroupInitAmount('');
+    setGroupInitTitle('');
     setGroupError(null);
     setIsCreateGroupOpen(true);
   };
@@ -308,6 +312,25 @@ export default function TricountPage({ currentUser }) {
     [selectedGroupMemberObjs, activeMemberId]
   );
 
+  const parsedInitAmount = Number(String(groupInitAmount).replace(',', '.'));
+  const hasValidInitAmount =
+    groupInitAmount.trim() !== '' && Number.isFinite(parsedInitAmount) && parsedInitAmount > 0;
+  const effectiveDraftMemberIds = useMemo(() => {
+    if (
+      hasValidInitAmount &&
+      activeMemberId != null &&
+      !groupMemberIds.includes(Number(activeMemberId))
+    ) {
+      return [Number(activeMemberId), ...groupMemberIds];
+    }
+    return groupMemberIds;
+  }, [hasValidInitAmount, activeMemberId, groupMemberIds]);
+  const draftParticipantsCount = effectiveDraftMemberIds.length + groupExtGuests.length;
+  const initSharePerPerson =
+    hasValidInitAmount && draftParticipantsCount > 0
+      ? parsedInitAmount / draftParticipantsCount
+      : null;
+
   const handleCreateGroup = async (e) => {
     e.preventDefault();
     setGroupError(null);
@@ -320,14 +343,26 @@ export default function TricountPage({ currentUser }) {
       setGroupError('Sélectionnez au moins un participant.');
       return;
     }
+    let initialExpensePayload = null;
+    if (groupInitAmount.trim() !== '') {
+      if (!Number.isFinite(parsedInitAmount) || parsedInitAmount <= 0) {
+        setGroupError('Indiquez un montant valide supérieur à 0 € pour votre première dépense.');
+        return;
+      }
+      initialExpensePayload = {
+        amount: Math.round(parsedInitAmount * 100) / 100,
+        title: groupInitTitle.trim() || 'Première dépense',
+      };
+    }
     try {
       setGroupSaving(true);
       const res = await createTricountGroup({
         title: cleanTitle,
         reservation_id: groupStayId ? Number(groupStayId) : null,
-        member_ids: groupMemberIds,
+        member_ids: effectiveDraftMemberIds,
         external_guests: groupExtGuests,
         notify_by_email: true,
+        ...(initialExpensePayload ? { initial_expense: initialExpensePayload } : {}),
       });
       const nextState = res?.state;
       if (nextState) {
@@ -338,10 +373,13 @@ export default function TricountPage({ currentUser }) {
       }
       setIsCreateGroupOpen(false);
       const emailed = res?.email_info?.recipients || [];
+      const initNote = initialExpensePayload
+        ? ` avec votre dépense de ${formatEuro(initialExpensePayload.amount)}`
+        : '';
       setSuccessBanner(
         emailed.length > 0
-          ? `Pot commun « ${cleanTitle} » créé — e-mail d'invitation envoyé à ${emailed.join(', ')}.`
-          : `Pot commun « ${cleanTitle} » créé.`
+          ? `Pot commun « ${cleanTitle} » créé${initNote} — e-mail d'invitation envoyé à ${emailed.join(', ')}.`
+          : `Pot commun « ${cleanTitle} » créé${initNote}.`
       );
     } catch (err) {
       setGroupError(err.message || 'Erreur lors de la création du pot commun.');
@@ -1424,6 +1462,55 @@ export default function TricountPage({ currentUser }) {
                         </span>
                       ))}
                     </div>
+                  )}
+                </div>
+
+                {/* Première dépense facultative dès l'ouverture */}
+                <div className="pt-4 border-t border-[#E6DFD2] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium uppercase tracking-wider text-[#6B655D]">
+                      Ma première dépense (facultatif)
+                    </span>
+                    {initSharePerPerson != null && (
+                      <span className="font-mono text-xs text-[#1B4D3E] tabular-nums">
+                        {formatEuro(initSharePerPerson)} / pers.
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+                    <div className="sm:col-span-2">
+                      <label htmlFor="tricount-group-init-amount" className="sr-only">
+                        Montant payé (€)
+                      </label>
+                      <input
+                        id="tricount-group-init-amount"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={groupInitAmount}
+                        onChange={(e) => setGroupInitAmount(e.target.value)}
+                        placeholder="Montant (€)"
+                        className="w-full px-3 py-2 rounded-[6px] border border-[#D6CEBE] bg-white font-mono text-sm text-[#1E1C1A] placeholder:text-[#A39C91] focus:outline-none focus:border-[#1B4D3E]"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label htmlFor="tricount-group-init-title" className="sr-only">
+                        Intitulé de la dépense
+                      </label>
+                      <input
+                        id="tricount-group-init-title"
+                        type="text"
+                        value={groupInitTitle}
+                        onChange={(e) => setGroupInitTitle(e.target.value)}
+                        placeholder="Intitulé (ex. Courses, repas…)"
+                        className="w-full px-3 py-2 rounded-[6px] border border-[#D6CEBE] bg-white text-sm text-[#1E1C1A] placeholder:text-[#A39C91] focus:outline-none focus:border-[#1B4D3E]"
+                      />
+                    </div>
+                  </div>
+                  {hasValidInitAmount && (
+                    <p className="text-xs text-[#535B55]">
+                      Payé par <span className="font-medium text-[#1E1C1A]">{activeMember?.prenom || 'moi'}</span> et partagé immédiatement entre les {draftParticipantsCount} participant{draftParticipantsCount > 1 ? 's' : ''}.
+                    </p>
                   )}
                 </div>
 

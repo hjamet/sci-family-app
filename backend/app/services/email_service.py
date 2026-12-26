@@ -2425,6 +2425,7 @@ def send_tricount_created_email(
     participants_names: Optional[List[str]] = None,
     external_guests_names: Optional[List[str]] = None,
     recipient_names: Optional[List[str]] = None,
+    initial_expense: Optional[Dict[str, Any]] = None,
 ) -> dict:
     """
     Envoie un e-mail sobre aux associés concernés lors de la création confirmée d'un nouveau
@@ -2446,6 +2447,14 @@ def send_tricount_created_email(
         if all_parts
         else ""
     )
+    init_exp_row = ""
+    if isinstance(initial_expense, dict) and float(initial_expense.get("amount") or 0.0) > 0:
+        exp_title = escape_html_text(str(initial_expense.get("title") or "Première dépense"))
+        exp_amt_str = escape_html_text(format_eur_fr(initial_expense.get("amount")))
+        init_exp_row = (
+            f'<p style="margin: 8px 0 0 0;"><strong>Première dépense :</strong> '
+            f'{exp_title} — <strong>{exp_amt_str}</strong> (payée par {safe_creator})</p>'
+        )
     ext_note = (
         f'<p style="margin: 12px 0 0 0; font-size: 13px; color: #535B55;">'
         f'Personnes extérieures incluses ({escape_html_text(", ".join(ext_parts))}) : '
@@ -2461,6 +2470,7 @@ def send_tricount_created_email(
         <p style="margin: 0 0 8px 0; font-size: 16px; font-weight: 700; color: #153C30;">{safe_title}</p>
         {stay_row}
         {parts_row}
+        {init_exp_row}
     </div>
     <p>Vous pouvez dès maintenant y ajouter vos courses, repas et autres frais communs, puis suivre en un coup d'œil qui doit rembourser qui.</p>
     {ext_note}

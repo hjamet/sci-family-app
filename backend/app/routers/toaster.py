@@ -599,8 +599,8 @@ TOASTER_FUNCTION_DECLARATIONS: List[Dict[str, Any]] = [
                     "description": "Pour create_group : prénoms/noms des personnes extérieures à inclure (chacune recevra un lien d'invitation unique).",
                 },
                 "guest_name": {"type": "STRING", "description": "Pour add_guest : prénom/nom de la personne extérieure à inviter."},
-                "title": {"type": "STRING", "description": "Intitulé court de la dépense (add_expense) ou titre du pot commun (create_group)."},
-                "amount": {"type": "NUMBER", "description": "Montant en euros (> 0). Requis pour add_expense et settle."},
+                "title": {"type": "STRING", "description": "Intitulé court de la dépense (add_expense, ou première dépense facultative lors d'un create_group si group_title est aussi fourni) ou titre du pot commun (create_group)."},
+                "amount": {"type": "NUMBER", "description": "Montant en euros (> 0). Requis pour add_expense et settle ; facultatif sur create_group pour enregistrer directement la première dépense payée par le créateur."},
                 "paid_by": {"type": "STRING", "description": "Prénom/nom du participant (associé ou invité extérieur) qui a payé (défaut : associé connecté)."},
                 "participants": {
                     "type": "ARRAY",
@@ -1695,6 +1695,25 @@ def _build_action_card(
             if not ext_list and matched_res:
                 ext_list = list(matched_res.get("external_guests") or [])
 
+            raw_init_amt = args.get("amount")
+            init_exp_payload = None
+            if raw_init_amt is not None and str(raw_init_amt).strip() != "":
+                try:
+                    parsed_amt = round(float(str(raw_init_amt).replace(",", ".")), 2)
+                except (ValueError, TypeError):
+                    parsed_amt = 0.0
+                if parsed_amt > 0:
+                    init_exp_title = str(
+                        args.get("expense_title")
+                        or (args.get("title") if args.get("group_title") else "")
+                        or "Première dépense"
+                    ).strip()
+                    init_exp_payload = {
+                        "title": init_exp_title,
+                        "amount": parsed_amt,
+                        "expense_date": expense_date,
+                    }
+
             if raw_title:
                 deduced.append({"key": "group_title", "label": "Nom du pot commun", "value": raw_title, "raw_value": raw_title})
             else:
@@ -1705,6 +1724,13 @@ def _build_action_card(
             deduced.append({"key": "participants", "label": "Associés participants", "value": ", ".join(parts_list), "raw_value": parts_list})
             if ext_list:
                 deduced.append({"key": "external_guests", "label": "Personnes extérieures (liens uniques)", "value": ", ".join(ext_list), "raw_value": ext_list})
+            if init_exp_payload:
+                deduced.append({
+                    "key": "initial_expense",
+                    "label": "Première dépense",
+                    "value": f"{init_exp_payload['title']} — {init_exp_payload['amount']:.2f} € (payée par {member_prenom})",
+                    "raw_value": init_exp_payload,
+                })
             other_recipients = [p for p in parts_list if p.lower() != member_prenom.lower()]
             deduced.append({
                 "key": "email_notice",
@@ -1728,6 +1754,7 @@ def _build_action_card(
                     "reservation_id": matched_res["id"] if matched_res else None,
                     "participants": parts_list,
                     "external_guests": ext_list,
+                    "initial_expense": init_exp_payload,
                     "notify_by_email": True,
                 },
             }
