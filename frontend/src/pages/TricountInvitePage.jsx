@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useParams } from 'react-router-dom';
 import PageHeroBanner, { HeroActionButton } from '../components/common/PageHeroBanner';
 import {
@@ -468,14 +469,16 @@ export default function TricountInvitePage() {
       </div>
 
       {/* Tiroir Nouvelle dépense (invité extérieur) */}
-      {isExpenseOpen && group && (
-        <div
-          className="fixed inset-0 z-[70] flex justify-end bg-[#1E1C1A]/25"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsExpenseOpen(false);
-          }}
-        >
-          <div className="w-full max-w-md bg-[#FAF8F2] border-l border-[#D6CEBE] h-full flex flex-col">
+      {isExpenseOpen &&
+        group &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[70] flex justify-end bg-[#1E1C1A]/35 backdrop-blur-[1px]"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setIsExpenseOpen(false);
+            }}
+          >
+            <div className="w-full max-w-md bg-[#FAF8F2] border-l border-[#D6CEBE] h-full flex flex-col shadow-2xl">
             <div className="px-6 pt-5 pb-4 border-b border-[#E6DFD2] flex items-center justify-between">
               <h2 className="font-serif text-2xl font-semibold text-[#153C30]">
                 Nouvelle dépense
@@ -589,7 +592,8 @@ export default function TricountInvitePage() {
               </button>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

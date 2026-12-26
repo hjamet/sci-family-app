@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   fetchDocumentCategories,
   createDocumentCategory,
@@ -292,35 +293,38 @@ export default function UploadDocumentModal({
 
   if (!isOpen) return null;
 
-  return (
+  return createPortal(
     <div
       id="modal-upload-document"
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-[70] bg-inverse-surface/50 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-150"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !isSubmittingUpload) onClose();
+      }}
+      className="fixed inset-0 z-[70] bg-[#1E1C1A]/45 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-6 animate-in fade-in duration-150"
     >
-      <div className="bg-surface-container-lowest w-full max-w-lg rounded-2xl shadow-[0_20px_48px_-12px_rgba(15,23,42,0.25)] border border-border-subtle relative flex flex-col max-h-[92vh] overflow-hidden">
+      <div className="bg-[#FAF8F2] w-full max-w-3xl rounded-2xl shadow-[0_20px_48px_-12px_rgba(15,23,42,0.28)] border border-[#D6CEBE] relative flex flex-col max-h-[92dvh] overflow-hidden">
         
         {/* En-tête de la modale */}
-        <div className="flex items-center justify-between p-4 sm:p-5 border-b border-border-subtle shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-full bg-sage-soft flex items-center justify-center text-primary shrink-0">
+        <div className="flex items-center justify-between gap-3 px-4 py-3.5 sm:px-6 sm:py-4 border-b border-[#E6DFD2] bg-[#F5F1E7] shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#E5EFE9] border border-[#C5D8CD] flex items-center justify-center text-[#1B4D3E] shrink-0">
               <span className="material-symbols-outlined text-[22px]">
                 {isInvoiceMode ? 'receipt_long' : 'upload_file'}
               </span>
             </div>
-            <div>
-              <h3 className="font-headline-sm text-base sm:text-lg text-forest-deep font-bold">
+            <div className="min-w-0">
+              <h3 className="font-serif text-lg sm:text-xl text-[#153C30] font-semibold leading-tight truncate">
                 {isInvoiceMode ? 'Déposer une facture' : 'Déposer un document'}
               </h3>
-              <p className="font-body-md text-xs text-on-surface-variant">
+              <p className="text-xs text-[#6B655D] mt-0.5 truncate">
                 {isInvoiceMode
-                  ? "Dépôt d'une facture à régler par la SCI ou d'une avance de frais"
+                  ? "Facture à régler par la SCI ou avance de frais d'un associé"
                   : targetTaskId
                   ? `Indexation et association à la tâche #${targetTaskId}`
                   : targetProjectId
                   ? `Indexation et association au scrutin`
-                  : "Dépôt dans l'espace documentaire de la SCI"}
+                  : "Archivage dans l'espace documentaire de la SCI"}
               </p>
             </div>
           </div>
@@ -328,7 +332,8 @@ export default function UploadDocumentModal({
             id="btn-close-upload-modal"
             type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-full hover:bg-surface-container text-on-surface-variant flex items-center justify-center transition-all cursor-pointer"
+            aria-label="Fermer"
+            className="w-9 h-9 rounded-full hover:bg-[#E7E1D3] text-[#6B655D] hover:text-[#1E1C1A] flex items-center justify-center transition-colors shrink-0 cursor-pointer"
           >
             <span className="material-symbols-outlined text-[20px]">close</span>
           </button>
@@ -337,17 +342,17 @@ export default function UploadDocumentModal({
         {/* Formulaire d'upload avec corps scrollable et pied fixe */}
         <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
           
-          <div className="overflow-y-auto p-4 sm:p-5 space-y-4 flex-1">
+          <div className="overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 space-y-4 sm:space-y-5 flex-1">
             {/* Sélecteur rapide Type de dépôt (Document administratif vs Facture/Dépense) */}
             {!targetTaskId && !targetProjectId && (
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-surface-container-low border border-border-subtle">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1 rounded-xl bg-[#EFECE2] border border-[#D6CEBE]">
                 <button
                   type="button"
                   onClick={() => setActiveMode('document')}
-                  className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                     !isInvoiceMode
-                      ? 'bg-primary text-white shadow-xs'
-                      : 'text-on-surface-variant hover:text-on-surface'
+                      ? 'bg-[#1B4D3E] text-[#FAF8F2] shadow-xs'
+                      : 'text-[#535B55] hover:text-[#1E1C1A]'
                   }`}
                 >
                   <span className="material-symbols-outlined text-[16px]">folder_open</span>
@@ -356,10 +361,10 @@ export default function UploadDocumentModal({
                 <button
                   type="button"
                   onClick={() => setActiveMode('invoice')}
-                  className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                     isInvoiceMode
-                      ? 'bg-primary text-white shadow-xs'
-                      : 'text-on-surface-variant hover:text-on-surface'
+                      ? 'bg-[#1B4D3E] text-[#FAF8F2] shadow-xs'
+                      : 'text-[#535B55] hover:text-[#1E1C1A]'
                   }`}
                 >
                   <span className="material-symbols-outlined text-[16px]">receipt_long</span>
@@ -368,9 +373,9 @@ export default function UploadDocumentModal({
               </div>
             )}
 
-            {/* Zone Drag & Drop */}
+            {/* Zone Drag & Drop compacte horizontale sur desktop, empilée sur mobile */}
             <div>
-              <label className="block font-label-md text-xs font-bold text-on-surface mb-1.5">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-[#6B655D] mb-1.5">
                 Fichier (PDF ou image) *
               </label>
               <div
@@ -399,22 +404,33 @@ export default function UploadDocumentModal({
                   }
                 }}
                 onClick={() => fileDropInputRef.current?.click()}
-                className={`border-2 border-dashed rounded-DEFAULT p-space-md flex flex-col items-center justify-center text-center cursor-pointer transition-all ${
+                className={`border-2 border-dashed rounded-xl px-4 py-3.5 sm:py-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left cursor-pointer transition-all ${
                   isDraggingFile
-                    ? 'border-primary bg-primary/5 ring-2 ring-primary/20'
+                    ? 'border-[#1B4D3E] bg-[#E5EFE9]/60 ring-2 ring-[#1B4D3E]/20'
                     : uploadFile
-                    ? 'border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20'
-                    : 'border-border-subtle hover:border-primary bg-surface-container-low'
+                    ? 'border-[#1B4D3E]/60 bg-[#E5EFE9]/50'
+                    : 'border-[#CFC6B4] hover:border-[#1B4D3E] bg-white'
                 }`}
               >
-                <span className={`material-symbols-outlined text-[36px] mb-1 ${uploadFile ? 'text-emerald-600' : 'text-primary'}`}>
-                  {uploadFile ? 'task' : 'cloud_upload'}
-                </span>
-                <span className="font-label-md text-sm text-on-surface font-semibold">
-                  {uploadedFileName ? uploadedFileName : "Glissez votre document ici ou parcourez vos dossiers"}
-                </span>
-                <span className="font-body-md text-xs text-on-surface-variant mt-0.5">
-                  {uploadFile ? "Fichier sélectionné prêt pour l'envoi" : "Format PDF recommandé, scan ou photo (Max 25 Mo)"}
+                <div className="flex flex-col sm:flex-row items-center gap-3 min-w-0">
+                  <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${uploadFile ? 'bg-[#1B4D3E] text-white' : 'bg-[#EFECE2] text-[#1B4D3E]'}`}>
+                    <span className="material-symbols-outlined text-[22px]">
+                      {uploadFile ? 'task' : 'cloud_upload'}
+                    </span>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm text-[#1E1C1A] font-semibold truncate max-w-[260px] sm:max-w-md">
+                      {uploadedFileName ? uploadedFileName : "Glissez votre document ici ou parcourez vos fichiers"}
+                    </div>
+                    <div className="text-xs text-[#6B655D] mt-0.5">
+                      {uploadFile
+                        ? `${(uploadFile.size / 1024 < 1024 ? `${Math.max(1, Math.round(uploadFile.size / 1024))} Ko` : `${(uploadFile.size / (1024 * 1024)).toFixed(1)} Mo`)} · Prêt pour l'envoi`
+                        : "PDF recommandé, scan ou photo · Jusqu'à 25 Mo"}
+                    </div>
+                  </div>
+                </div>
+                <span className="px-3 py-1.5 rounded-[6px] bg-[#EFECE2] border border-[#D6CEBE] text-xs font-semibold text-[#153C30] shrink-0">
+                  {uploadFile ? 'Changer' : 'Parcourir'}
                 </span>
                 <input
                   ref={fileDropInputRef}
@@ -454,148 +470,155 @@ export default function UploadDocumentModal({
               )}
             </div>
 
-            {/* Champ 1 : Organisme */}
-            <div>
-              <label htmlFor="modal-doc-organisme-input" className="block font-label-md text-xs font-bold text-on-surface mb-1">
-                1. Organisme émetteur ou destinataire *
-              </label>
-              <input
-                id="modal-doc-organisme-input"
-                type="text"
-                required
-                placeholder="Ex : Engie, Notaire, Enedis, Artisans, AXA, SCI..."
-                value={uploadOrganisme}
-                onChange={(e) => setUploadOrganisme(e.target.value)}
-                className="w-full h-[48px] px-4 bg-surface-container-lowest border-2 border-border-subtle rounded-DEFAULT font-body-md text-sm text-on-surface focus:outline-none focus:border-primary focus:ring-4 focus:ring-primary/10 transition-all"
-              />
-            </div>
+            {/* Grille 2 colonnes sur desktop (1 colonne sur mobile) : Organisme + Titre */}
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label htmlFor="modal-doc-organisme-input" className="block text-xs font-semibold uppercase tracking-wider text-[#6B655D] mb-1.5">
+                    1. Organisme émetteur *
+                  </label>
+                  <input
+                    id="modal-doc-organisme-input"
+                    type="text"
+                    required
+                    placeholder="Ex : Bompais, EDF, Declercq, Notaire..."
+                    value={uploadOrganisme}
+                    onChange={(e) => setUploadOrganisme(e.target.value)}
+                    className="w-full h-11 px-3.5 bg-white border border-[#D6CEBE] rounded-lg text-sm text-[#1E1C1A] placeholder:text-[#A39C91] focus:outline-none focus:border-[#1B4D3E] focus:ring-2 focus:ring-[#1B4D3E]/15 transition-all"
+                  />
+                </div>
 
-            {/* Champ 2 : Titre du document */}
-            <div>
-              <label htmlFor="modal-doc-title-input" className="block font-label-md text-xs font-bold text-on-surface mb-1">
-                2. Titre du document *
-              </label>
-              <input
-                id="modal-doc-title-input"
-                type="text"
-                required
-                placeholder="Ex : Facture entretien chaudière, Devis toiture, Extrait RNE..."
-                value={uploadTitle}
-                onChange={(e) => setUploadTitle(e.target.value)}
-                className="w-full h-[48px] px-4 bg-surface-container-lowest border-2 border-border-subtle rounded-DEFAULT font-body-md text-sm text-on-surface focus:outline-none focus:border-primary focus:ring-4 focus:ring-primary/10 transition-all"
-              />
-            </div>
+                <div>
+                  <label htmlFor="modal-doc-title-input" className="block text-xs font-semibold uppercase tracking-wider text-[#6B655D] mb-1.5">
+                    2. Titre du document *
+                  </label>
+                  <input
+                    id="modal-doc-title-input"
+                    type="text"
+                    required
+                    placeholder="Ex : Facture entretien chaudière, Devis..."
+                    value={uploadTitle}
+                    onChange={(e) => setUploadTitle(e.target.value)}
+                    className="w-full h-11 px-3.5 bg-white border border-[#D6CEBE] rounded-lg text-sm text-[#1E1C1A] placeholder:text-[#A39C91] focus:outline-none focus:border-[#1B4D3E] focus:ring-2 focus:ring-[#1B4D3E]/15 transition-all"
+                  />
+                </div>
+              </div>
 
-            {/* Champ 3 : Calcul automatique du Nom Standardisé en direct */}
-            <div className="p-3 bg-surface-container-low rounded-DEFAULT border border-border-subtle text-xs space-y-1">
-              <div className="flex items-center justify-between text-slate-500 font-medium">
-                <span>Nom de fichier standardisé :</span>
-                <span className="font-mono text-[10px] text-primary bg-white px-2 py-0.5 rounded border border-border-subtle font-bold">
+              {/* Aperçu compact du nom d'archive */}
+              <div className="px-3 py-2 bg-[#EFECE2]/75 rounded-lg border border-[#DFD8C8] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[#6B655D] shrink-0">Nom d'archive :</span>
+                  <span className="font-mono font-semibold text-[#153C30] break-all">
+                    {canonicalFileName}
+                  </span>
+                </div>
+                <span className="font-mono text-[10px] text-[#6B655D] bg-white px-2 py-0.5 rounded border border-[#DFD8C8] shrink-0 hidden sm:inline">
                   ORGANISME MMAAAA Titre.ext
                 </span>
               </div>
-              <div className="font-mono text-xs sm:text-sm font-bold text-forest-deep break-all">
-                {canonicalFileName}
-              </div>
             </div>
 
-            {/* Section Qui a payé ? & Montant (Exclusivement en mode facture - Annotation A4/A5) */}
+            {/* Section Qui a payé ? & Montant (Exclusivement en mode facture) */}
             {isInvoiceMode && (
-              <div className="p-3.5 bg-surface-container-low rounded-DEFAULT border border-border-subtle space-y-3">
-                <label className="block font-label-md text-xs font-bold text-on-surface">
-                  Qui a payé ? *
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPayerType('sci')}
-                    className={`p-3 rounded-lg border text-left flex items-start gap-2.5 transition-all cursor-pointer ${
-                      payerType === 'sci'
-                        ? 'border-primary bg-primary/5 ring-1 ring-primary'
-                        : 'border-border-subtle hover:border-slate-300 bg-surface-container-lowest'
-                    }`}
-                  >
-                    <span className={`material-symbols-outlined text-[20px] ${payerType === 'sci' ? 'text-primary' : 'text-slate-400'}`}>
-                      account_balance
-                    </span>
-                    <div>
-                      <div className={`text-xs font-bold ${payerType === 'sci' ? 'text-primary' : 'text-slate-700'}`}>
-                        La SCI doit payer
-                      </div>
-                      <div className="text-[11px] text-on-surface-variant">
-                        Facture à régler par la SCI
-                      </div>
-                    </div>
-                  </button>
+              <div className="p-3.5 sm:p-4 bg-[#F5F1E7] rounded-xl border border-[#D6CEBE] space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-start">
+                  <div className="md:col-span-8 space-y-1.5">
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-[#6B655D]">
+                      Qui a payé ? *
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setPayerType('sci')}
+                        className={`p-3 rounded-lg border text-left flex items-start gap-2.5 transition-all cursor-pointer ${
+                          payerType === 'sci'
+                            ? 'border-[#1B4D3E] bg-[#E5EFE9]/70 ring-1 ring-[#1B4D3E]'
+                            : 'border-[#D6CEBE] hover:border-[#1B4D3E]/50 bg-white'
+                        }`}
+                      >
+                        <span className={`material-symbols-outlined text-[20px] shrink-0 mt-0.5 ${payerType === 'sci' ? 'text-[#1B4D3E]' : 'text-[#8C857B]'}`}>
+                          account_balance
+                        </span>
+                        <div className="min-w-0">
+                          <div className={`text-xs font-bold ${payerType === 'sci' ? 'text-[#153C30]' : 'text-[#1E1C1A]'}`}>
+                            La SCI doit payer
+                          </div>
+                          <div className="text-[11px] text-[#6B655D] leading-snug mt-0.5">
+                            Facture à régler par la SCI
+                          </div>
+                        </div>
+                      </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setPayerType('member')}
-                    className={`p-3 rounded-lg border text-left flex items-start gap-2.5 transition-all cursor-pointer ${
-                      payerType === 'member'
-                        ? 'border-emerald-600 bg-emerald-50/60 dark:bg-emerald-950/20 ring-1 ring-emerald-600'
-                        : 'border-border-subtle hover:border-slate-300 bg-surface-container-lowest'
-                    }`}
-                  >
-                    <span className={`material-symbols-outlined text-[20px] ${payerType === 'member' ? 'text-emerald-700' : 'text-slate-400'}`}>
-                      receipt_long
-                    </span>
-                    <div>
-                      <div className={`text-xs font-bold ${payerType === 'member' ? 'text-emerald-700' : 'text-slate-700'}`}>
-                        J'ai payé moi-même
-                      </div>
-                      <div className="text-[11px] text-on-surface-variant">
-                        Avance de frais à vous créditer
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPayerType('member')}
+                        className={`p-3 rounded-lg border text-left flex items-start gap-2.5 transition-all cursor-pointer ${
+                          payerType === 'member'
+                            ? 'border-[#1B4D3E] bg-[#E5EFE9]/70 ring-1 ring-[#1B4D3E]'
+                            : 'border-[#D6CEBE] hover:border-[#1B4D3E]/50 bg-white'
+                        }`}
+                      >
+                        <span className={`material-symbols-outlined text-[20px] shrink-0 mt-0.5 ${payerType === 'member' ? 'text-[#1B4D3E]' : 'text-[#8C857B]'}`}>
+                          receipt_long
+                        </span>
+                        <div className="min-w-0">
+                          <div className={`text-xs font-bold ${payerType === 'member' ? 'text-[#153C30]' : 'text-[#1E1C1A]'}`}>
+                            J'ai payé moi-même
+                          </div>
+                          <div className="text-[11px] text-[#6B655D] leading-snug mt-0.5">
+                            Avance de frais à créditer
+                          </div>
+                        </div>
+                      </button>
                     </div>
-                  </button>
-                </div>
+                  </div>
 
-                <div className="pt-2 border-t border-border-subtle/60 space-y-2 animate-in fade-in duration-150">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      {payerType === 'member' ? 'Montant avancé (€) *' : 'Montant de la facture à régler (€) *'}
+                  <div className="md:col-span-4 space-y-1.5">
+                    <label htmlFor="modal-invoice-amount-input" className="block text-xs font-semibold uppercase tracking-wider text-[#6B655D]">
+                      {payerType === 'member' ? 'Montant avancé (€) *' : 'Montant (€) *'}
                     </label>
                     <div className="relative">
                       <input
+                        id="modal-invoice-amount-input"
                         type="number"
                         step="0.01"
                         min="0.01"
                         required={isInvoiceMode}
-                        placeholder={payerType === 'member' ? "Ex : 45.50" : "Ex : 120.00"}
+                        placeholder={payerType === 'member' ? "45.50" : "120.00"}
                         value={advanceAmount}
                         onChange={(e) => setAdvanceAmount(e.target.value)}
-                        className="w-full h-11 px-3 pr-8 bg-surface-container-lowest border-2 border-border-subtle rounded-DEFAULT font-body-md text-sm text-on-surface focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20"
+                        className="w-full h-[58px] px-3.5 pr-9 bg-white border border-[#D6CEBE] rounded-lg font-mono text-base font-semibold text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E] focus:ring-2 focus:ring-[#1B4D3E]/15"
                       />
-                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-400">
+                      <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-sm font-mono font-bold text-[#6B655D]">
                         €
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-500 mt-1">
-                      {payerType === 'member'
-                        ? "Une tâche de validation sera automatiquement assignée à Henri, et le montant crédité sur votre trésorerie SCI dès validation."
-                        : "Cette facture apparaîtra dans vos factures à revoir et une tâche de règlement sera assignée au coordinateur (Henri)."}
-                    </p>
                   </div>
                 </div>
+
+                <p className="text-[11px] text-[#6B655D] pt-2 border-t border-[#E6DFD2]">
+                  {payerType === 'member'
+                    ? "Une tâche de validation est assignée à Henri, puis le montant est crédité sur votre trésorerie SCI."
+                    : "La facture apparaît dans les factures à revoir et une tâche de règlement est assignée au coordinateur."}
+                </p>
               </div>
             )}
 
-            {/* Sélecteur Multi-Tags & Création de Catégorie (Annotation 2) */}
+            {/* Sélecteur Multi-Tags & Création de Catégorie */}
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label htmlFor="modal-doc-tags-select" className="font-label-md text-xs font-bold text-on-surface">
+                <label htmlFor="modal-doc-tags-select" className="text-xs font-semibold uppercase tracking-wider text-[#6B655D]">
                   Étiquettes &amp; Catégories d'archive *
                 </label>
                 <button
                   type="button"
                   onClick={() => setIsNewCategoryOpen(!isNewCategoryOpen)}
-                  className="text-xs text-primary hover:text-forest-deep font-bold inline-flex items-center gap-1 cursor-pointer"
+                  className="text-xs text-[#1B4D3E] hover:text-[#153C30] font-semibold inline-flex items-center gap-1 cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-[16px]">
                     {isNewCategoryOpen ? 'remove_circle' : 'add_circle'}
                   </span>
-                  <span>{isNewCategoryOpen ? 'Masquer' : '+ Nouvelle catégorie'}</span>
+                  <span>{isNewCategoryOpen ? 'Masquer' : 'Nouvelle catégorie'}</span>
                 </button>
               </div>
 
@@ -730,12 +753,12 @@ export default function UploadDocumentModal({
           </div>
 
           {/* Actions de la modale - Pied FIXE toujours visible sur mobile */}
-          <div className="p-3 sm:p-4 border-t border-border-subtle shrink-0 flex items-center justify-end gap-3 bg-surface-container-lowest">
+          <div className="px-4 py-3 sm:px-6 sm:py-4 border-t border-[#E6DFD2] shrink-0 flex items-center justify-end gap-3 bg-[#F5F1E7]">
             <button
               id="btn-cancel-universal-upload"
               type="button"
               onClick={onClose}
-              className="h-[44px] px-5 rounded-DEFAULT bg-surface-container-lowest border-2 border-border-subtle text-on-surface font-label-lg text-sm hover:bg-canvas-slate transition-all cursor-pointer"
+              className="h-11 px-5 rounded-lg bg-white border border-[#D6CEBE] text-[#1E1C1A] text-sm font-medium hover:bg-[#EFECE2] transition-colors cursor-pointer"
             >
               Annuler
             </button>
@@ -743,7 +766,7 @@ export default function UploadDocumentModal({
               id="btn-submit-universal-upload"
               type="submit"
               disabled={isSubmittingUpload}
-              className="h-[44px] px-6 rounded-DEFAULT bg-primary text-white font-label-lg text-sm font-bold hover:bg-forest-deep transition-all flex items-center gap-2 cursor-pointer shadow-xs disabled:opacity-50"
+              className="h-11 px-6 rounded-lg bg-[#1B4D3E] text-[#FAF8F2] text-sm font-semibold hover:bg-[#153C30] transition-colors flex items-center gap-2 cursor-pointer shadow-xs disabled:opacity-50"
             >
               <span className="material-symbols-outlined text-[20px]">
                 {isSubmittingUpload ? 'sync' : 'check'}
@@ -780,6 +803,7 @@ export default function UploadDocumentModal({
           setSelectedCategoryToEdit(null);
         }}
       />
-    </div>
+    </div>,
+    document.body
   );
 }

@@ -113,19 +113,39 @@ export default function CalendarView({ reservations = [], selectedYear = 2026, o
     const stays = getStaysForDate(dateObj);
     const totalChambers = 7;
     
-    let occupiedCount = 0;
+    const uniqueNamedRooms = new Set();
+    let unnamedOccupiedCount = 0;
     let hasExclusiveStay = false;
     let locations = new Set();
 
     stays.forEach((s) => {
-      const count = s.chambers_used ?? s.rooms_count ?? (Array.isArray(s.selected_rooms) ? s.selected_rooms.length : 0);
-      occupiedCount += Number(count || 0);
+      let parsedRooms = [];
+      if (Array.isArray(s.selected_rooms)) {
+        parsedRooms = s.selected_rooms;
+      } else if (typeof s.selected_rooms === 'string' && s.selected_rooms.trim().startsWith('[')) {
+        try {
+          const arr = JSON.parse(s.selected_rooms);
+          if (Array.isArray(arr)) parsedRooms = arr;
+        } catch {
+          parsedRooms = [];
+        }
+      }
+      if (parsedRooms.length > 0) {
+        parsedRooms.forEach((roomName) => {
+          if (roomName) uniqueNamedRooms.add(String(roomName).trim().toLowerCase());
+        });
+      } else {
+        const count = s.chambers_used ?? s.rooms_count ?? 0;
+        unnamedOccupiedCount += Number(count || 0);
+      }
       if (s.accepts_extra_family === false) {
         hasExclusiveStay = true;
       }
       const prop = s.property_name || s.property?.name || "Presbytère";
       locations.add(prop);
     });
+
+    const occupiedCount = uniqueNamedRooms.size + unnamedOccupiedCount;
 
     const isFull = occupiedCount >= totalChambers || hasExclusiveStay;
     const isExclusive = hasExclusiveStay || (stays.length > 0 && Array.from(locations).includes("Domaine complet"));

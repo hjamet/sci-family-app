@@ -79,7 +79,7 @@ function StatistiquesPageInner({ currentUser, onOpenOnboardingModal }) {
   }, [allReservations, period]);
 
   // Agrégation des statistiques et répartition par associé
-  const { members, totalDays, totalStays, activeMembersCount, occupancyRate, podium } = useMemo(() => {
+  const { members, totalDays, totalStays, occupancyRate, podium } = useMemo(() => {
     const memberStats = {};
     SCI_MEMBERS.forEach(m => {
       memberStats[m.prenom.toLowerCase()] = {
@@ -124,7 +124,6 @@ function StatistiquesPageInner({ currentUser, onOpenOnboardingModal }) {
     const membersList = Object.values(memberStats);
     const computedTotalDays = membersList.reduce((acc, m) => acc + m.days, 0);
     const computedTotalStays = filteredReservations.length;
-    const activeCount = membersList.filter(m => m.days > 0 || m.stays > 0).length;
 
     const denominatorDays = period === '3_months' ? 90 : 365;
     const occ = Math.min(100, Math.round((computedTotalDays / denominatorDays) * 100));
@@ -160,7 +159,6 @@ function StatistiquesPageInner({ currentUser, onOpenOnboardingModal }) {
       members: membersList,
       totalDays: computedTotalDays,
       totalStays: computedTotalStays,
-      activeMembersCount: activeCount,
       occupancyRate: occ,
       podium: top3,
     };
@@ -207,7 +205,7 @@ function StatistiquesPageInner({ currentUser, onOpenOnboardingModal }) {
       </div>
 
       {/* KPI Cards Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="p-4 rounded-2xl bg-surface-container-lowest border border-border-subtle shadow-xs flex items-center gap-3.5">
           <div className="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0 border border-emerald-200">
             <span className="material-symbols-outlined text-[22px]">hotel</span>
@@ -243,21 +241,6 @@ function StatistiquesPageInner({ currentUser, onOpenOnboardingModal }) {
             <div className="flex items-baseline gap-1.5">
               <span className="text-xl sm:text-2xl font-black text-forest-deep">{occupancyRate}%</span>
               <span className="text-xs text-on-surface-variant font-medium">{periodLabel}</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-surface-container-lowest border border-border-subtle shadow-xs flex items-center gap-3.5">
-          <div className="w-11 h-11 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center shrink-0 border border-purple-200">
-            <span className="material-symbols-outlined text-[22px]">groups</span>
-          </div>
-          <div>
-            <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant block">Associés Actifs</span>
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-xl sm:text-2xl font-black text-forest-deep">{activeMembersCount} / 7</span>
-              <span className="text-xs text-on-surface-variant font-medium">
-                {activeMembersCount > 0 ? `${Math.round((activeMembersCount / 7) * 100)}% mobilisés` : 'aucun séjour'}
-              </span>
             </div>
           </div>
         </div>

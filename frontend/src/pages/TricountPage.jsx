@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import PageHeroBanner, { HeroActionButton } from '../components/common/PageHeroBanner';
 import {
@@ -139,6 +140,24 @@ export default function TricountPage({ currentUser }) {
     () => (Array.isArray(data?.available_reservations) ? data.available_reservations : []),
     [data]
   );
+  // 3 derniers séjours réels (passés ou en cours en priorité, triés du plus récent au plus ancien)
+  const recentStays = useMemo(() => {
+    const today = todayIsoDate();
+    const pastOrCurrent = availableReservations
+      .filter((r) => String(r.start_date || '').slice(0, 10) <= today)
+      .sort((a, b) => {
+        const endCmp = String(b.end_date || b.start_date || '').localeCompare(String(a.end_date || a.start_date || ''));
+        if (endCmp !== 0) return endCmp;
+        const startCmp = String(b.start_date || '').localeCompare(String(a.start_date || ''));
+        if (startCmp !== 0) return startCmp;
+        return Number(b.id || 0) - Number(a.id || 0);
+      });
+    if (pastOrCurrent.length >= 3) return pastOrCurrent.slice(0, 3);
+    const upcoming = availableReservations
+      .filter((r) => String(r.start_date || '').slice(0, 10) > today)
+      .sort((a, b) => String(a.start_date || '').localeCompare(String(b.start_date || '')));
+    return [...pastOrCurrent, ...upcoming].slice(0, 3);
+  }, [availableReservations]);
   const activeMember = data?.active_member || null;
   const activeMemberId = activeMember?.id ?? currentUser?.id ?? null;
 
@@ -230,12 +249,25 @@ export default function TricountPage({ currentUser }) {
   };
 
   const handlePickStayForGroup = (resIdStr) => {
-    setGroupStayId(resIdStr);
+    const strVal = resIdStr ? String(resIdStr) : '';
     setGroupError(null);
-    if (!resIdStr) return;
-    const found = availableReservations.find((r) => String(r.id) === String(resIdStr));
+    // Cliquer à nouveau sur la suggestion sélectionnée revient à une saisie libre
+    if (!strVal || strVal === String(groupStayId)) {
+      setGroupStayId('');
+      return;
+    }
+    setGroupStayId(strVal);
+    const found = availableReservations.find((r) => String(r.id) === strVal);
     if (!found) return;
-    setGroupTitle(found.suggested_title || found.label || '');
+    const prettyRange =
+      found.start_date && found.end_date && found.start_date !== found.end_date
+        ? `${formatShortDate(found.start_date)} – ${formatShortDate(found.end_date)}`
+        : formatShortDate(found.start_date);
+    setGroupTitle(
+      prettyRange
+        ? `${found.property_name || 'Séjour'} (${prettyRange})`
+        : found.suggested_title || found.label || ''
+    );
     const mIds = Array.isArray(found.member_ids) && found.member_ids.length > 0
       ? found.member_ids.map(Number)
       : activeMemberId
@@ -651,7 +683,7 @@ export default function TricountPage({ currentUser }) {
           <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
             <HeroActionButton
               icon="groups"
-              label="Créer un premier pot commun"
+              label="Créer un pot commun"
               variant="sage"
               onClick={openCreateGroupDrawer}
             />
@@ -1184,312 +1216,358 @@ export default function TricountPage({ currentUser }) {
         </>
       )}
 
-      {/* ==================== TIROIR 2 ÉTAPES : NOUVEAU POT COMMUN ==================== */}
-      {isCreateGroupOpen && (
-        <div
-          className="fixed inset-0 z-[70] flex justify-end bg-[#1E1C1A]/25"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsCreateGroupOpen(false);
-          }}
-        >
+      {/* ==================== TIROIR 2 ÉTAPES : NOUVEAU POT COMMUN (PORTAIL BODY) ==================== */}
+      {isCreateGroupOpen &&
+        createPortal(
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Nouveau pot commun"
-            className="w-full max-w-lg bg-[#FAF8F2] border-l border-[#D6CEBE] h-full flex flex-col"
+            className="fixed inset-0 z-[70] flex justify-end bg-[#1E1C1A]/35 backdrop-blur-[1px]"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setIsCreateGroupOpen(false);
+            }}
           >
-            <div className="px-6 pt-5 pb-4 border-b border-[#E6DFD2] flex items-center justify-between">
-              <div>
-                <h2 className="font-serif text-2xl font-semibold text-[#153C30]">
-                  {createGroupStep === 1 ? 'Nouveau pot commun' : 'Confirmer la création'}
-                </h2>
-                <p className="text-xs text-[#6B655D] mt-0.5">
-                  Étape {createGroupStep} sur 2
-                </p>
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Nouveau pot commun"
+              className="w-full max-w-lg bg-[#FAF8F2] border-l border-[#D6CEBE] h-full flex flex-col shadow-2xl"
+            >
+              <div className="px-6 pt-5 pb-4 border-b border-[#E6DFD2] flex items-center justify-between">
+                <div>
+                  <h2 className="font-serif text-2xl font-semibold text-[#153C30]">
+                    {createGroupStep === 1 ? 'Nouveau pot commun' : 'Confirmer la création'}
+                  </h2>
+                  <p className="text-xs text-[#6B655D] mt-0.5">
+                    Étape {createGroupStep} sur 2
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsCreateGroupOpen(false)}
+                  className="text-xs text-[#6B655D] hover:text-[#1E1C1A] cursor-pointer"
+                >
+                  Fermer · Échap
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsCreateGroupOpen(false)}
-                className="text-xs text-[#6B655D] hover:text-[#1E1C1A] cursor-pointer"
-              >
-                Fermer · Échap
-              </button>
-            </div>
 
-            {createGroupStep === 1 ? (
-              <form
-                onSubmit={handleProceedToGroupConfirm}
-                className="flex-1 overflow-y-auto px-6 py-5 space-y-5"
-              >
-                {/* Séjour lié optionnel */}
-                {availableReservations.length > 0 && (
-                  <div>
-                    <label
-                      htmlFor="tricount-stay-select"
-                      className="block text-xs font-medium uppercase tracking-wider text-[#6B655D] mb-1.5"
-                    >
-                      Lier à un séjour (ajoute automatiquement ses participants)
-                    </label>
-                    <select
-                      id="tricount-stay-select"
-                      value={groupStayId}
-                      onChange={(e) => handlePickStayForGroup(e.target.value)}
-                      className="w-full px-3 py-2 rounded-[6px] border border-[#D6CEBE] bg-white text-sm text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
-                    >
-                      <option value="">Événement libre (sans séjour lié)</option>
-                      {availableReservations.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.label} — {r.member_prenoms.join(', ')}
-                          {r.external_guests?.length ? ` + ${r.external_guests.join(', ')}` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                {/* Titre du pot commun */}
-                <div>
-                  <label
-                    htmlFor="tricount-group-title"
-                    className="block text-xs font-medium uppercase tracking-wider text-[#6B655D] mb-1.5"
-                  >
-                    Nom du pot commun
-                  </label>
-                  <input
-                    id="tricount-group-title"
-                    type="text"
-                    required
-                    value={groupTitle}
-                    onChange={(e) => setGroupTitle(e.target.value)}
-                    placeholder="Ex. Séjour de Noël, Week-end d'avril…"
-                    className="w-full px-3 py-2 rounded-[6px] border border-[#D6CEBE] bg-white text-sm text-[#1E1C1A] placeholder:text-[#A39C91] focus:outline-none focus:border-[#1B4D3E]"
-                  />
-                </div>
-
-                {/* Associés SCI participants */}
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-medium uppercase tracking-wider text-[#6B655D]">
-                      Associés SCI participants
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setGroupMemberIds(
-                          groupMemberIds.length === members.length
-                            ? activeMemberId
-                              ? [Number(activeMemberId)]
-                              : []
-                            : members.map((m) => m.id)
-                        )
-                      }
-                      className="text-xs font-medium text-[#1B4D3E] hover:underline cursor-pointer"
-                    >
-                      {groupMemberIds.length === members.length ? 'Moi seul' : 'Tous les 7'}
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {members.map((m) => {
-                      const checked = groupMemberIds.includes(m.id);
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => toggleGroupMember(m.id)}
-                          className={`px-3 py-1.5 rounded-[6px] text-xs font-medium border transition-colors cursor-pointer ${
-                            checked
-                              ? 'bg-[#DCECE3] text-[#153C30] border-[#1B4D3E]/40'
-                              : 'bg-white text-[#6B655D] border-[#D6CEBE] hover:border-[#1B4D3E]/40'
-                          }`}
-                        >
-                          {m.prenom}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Personnes extérieures (1 lien unique par personne) */}
-                <div className="space-y-2">
-                  <label
-                    htmlFor="tricount-ext-guest-input"
-                    className="block text-xs font-medium uppercase tracking-wider text-[#6B655D]"
-                  >
-                    Personnes extérieures (chacune aura son propre lien d’invitation)
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      id="tricount-ext-guest-input"
-                      type="text"
-                      value={groupExtInput}
-                      onChange={(e) => setGroupExtInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleAddDraftExtGuest();
-                        }
-                      }}
-                      placeholder="Prénom (ex. Annabelle, Alexandre…)"
-                      className="flex-1 min-w-0 px-3 py-1.5 rounded-[6px] border border-[#D6CEBE] bg-white text-sm text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleAddDraftExtGuest}
-                      className="px-3 py-1.5 rounded-[6px] bg-[#E8EFF3] hover:bg-[#D7E4EC] border border-[#BFD1DD] text-xs font-semibold text-[#1E3A4A] cursor-pointer shrink-0"
-                    >
-                      Ajouter
-                    </button>
-                  </div>
-                  {groupExtGuests.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {groupExtGuests.map((g, i) => (
-                        <span
-                          key={`${g.name}-${i}`}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-[#E8EFF3] text-[#1E3A4A] border border-[#BFD1DD] text-xs font-medium"
-                        >
-                          <span>{g.name}</span>
+              {createGroupStep === 1 ? (
+                <form
+                  onSubmit={handleProceedToGroupConfirm}
+                  className="flex-1 overflow-y-auto px-6 py-5 space-y-5"
+                >
+                  {/* Suggestions : 3 derniers séjours (cases cliquables, ou saisie manuelle libre) */}
+                  {recentStays.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium uppercase tracking-wider text-[#6B655D]">
+                          Suggestions · 3 derniers séjours
+                        </span>
+                        {groupStayId && (
                           <button
                             type="button"
-                            onClick={() =>
-                              setGroupExtGuests((prev) => prev.filter((_, idx) => idx !== i))
-                            }
-                            className="hover:text-[#A8382B] cursor-pointer leading-none"
-                            aria-label={`Retirer ${g.name}`}
+                            onClick={() => handlePickStayForGroup('')}
+                            className="text-[11px] font-medium text-[#6B655D] hover:text-[#153C30] underline cursor-pointer"
                           >
-                            ×
+                            Saisie manuelle
                           </button>
+                        )}
+                      </div>
+                      <p className="text-xs text-[#6B655D]">
+                        Cliquez sur un séjour pour pré-remplir automatiquement ses participants, ou remplissez manuellement ci-dessous.
+                      </p>
+                      <div className="grid grid-cols-1 gap-2">
+                        {recentStays.map((r) => {
+                          const isSelected = String(groupStayId) === String(r.id);
+                          const dateText =
+                            r.start_date && r.end_date && r.start_date !== r.end_date
+                              ? `${formatShortDate(r.start_date)} → ${formatShortDate(r.end_date)}`
+                              : formatShortDate(r.start_date);
+                          const memberList = Array.isArray(r.member_prenoms) ? r.member_prenoms : [];
+                          const extList = Array.isArray(r.external_guests) ? r.external_guests : [];
+                          return (
+                            <button
+                              key={r.id}
+                              type="button"
+                              onClick={() => handlePickStayForGroup(String(r.id))}
+                              className={`w-full text-left rounded-xl border px-3.5 py-2.5 transition-all cursor-pointer flex items-start justify-between gap-3 ${
+                                isSelected
+                                  ? 'bg-[#E5EFE9] border-[#1B4D3E] ring-1 ring-[#1B4D3E]'
+                                  : 'bg-white border-[#D6CEBE] hover:border-[#1B4D3E]/60 hover:bg-[#F5F1E7]'
+                              }`}
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <span className={`text-sm font-semibold ${isSelected ? 'text-[#153C30]' : 'text-[#1E1C1A]'}`}>
+                                    {r.property_name || 'Séjour'}
+                                  </span>
+                                  <span className="text-xs font-mono text-[#6B655D]">
+                                    {dateText}
+                                  </span>
+                                </div>
+                                <div className="text-xs text-[#535B55] truncate">
+                                  {memberList.join(', ')}
+                                  {extList.length > 0 ? ` + ${extList.join(', ')}` : ''}
+                                </div>
+                              </div>
+                              <span
+                                className={`material-symbols-outlined text-[19px] shrink-0 mt-0.5 ${
+                                  isSelected ? 'text-[#1B4D3E]' : 'text-[#BFB7A8]'
+                                }`}
+                              >
+                                {isSelected ? 'check_circle' : 'radio_button_unchecked'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Titre du pot commun */}
+                  <div>
+                    <label
+                      htmlFor="tricount-group-title"
+                      className="block text-xs font-medium uppercase tracking-wider text-[#6B655D] mb-1.5"
+                    >
+                      Nom du pot commun
+                    </label>
+                    <input
+                      id="tricount-group-title"
+                      type="text"
+                      required
+                      value={groupTitle}
+                      onChange={(e) => setGroupTitle(e.target.value)}
+                      placeholder="Ex. Séjour de Noël, Week-end d'avril…"
+                      className="w-full px-3 py-2 rounded-[6px] border border-[#D6CEBE] bg-white text-sm text-[#1E1C1A] placeholder:text-[#A39C91] focus:outline-none focus:border-[#1B4D3E]"
+                    />
+                  </div>
+
+                  {/* Associés SCI participants */}
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-medium uppercase tracking-wider text-[#6B655D]">
+                        Associés SCI participants
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setGroupMemberIds(
+                            groupMemberIds.length === members.length
+                              ? activeMemberId
+                                ? [Number(activeMemberId)]
+                                : []
+                              : members.map((m) => m.id)
+                          )
+                        }
+                        className="text-xs font-medium text-[#1B4D3E] hover:underline cursor-pointer"
+                      >
+                        {groupMemberIds.length === members.length ? 'Moi seul' : 'Tous les 7'}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {members.map((m) => {
+                        const checked = groupMemberIds.includes(m.id);
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => toggleGroupMember(m.id)}
+                            className={`px-3 py-1.5 rounded-[6px] text-xs font-medium border transition-colors cursor-pointer ${
+                              checked
+                                ? 'bg-[#DCECE3] text-[#153C30] border-[#1B4D3E]/40'
+                                : 'bg-white text-[#6B655D] border-[#D6CEBE] hover:border-[#1B4D3E]/40'
+                            }`}
+                          >
+                            {m.prenom}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Personnes extérieures (1 lien unique par personne) */}
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="tricount-ext-guest-input"
+                      className="block text-xs font-medium uppercase tracking-wider text-[#6B655D]"
+                    >
+                      Personnes extérieures (chacune aura son propre lien d’invitation)
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        id="tricount-ext-guest-input"
+                        type="text"
+                        value={groupExtInput}
+                        onChange={(e) => setGroupExtInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddDraftExtGuest();
+                          }
+                        }}
+                        placeholder="Prénom (ex. Annabelle, Alexandre…)"
+                        className="flex-1 min-w-0 px-3 py-1.5 rounded-[6px] border border-[#D6CEBE] bg-white text-sm text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddDraftExtGuest}
+                        className="px-3 py-1.5 rounded-[6px] bg-[#E8EFF3] hover:bg-[#D7E4EC] border border-[#BFD1DD] text-xs font-semibold text-[#1E3A4A] cursor-pointer shrink-0"
+                      >
+                        Ajouter
+                      </button>
+                    </div>
+                    {groupExtGuests.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {groupExtGuests.map((g, i) => (
+                          <span
+                            key={`${g.name}-${i}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-[#E8EFF3] text-[#1E3A4A] border border-[#BFD1DD] text-xs font-medium"
+                          >
+                            <span>{g.name}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setGroupExtGuests((prev) => prev.filter((_, idx) => idx !== i))
+                              }
+                              className="hover:text-[#A8382B] cursor-pointer leading-none"
+                              aria-label={`Retirer ${g.name}`}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {groupError && <p className="text-xs text-[#A8382B]">{groupError}</p>}
+
+                  <div className="pt-3 border-t border-[#E6DFD2]">
+                    <button
+                      id="btn-tricount-group-next-confirm"
+                      type="submit"
+                      className="w-full py-2.5 rounded-[6px] bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-sm font-medium transition-colors cursor-pointer"
+                    >
+                      Créer
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+                  <div className="rounded-[10px] bg-white border border-[#D6CEBE] p-4 space-y-2.5 text-sm">
+                    <div>
+                      <span className="text-xs uppercase tracking-wider text-[#6B655D] block">
+                        Pot commun
+                      </span>
+                      <span className="font-serif text-lg font-semibold text-[#153C30]">
+                        {groupTitle.trim()}
+                      </span>
+                    </div>
+
+                    {groupStayId && (
+                      <div>
+                        <span className="text-xs uppercase tracking-wider text-[#6B655D] block">
+                          Séjour lié
                         </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                        <span className="text-[#1E1C1A]">
+                          {availableReservations.find((r) => String(r.id) === String(groupStayId))?.label}
+                        </span>
+                      </div>
+                    )}
 
-                {groupError && <p className="text-xs text-[#A8382B]">{groupError}</p>}
-
-                <div className="pt-3 border-t border-[#E6DFD2]">
-                  <button
-                    id="btn-tricount-group-next-confirm"
-                    type="submit"
-                    className="w-full py-2.5 rounded-[6px] bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-sm font-medium transition-colors cursor-pointer"
-                  >
-                    Vérifier et confirmer avant création
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
-                <div className="rounded-[10px] bg-white border border-[#D6CEBE] p-4 space-y-2.5 text-sm">
-                  <div>
-                    <span className="text-xs uppercase tracking-wider text-[#6B655D] block">
-                      Pot commun
-                    </span>
-                    <span className="font-serif text-lg font-semibold text-[#153C30]">
-                      {groupTitle.trim()}
-                    </span>
-                  </div>
-
-                  {groupStayId && (
                     <div>
                       <span className="text-xs uppercase tracking-wider text-[#6B655D] block">
-                        Séjour lié
+                        Associés inclus ({selectedGroupMemberObjs.length})
                       </span>
                       <span className="text-[#1E1C1A]">
-                        {availableReservations.find((r) => String(r.id) === String(groupStayId))?.label}
+                        {selectedGroupMemberObjs.map((m) => m.prenom).join(', ') || 'Aucun'}
                       </span>
                     </div>
-                  )}
 
-                  <div>
-                    <span className="text-xs uppercase tracking-wider text-[#6B655D] block">
-                      Associés inclus ({selectedGroupMemberObjs.length})
-                    </span>
-                    <span className="text-[#1E1C1A]">
-                      {selectedGroupMemberObjs.map((m) => m.prenom).join(', ') || 'Aucun'}
-                    </span>
+                    {groupExtGuests.length > 0 && (
+                      <div>
+                        <span className="text-xs uppercase tracking-wider text-[#6B655D] block">
+                          Personnes extérieures ({groupExtGuests.length})
+                        </span>
+                        <span className="text-[#1E1C1A]">
+                          {groupExtGuests.map((g) => g.name).join(', ')}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
-                  {groupExtGuests.length > 0 && (
-                    <div>
-                      <span className="text-xs uppercase tracking-wider text-[#6B655D] block">
-                        Personnes extérieures ({groupExtGuests.length})
-                      </span>
-                      <span className="text-[#1E1C1A]">
-                        {groupExtGuests.map((g) => g.name).join(', ')}
-                      </span>
+                  {/* Avertissement explicite sur l'envoi d'e-mail (Directive Henri 26/12/2026) */}
+                  <div className="rounded-[10px] bg-[#FBF4E4] border border-[#E5D09D] p-4 space-y-1.5 text-xs text-[#5B3D0B]">
+                    <div className="font-semibold flex items-center gap-1.5 text-[#6E490D]">
+                      <span className="material-symbols-outlined text-[17px]">mail</span>
+                      <span>Envoi d’e-mail à la confirmation</span>
                     </div>
-                  )}
-                </div>
-
-                {/* Avertissement explicite sur l'envoi d'e-mail (Directive Henri 26/12/2026) */}
-                <div className="rounded-[10px] bg-[#FBF4E4] border border-[#E5D09D] p-4 space-y-1.5 text-xs text-[#5B3D0B]">
-                  <div className="font-semibold flex items-center gap-1.5 text-[#6E490D]">
-                    <span className="material-symbols-outlined text-[17px]">mail</span>
-                    <span>Envoi d’e-mail à la confirmation</span>
+                    {membersToBeEmailed.length > 0 ? (
+                      <p className="leading-relaxed">
+                        En confirmant, un e-mail sera envoyé à{' '}
+                        <strong>{membersToBeEmailed.map((m) => m.prenom).join(', ')}</strong> pour les
+                        prévenir que ce Tricount est ouvert et les inviter à ajouter leurs dépenses.
+                      </p>
+                    ) : (
+                      <p className="leading-relaxed">
+                        Aucun autre associé ne sera notifié par e-mail pour cette création.
+                      </p>
+                    )}
+                    {groupExtGuests.length > 0 && (
+                      <p className="leading-relaxed pt-1">
+                        Un lien d’invitation personnel et unique sera généré pour chaque personne
+                        extérieure afin que vous puissiez le lui transmettre directement.
+                      </p>
+                    )}
                   </div>
-                  {membersToBeEmailed.length > 0 ? (
-                    <p className="leading-relaxed">
-                      En confirmant, un e-mail sera envoyé à{' '}
-                      <strong>{membersToBeEmailed.map((m) => m.prenom).join(', ')}</strong> pour les
-                      prévenir que ce Tricount est ouvert et les inviter à ajouter leurs dépenses.
-                    </p>
-                  ) : (
-                    <p className="leading-relaxed">
-                      Aucun autre associé ne sera notifié par e-mail pour cette création.
-                    </p>
-                  )}
-                  {groupExtGuests.length > 0 && (
-                    <p className="leading-relaxed pt-1">
-                      Un lien d’invitation personnel et unique sera généré pour chaque personne
-                      extérieure afin que vous puissiez le lui transmettre directement.
-                    </p>
-                  )}
+
+                  {groupError && <p className="text-xs text-[#A8382B]">{groupError}</p>}
+
+                  <div className="pt-3 border-t border-[#E6DFD2] flex flex-col gap-2">
+                    <button
+                      id="btn-tricount-group-confirm-submit"
+                      type="button"
+                      disabled={groupSaving}
+                      onClick={handleConfirmCreateGroup}
+                      className="w-full py-2.5 rounded-[6px] bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-sm font-medium transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {groupSaving
+                        ? 'Création en cours…'
+                        : membersToBeEmailed.length > 0
+                          ? 'Confirmer, créer et envoyer les e-mails'
+                          : 'Confirmer et créer le pot commun'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={groupSaving}
+                      onClick={() => setCreateGroupStep(1)}
+                      className="w-full py-2 rounded-[6px] border border-[#D6CEBE] bg-white hover:bg-[#F2EFE7] text-xs font-medium text-[#535B55] cursor-pointer"
+                    >
+                      Retour et modifier
+                    </button>
+                  </div>
                 </div>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
 
-                {groupError && <p className="text-xs text-[#A8382B]">{groupError}</p>}
-
-                <div className="pt-3 border-t border-[#E6DFD2] flex flex-col gap-2">
-                  <button
-                    id="btn-tricount-group-confirm-submit"
-                    type="button"
-                    disabled={groupSaving}
-                    onClick={handleConfirmCreateGroup}
-                    className="w-full py-2.5 rounded-[6px] bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-sm font-medium transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    {groupSaving
-                      ? 'Création en cours…'
-                      : membersToBeEmailed.length > 0
-                        ? 'Confirmer, créer et envoyer les e-mails'
-                        : 'Confirmer et créer le pot commun'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={groupSaving}
-                    onClick={() => setCreateGroupStep(1)}
-                    className="w-full py-2 rounded-[6px] border border-[#D6CEBE] bg-white hover:bg-[#F2EFE7] text-xs font-medium text-[#535B55] cursor-pointer"
-                  >
-                    Retour et modifier
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ==================== TIROIR LATÉRAL : NOUVELLE DÉPENSE ==================== */}
-      {isExpenseDrawerOpen && activeGroup && (
-        <div
-          className="fixed inset-0 z-[70] flex justify-end bg-[#1E1C1A]/25"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsExpenseDrawerOpen(false);
-          }}
-        >
+      {/* ==================== TIROIR LATÉRAL : NOUVELLE DÉPENSE (PORTAIL BODY) ==================== */}
+      {isExpenseDrawerOpen &&
+        activeGroup &&
+        createPortal(
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Nouvelle dépense"
-            className="w-full max-w-md bg-[#FAF8F2] border-l border-[#D6CEBE] h-full flex flex-col"
+            className="fixed inset-0 z-[70] flex justify-end bg-[#1E1C1A]/35 backdrop-blur-[1px]"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setIsExpenseDrawerOpen(false);
+            }}
           >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Nouvelle dépense"
+              className="w-full max-w-md bg-[#FAF8F2] border-l border-[#D6CEBE] h-full flex flex-col shadow-2xl"
+            >
             <div className="px-6 pt-5 pb-4 border-b border-[#E6DFD2] flex items-center justify-between">
               <div>
                 <h2 className="font-serif text-2xl font-semibold text-[#153C30]">
@@ -1647,7 +1725,8 @@ export default function TricountPage({ currentUser }) {
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
