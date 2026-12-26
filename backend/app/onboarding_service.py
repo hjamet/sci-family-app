@@ -16,6 +16,42 @@ INITIAL_RELEASE_TITLE = "Guide de Bienvenue & Fonctionnement de la SCI Hellenvil
 PATCH_110_VERSION = "1.1.0"
 PATCH_110_TITLE = "Nouveautés : une gestion des tâches plus simple"
 
+PATCH_120_VERSION = "1.2.0"
+PATCH_120_TITLE = "Nouveautés : Tricount & pots communs de séjour"
+
+PATCH_120_PAGES: List[Dict[str, Any]] = [
+    {
+        "id": 1,
+        "step": 1,
+        "badge": "Page 1 sur 1",
+        "title": "Partagez facilement vos frais de séjour avec Tricount",
+        "icon": "account_balance_wallet",
+        "subtitle": "Un nouvel onglet dédié pour les courses, repas et dépenses de groupe, séparé des comptes de la SCI",
+        "cards": [
+            {
+                "icon": "groups",
+                "title": "Un pot commun par séjour en un clic",
+                "text": "Ouvrez un Tricount depuis le nouvel onglet Tricount. En cliquant sur l'un des trois derniers séjours du calendrier, tous les participants (associés et invités extérieurs) sont automatiquement ajoutés, et vous pouvez saisir votre première dépense dès l'ouverture."
+            },
+            {
+                "icon": "link",
+                "title": "Liens individuels pour les invités extérieurs",
+                "text": "Conjoints, amis ou proches de passage n'ont pas besoin de compte sur le portail : chaque personne extérieure dispose de son propre lien personnel pour consulter l'équilibre, ajouter ses frais et renseigner son IBAN."
+            },
+            {
+                "icon": "account_balance",
+                "title": "IBAN enregistré une seule fois et suivi clair",
+                "text": "Enregistrez votre IBAN personnel une seule fois : dès que quelqu'un doit vous rembourser, il s'affiche automatiquement avec un bouton pour le copier en un clic, puis marquer le virement comme effectué (« C'est fait » / « Pas encore fait »)."
+            },
+            {
+                "icon": "auto_awesome",
+                "title": "Connecté à Mr. Collins et distinct de la SCI",
+                "text": "Mr. Collins peut consulter vos pots communs, ajouter une dépense ou afficher qui doit combien à qui. Ces frais de séjour restent totalement séparés de la comptabilité de la SCI (les factures et travaux communs restent dans Administratif)."
+            }
+        ]
+    }
+]
+
 PATCH_110_PAGES: List[Dict[str, Any]] = [
     {
         "id": 1,
@@ -79,8 +115,8 @@ PATCH_110_PAGES: List[Dict[str, Any]] = [
     }
 ]
 
-CURRENT_RELEASE_VERSION = PATCH_110_VERSION
-CURRENT_RELEASE_TITLE = PATCH_110_TITLE
+CURRENT_RELEASE_VERSION = PATCH_120_VERSION
+CURRENT_RELEASE_TITLE = PATCH_120_TITLE
 
 DEFAULT_ONBOARDING_PAGES: List[Dict[str, Any]] = [
     {
@@ -371,22 +407,53 @@ def run_onboarding_migrations(target_engine):
                         "version": PATCH_110_VERSION,
                         "title": PATCH_110_TITLE,
                         "pages_json": pages_110_str,
-                        "is_active": True,
-                        "created_at": datetime.utcnow()
+                        "is_active": False,
+                        "created_at": datetime(2026, 11, 29, 18, 0, 0)
                     }
                 )
-                logger.info(f"[ONBOARDING MIGRATION] Inserted active release v{PATCH_110_VERSION}.")
-            elif res_110[1] != pages_110_str or res_110[2] != PATCH_110_TITLE or not bool(res_110[3]):
+                logger.info(f"[ONBOARDING MIGRATION] Inserted historical release v{PATCH_110_VERSION}.")
+            elif res_110[1] != pages_110_str or res_110[2] != PATCH_110_TITLE or bool(res_110[3]):
                 conn.execute(
                     text("UPDATE app_releases SET pages_json = :pages_json, title = :title, is_active = :is_active WHERE version = :version"),
                     {
                         "pages_json": pages_110_str,
                         "title": PATCH_110_TITLE,
-                        "is_active": True,
+                        "is_active": False,
                         "version": PATCH_110_VERSION
                     }
                 )
-                logger.info(f"[ONBOARDING MIGRATION] Updated release v{PATCH_110_VERSION} pages_json in database.")
+
+            pages_120_str = json.dumps(PATCH_120_PAGES, ensure_ascii=False)
+            res_120 = conn.execute(
+                text("SELECT id, pages_json, title, is_active FROM app_releases WHERE version = :version"),
+                {"version": PATCH_120_VERSION}
+            ).fetchone()
+            if not res_120:
+                conn.execute(
+                    text("""
+                        INSERT INTO app_releases (version, title, pages_json, is_active, created_at)
+                        VALUES (:version, :title, :pages_json, :is_active, :created_at)
+                    """),
+                    {
+                        "version": PATCH_120_VERSION,
+                        "title": PATCH_120_TITLE,
+                        "pages_json": pages_120_str,
+                        "is_active": True,
+                        "created_at": datetime.utcnow()
+                    }
+                )
+                logger.info(f"[ONBOARDING MIGRATION] Inserted active release v{PATCH_120_VERSION}.")
+            elif res_120[1] != pages_120_str or res_120[2] != PATCH_120_TITLE or not bool(res_120[3]):
+                conn.execute(
+                    text("UPDATE app_releases SET pages_json = :pages_json, title = :title, is_active = :is_active WHERE version = :version"),
+                    {
+                        "pages_json": pages_120_str,
+                        "title": PATCH_120_TITLE,
+                        "is_active": True,
+                        "version": PATCH_120_VERSION
+                    }
+                )
+                logger.info(f"[ONBOARDING MIGRATION] Updated release v{PATCH_120_VERSION} pages_json in database.")
             conn.commit()
             logger.info("[ONBOARDING MIGRATION] Migrations completed successfully.")
         except Exception as exc:
@@ -427,19 +494,36 @@ def seed_initial_onboarding(db: Session) -> "AppRelease":
                 version=PATCH_110_VERSION,
                 title=PATCH_110_TITLE,
                 pages_json=updated_110,
-                is_active=True,
-                created_at=datetime.utcnow()
+                is_active=False,
+                created_at=datetime(2026, 11, 29, 18, 0, 0)
             )
             db.add(rel_110)
         else:
-            if rel_110.pages_json != updated_110 or rel_110.title != PATCH_110_TITLE or not rel_110.is_active:
+            if rel_110.pages_json != updated_110 or rel_110.title != PATCH_110_TITLE or rel_110.is_active:
                 rel_110.pages_json = updated_110
                 rel_110.title = PATCH_110_TITLE
-                rel_110.is_active = True
+                rel_110.is_active = False
+
+        updated_120 = json.dumps(PATCH_120_PAGES, ensure_ascii=False)
+        rel_120 = db.query(AppRelease).filter(AppRelease.version == PATCH_120_VERSION).first()
+        if not rel_120:
+            rel_120 = AppRelease(
+                version=PATCH_120_VERSION,
+                title=PATCH_120_TITLE,
+                pages_json=updated_120,
+                is_active=True,
+                created_at=datetime.utcnow()
+            )
+            db.add(rel_120)
+        else:
+            if rel_120.pages_json != updated_120 or rel_120.title != PATCH_120_TITLE or not rel_120.is_active:
+                rel_120.pages_json = updated_120
+                rel_120.title = PATCH_120_TITLE
+                rel_120.is_active = True
 
         db.commit()
-        db.refresh(rel_110)
-        return rel_110
+        db.refresh(rel_120)
+        return rel_120
     except Exception as exc:
         logger.error(f"[ONBOARDING SEED ERROR] Failed to seed release: {exc}")
         db.rollback()

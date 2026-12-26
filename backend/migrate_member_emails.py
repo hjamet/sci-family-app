@@ -47,7 +47,7 @@ MEMBER_EMAILS_MAPPING = [
         "prenom_key": "eugenie",
         "name_key": "eugenie",
         "id_target": 5,
-        "email": "eugenie_jamet@yahoo.fr",
+        "email": "eejamet@gmail.com",
         "label": "Eugénie Jamet"
     },
     {
