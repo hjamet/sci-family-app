@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import PageHeroBanner, { HeroActionButton } from '../components/common/PageHeroBanner';
+import TricountGroupWorkspace from '../components/tricount/TricountGroupWorkspace';
 import {
   fetchTricount,
   createTricountGroup,
@@ -64,7 +65,6 @@ export default function TricountPage({ currentUser }) {
   // Remboursements & suppressions
   const [settlingKey, setSettlingKey] = useState(null);
   const [undoingId, setUndoingId] = useState(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
   const [confirmDeleteGroup, setConfirmDeleteGroup] = useState(false);
   const [deletingGroup, setDeletingGroup] = useState(false);
@@ -179,21 +179,12 @@ export default function TricountPage({ currentUser }) {
     () => participants.filter((p) => p.is_external),
     [participants]
   );
-  const settlements = useMemo(
-    () => (Array.isArray(activeGroup?.settlements) ? activeGroup.settlements : []),
-    [activeGroup]
-  );
-  const completedSettlements = useMemo(
-    () => (Array.isArray(activeGroup?.completed_settlements) ? activeGroup.completed_settlements : []),
-    [activeGroup]
-  );
-  const expenses = useMemo(
-    () => (Array.isArray(activeGroup?.expenses) ? activeGroup.expenses : []),
-    [activeGroup]
-  );
-  const nonZeroParticipants = useMemo(
-    () => participants.filter((p) => Math.abs(Number(p.net_balance || 0)) >= 0.01),
-    [participants]
+  const myParticipant = useMemo(
+    () =>
+      participants.find(
+        (p) => !p.is_external && activeMemberId != null && Number(p.member_id) === Number(activeMemberId)
+      ) || null,
+    [participants, activeMemberId]
   );
 
   const handleSelectGroup = (gid) => {
@@ -426,21 +417,33 @@ export default function TricountPage({ currentUser }) {
   };
 
   // --- Dépenses ---
-  const openExpenseDrawer = () => {
+  const openExpenseDrawer = (prefill = {}) => {
     if (!activeGroup) {
       openCreateGroupDrawer();
       return;
     }
-    setFormTitle('');
-    setFormAmount('');
+    setFormTitle(typeof prefill?.title === 'string' ? prefill.title : '');
+    setFormAmount(typeof prefill?.amount === 'string' ? prefill.amount : '');
     setFormDate(todayIsoDate());
-    const myPart = participants.find(
-      (p) => !p.is_external && activeMemberId != null && Number(p.member_id) === Number(activeMemberId)
-    );
-    setFormPaidByPartId(myPart?.id || participants[0]?.id || null);
+    setFormPaidByPartId(myParticipant?.id || participants[0]?.id || null);
     setFormParticipantIds(participants.map((p) => p.id));
     setFormError(null);
     setIsExpenseDrawerOpen(true);
+  };
+
+  const handleQuickCreateExpense = async ({ title, amount }) => {
+    if (!activeGroup || !myParticipant) {
+      throw new Error('Impossible de déterminer votre participation sur ce pot commun.');
+    }
+    const updated = await createTricountExpense({
+      group_id: activeGroup.id,
+      title,
+      amount,
+      paid_by_participant_id: Number(myParticipant.id),
+      participant_ids: participants.map((p) => Number(p.id)),
+      expense_date: todayIsoDate(),
+    });
+    setData(updated?.state || updated);
   };
 
   const toggleExpenseParticipant = (pid) => {
@@ -543,7 +546,6 @@ export default function TricountPage({ currentUser }) {
       setDeletingId(entryId);
       const updated = await deleteTricountExpense(entryId);
       setData(updated?.state || updated);
-      setConfirmDeleteId(null);
     } catch (err) {
       setActionError(err.message || 'Erreur lors de la suppression.');
     } finally {
@@ -797,15 +799,6 @@ export default function TricountPage({ currentUser }) {
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
-                    id="btn-add-tricount-expense"
-                    type="button"
-                    onClick={openExpenseDrawer}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[6px] bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-sm font-medium transition-colors cursor-pointer"
-                  >
-                    <span className="material-symbols-outlined text-[18px]">add</span>
-                    <span>Ajouter une dépense</span>
-                  </button>
-                  <button
                     type="button"
                     onClick={() => setIsAddGuestOpen((v) => !v)}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[6px] bg-[#EFECE2] hover:bg-[#E5DFD2] border border-[#D6CEBE] text-[#1E1C1A] text-xs font-medium transition-colors cursor-pointer"
@@ -947,303 +940,23 @@ export default function TricountPage({ currentUser }) {
             </section>
           )}
 
-          {/* ==================== GRILLE 2 COLONNES : QUI DOIT À QUI + DÉPENSES ==================== */}
+          {/* ==================== GRILLE 2 COLONNES : MES DÉPENSES + CE QUE JE DOIS / CE QU'ON ME DOIT ==================== */}
           {activeGroup && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
-              {/* Colonne gauche : Qui doit à qui + Remboursements effectués */}
-              <section className="lg:col-span-5 space-y-4">
-                <h2 className="font-serif text-xl font-semibold text-[#153C30]">
-                  Qui doit à qui
-                </h2>
-
-                {settlements.length === 0 ? (
-                  <div className="rounded-[10px] bg-[#FAF8F2] border border-[#D6CEBE] px-4 py-5 text-sm text-[#535B55] flex items-center gap-2">
-                    <span className="material-symbols-outlined text-[19px] text-[#1B4D3E]">check_circle</span>
-                    <span>Tout est équilibré sur ce pot commun.</span>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {settlements.map((s) => {
-                      const key = `${s.from_participant_id}-${s.to_participant_id}`;
-                      const isMyDebt =
-                        activeMemberId != null && Number(s.from_member_id) === Number(activeMemberId);
-                      const isSettling = settlingKey === key;
-                      const isCopied = copiedKey === key;
-
-                      return (
-                        <article
-                          key={key}
-                          className={`rounded-[10px] bg-[#FAF8F2] border border-[#D6CEBE] p-4 space-y-3 ${
-                            isMyDebt ? 'border-l-[3px] border-l-[#1B4D3E]' : ''
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <p className="text-[15px] text-[#1E1C1A] leading-snug">
-                              <span className="font-semibold">{s.from_prenom}</span>
-                              <span className="text-[#6B655D]"> doit </span>
-                              <span className="font-mono font-semibold tabular-nums text-[#1E1C1A]">
-                                {formatEuro(s.amount)}
-                              </span>
-                              <span className="text-[#6B655D]"> à </span>
-                              <span className="font-semibold">{s.to_prenom}</span>
-                            </p>
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FBF4E4] border border-[#E5D09D] text-[#6E490D] text-[11px] font-medium shrink-0">
-                              Pas encore fait
-                            </span>
-                          </div>
-
-                          <div className="border-t border-[#E6DFD2] pt-2.5 space-y-1.5">
-                            <div className="text-xs text-[#6B655D]">
-                              Envoyer {formatEuro(s.amount)} à {s.to_name}
-                            </div>
-
-                            {s.has_to_iban ? (
-                              <div className="flex items-center justify-between gap-2 rounded-[6px] bg-[#EFECE2]/70 border border-[#DFD8C8] px-2.5 py-2">
-                                <span className="font-mono text-xs sm:text-[13px] text-[#1E1C1A] tracking-wide select-all break-all">
-                                  {s.to_iban}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => handleCopyText(s.to_iban_compact || s.to_iban, key)}
-                                  className="px-2.5 py-1 rounded-[6px] bg-[#FAF8F2] hover:bg-[#DCECE3] border border-[#D6CEBE] text-xs font-medium text-[#1B4D3E] shrink-0 transition-colors cursor-pointer"
-                                >
-                                  {isCopied ? 'Copié' : 'Copier'}
-                                </button>
-                              </div>
-                            ) : (
-                              <div className="text-xs text-[#8C857B]">
-                                IBAN non renseigné par {s.to_prenom}
-                              </div>
-                            )}
-                          </div>
-
-                          {s.can_mark_done && (
-                            <div className="pt-1 flex items-center justify-end">
-                              <button
-                                type="button"
-                                disabled={isSettling}
-                                onClick={() => handleMarkReimbursed(s, key)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-[#E5EFE9] hover:bg-[#D4E6DC] border border-[#BBD2C5] text-[#153C30] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
-                              >
-                                <span className="material-symbols-outlined text-[16px]">check_circle</span>
-                                <span>
-                                  {isSettling
-                                    ? 'Enregistrement…'
-                                    : isMyDebt
-                                      ? "C'est fait, j'ai remboursé"
-                                      : "C'est fait, remboursé"}
-                                </span>
-                              </button>
-                            </div>
-                          )}
-                        </article>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Remboursements marqués « C'est fait » avec bascule réversible « Pas encore fait » */}
-                {completedSettlements.length > 0 && (
-                  <div className="pt-3 border-t border-[#D6CEBE]/80 space-y-2.5">
-                    <h3 className="text-xs font-medium uppercase tracking-wider text-[#6B655D]">
-                      Remboursements effectués
-                    </h3>
-                    <div className="space-y-2">
-                      {completedSettlements.map((cs) => {
-                        const isUndoing = undoingId === cs.entry_id;
-                        return (
-                          <div
-                            key={cs.entry_id}
-                            className="rounded-[10px] bg-[#F4F8F4] border border-[#C5D8CD] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
-                          >
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5 text-sm text-[#153C30]">
-                                <span className="material-symbols-outlined text-[16px] text-[#1B4D3E]">
-                                  check_circle
-                                </span>
-                                <span className="font-semibold">{cs.from_prenom}</span>
-                                <span className="text-[#535B55]">→</span>
-                                <span className="font-semibold">{cs.to_prenom}</span>
-                                <span className="font-mono text-xs font-semibold tabular-nums ml-1">
-                                  {formatEuro(cs.amount)}
-                                </span>
-                              </div>
-                              <div className="text-[11px] text-[#535B55] mt-0.5">
-                                C&apos;est fait · {formatShortDate(cs.expense_date)}
-                              </div>
-                            </div>
-
-                            {cs.can_undo && (
-                              <button
-                                type="button"
-                                disabled={isUndoing}
-                                onClick={() => handleMarkNotDoneYet(cs.entry_id)}
-                                className="px-2.5 py-1 rounded-[6px] bg-white hover:bg-[#F8EAE5] border border-[#D6CEBE] text-[11px] font-medium text-[#6B655D] hover:text-[#6E2C22] transition-colors cursor-pointer disabled:opacity-50"
-                              >
-                                {isUndoing ? 'Annulation…' : 'Pas encore fait'}
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Soldes nets */}
-                {nonZeroParticipants.length > 0 && (
-                  <div className="pt-3 border-t border-[#D6CEBE]/80 space-y-2">
-                    <h3 className="text-xs font-medium uppercase tracking-wider text-[#6B655D]">
-                      Soldes nets
-                    </h3>
-                    <div className="rounded-[10px] bg-[#FAF8F2] border border-[#D6CEBE] divide-y divide-[#E6DFD2]">
-                      {nonZeroParticipants.map((p) => {
-                        const bal = Number(p.net_balance || 0);
-                        return (
-                          <div
-                            key={p.id}
-                            className="px-3.5 py-2 flex items-center justify-between text-sm"
-                          >
-                            <span className="text-[#1E1C1A]">
-                              {p.prenom}
-                              {p.is_external ? (
-                                <span className="text-xs text-[#6B655D] ml-1">(ext.)</span>
-                              ) : null}
-                            </span>
-                            <span
-                              className={`font-mono text-xs font-medium tabular-nums ${
-                                bal > 0 ? 'text-[#1B4D3E]' : 'text-[#A8382B]'
-                              }`}
-                            >
-                              {bal > 0 ? `+${formatEuro(bal)}` : formatEuro(bal)}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </section>
-
-              {/* Colonne droite : Journal des dépenses */}
-              <section className="lg:col-span-7 space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="font-serif text-xl font-semibold text-[#153C30]">
-                    Dépenses du pot commun
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={openExpenseDrawer}
-                    className="text-xs font-semibold text-[#1B4D3E] hover:underline cursor-pointer"
-                  >
-                    Ajouter une dépense
-                  </button>
-                </div>
-
-                <div className="rounded-[10px] bg-[#FAF8F2] border border-[#D6CEBE] divide-y divide-[#E6DFD2]">
-                  {expenses.length === 0 ? (
-                    <div className="px-4 py-8 text-center space-y-2">
-                      <p className="text-sm text-[#6B655D]">
-                        Aucune dépense enregistrée dans ce pot commun.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={openExpenseDrawer}
-                        className="text-xs font-semibold text-[#1B4D3E] hover:underline cursor-pointer"
-                      >
-                        Ajouter la première dépense
-                      </button>
-                    </div>
-                  ) : (
-                    expenses.map((exp) => {
-                      const isSettlement = exp.entry_type === 'settlement';
-                      const partIds = Array.isArray(exp.participant_ids) ? exp.participant_ids : [];
-                      const partPrenoms = Array.isArray(exp.participants)
-                        ? exp.participants.map((p) => p.prenom).filter(Boolean)
-                        : [];
-                      const isAll =
-                        !isSettlement &&
-                        participants.length > 0 &&
-                        partIds.length === participants.length;
-                      const isConfirmingDel = confirmDeleteId === exp.id;
-                      const isDeleting = deletingId === exp.id;
-
-                      return (
-                        <div
-                          key={exp.id}
-                          className="px-4 py-3.5 flex items-center justify-between gap-4"
-                        >
-                          <div className="min-w-0">
-                            <div
-                              className={`text-sm truncate ${
-                                isSettlement
-                                  ? 'text-[#1B4D3E]'
-                                  : 'font-medium text-[#1E1C1A]'
-                              }`}
-                            >
-                              {isSettlement
-                                ? `Remboursement effectué · ${exp.paid_by_prenom} → ${partPrenoms[0] || ''}`
-                                : exp.title}
-                            </div>
-                            <div className="text-xs text-[#6B655D] mt-0.5 truncate">
-                              {isSettlement
-                                ? formatShortDate(exp.expense_date)
-                                : `${formatShortDate(exp.expense_date)} · Payé par ${exp.paid_by_prenom} · Pour ${
-                                    isAll ? 'tous' : partPrenoms.join(', ')
-                                  }`}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-3 shrink-0">
-                            <span
-                              className={`font-mono text-sm tabular-nums ${
-                                isSettlement
-                                  ? 'text-[#1B4D3E]'
-                                  : 'font-medium text-[#1E1C1A]'
-                              }`}
-                            >
-                              {formatEuro(exp.amount)}
-                            </span>
-
-                            {exp.can_delete &&
-                              (isConfirmingDel ? (
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={isDeleting}
-                                    onClick={() => handleDeleteEntry(exp.id)}
-                                    className="px-2 py-0.5 rounded-[6px] bg-[#A8382B] text-[#FAF8F2] text-xs font-medium cursor-pointer disabled:opacity-50"
-                                  >
-                                    {isDeleting ? '…' : 'Supprimer'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isDeleting}
-                                    onClick={() => setConfirmDeleteId(null)}
-                                    className="text-xs text-[#6B655D] hover:text-[#1E1C1A] cursor-pointer"
-                                  >
-                                    Non
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(exp.id)}
-                                  className="text-[#9B948A] hover:text-[#A8382B] transition-colors p-1 cursor-pointer"
-                                  aria-label="Supprimer cette ligne"
-                                  title="Supprimer"
-                                >
-                                  <span className="material-symbols-outlined text-[17px]">delete</span>
-                                </button>
-                              ))}
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </section>
-            </div>
+            <TricountGroupWorkspace
+              group={activeGroup}
+              myParticipantId={myParticipant?.id ?? null}
+              myPrenom={activeMember?.prenom || myParticipant?.prenom || null}
+              onQuickCreateExpense={handleQuickCreateExpense}
+              onOpenAdvancedExpense={openExpenseDrawer}
+              onMarkReimbursed={handleMarkReimbursed}
+              onMarkNotDoneYet={handleMarkNotDoneYet}
+              onDeleteExpense={handleDeleteEntry}
+              onCopyText={handleCopyText}
+              copiedKey={copiedKey}
+              settlingKey={settlingKey}
+              undoingId={undoingId}
+              deletingId={deletingId}
+            />
           )}
         </>
       )}
