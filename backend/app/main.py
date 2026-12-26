@@ -9647,6 +9647,7 @@ def set_heating_mode(
     setting.mode = req.mode
     setting.updated_by = author
     setting.updated_at = datetime.utcnow()
+    _clear_indefinite_manual_hold(setting)
     dhw_setting.mode = "on" if is_dhw else "off"
     dhw_setting.updated_by = author
     dhw_setting.updated_at = datetime.utcnow()
@@ -9784,6 +9785,7 @@ def set_dhw_mode(
     heating_setting.mode = ViCareService.resolve_unified_mode(is_heating=is_heating, is_dhw=req.is_active)
     heating_setting.updated_by = author
     heating_setting.updated_at = datetime.utcnow()
+    _clear_indefinite_manual_hold(heating_setting)
     sync_presbytere_domotique_tags(db, is_heating=is_heating, is_dhw=req.is_active, heating_temp=heating_setting.target_temperature)
     db.commit()
     if isinstance(res, dict):
@@ -11269,6 +11271,7 @@ def update_heating_settings(
     setting.mode = target_mode
     setting.updated_by = author
     setting.updated_at = datetime.utcnow()
+    _clear_indefinite_manual_hold(setting)
     dhw_setting.target_temperature = new_dhw_target_temperature
     dhw_setting.mode = "on" if is_dhw else "off"
     dhw_setting.updated_by = author
@@ -13739,6 +13742,33 @@ MAX_PREHEAT_LEAD_HOURS = 24.0
 VICARE_KNOWN_MODES = ("standby", "dhw", "dhwAndHeating", "forcedNormal", "forcedReduced")
 
 
+def _has_indefinite_manual_hold(setting: Optional[ThermalSettings]) -> bool:
+    """Indique si une exception ponctuelle de marche continue sans expiration est active."""
+    if not setting or not setting.schedule_json:
+        return False
+    try:
+        data = json.loads(setting.schedule_json)
+        return isinstance(data, dict) and bool(data.get("indefinite_manual_hold"))
+    except Exception:
+        return False
+
+
+def _clear_indefinite_manual_hold(setting: Optional[ThermalSettings]) -> bool:
+    """Retire le drapeau ponctuel indefinite_manual_hold de setting.schedule_json. Retourne True si modifié."""
+    if not setting or not setting.schedule_json:
+        return False
+    try:
+        data = json.loads(setting.schedule_json)
+    except Exception:
+        return False
+    if not isinstance(data, dict) or not data.get("indefinite_manual_hold"):
+        return False
+    for key in ("indefinite_manual_hold", "activated_at", "reason"):
+        data.pop(key, None)
+    setting.schedule_json = json.dumps(data) if data else None
+    return True
+
+
 def parse_domotique_wishes(notes: Optional[str]) -> dict:
     """
     Souhaits domotiques d'une réservation, lus segment par segment dans le bloc « [Domotique: a • b • c] »
@@ -14216,10 +14246,31 @@ def evaluate_and_sync_stay_heating(db: Session, force_sync: bool = False, dry_ru
     target_mode = ViCareService.resolve_unified_mode(is_heating=need_heating, is_dhw=need_dhw)
     target_dhw_state = "on" if need_dhw else "off"
 
-    # 3. Allumage manuel hors séjour : respecté MANUAL_HEATING_OVERRIDE_HOURS heures (un arrêt manuel est immédiat,
-    #    puisque la cible hors séjour est déjà standby).
+    # 3. Allumage manuel hors séjour :
+    #    - Exception ponctuelle de marche continue (indefinite_manual_hold dans schedule_json) : maintenue sans
+    #      expiration jusqu'à arrêt manuel sur la chaudière / l'app ViCare (live_mode == standby), depuis le site,
+    #      ou reprise par un séjour confirmé actif.
+    #    - Allumage manuel standard : respecté MANUAL_HEATING_OVERRIDE_HOURS heures (un arrêt manuel est immédiat,
+    #      puisque la cible hors séjour est déjà standby).
     manual_override_until = None
-    if (
+    indefinite_hold_active = False
+    clear_indefinite_hold = False
+    has_indefinite_hold = _has_indefinite_manual_hold(setting)
+
+    if has_indefinite_hold:
+        if active_stays:
+            clear_indefinite_hold = True
+        elif live_known and live_mode == "standby":
+            clear_indefinite_hold = True
+        elif setting.mode in ("dhw", "dhwAndHeating"):
+            indefinite_hold_active = True
+            target_mode = setting.mode
+            target_dhw_state = dhw_setting.mode or "on"
+            need_heating = target_mode == "dhwAndHeating"
+            need_dhw = target_dhw_state == "on"
+        else:
+            clear_indefinite_hold = True
+    elif (
         not active_stays
         and setting.mode in ("dhw", "dhwAndHeating")
         and setting.updated_by
@@ -14244,7 +14295,7 @@ def evaluate_and_sync_stay_heating(db: Session, force_sync: bool = False, dry_ru
     db_out_of_sync = (current_heating_mode != target_mode) or (current_dhw_mode != target_dhw_state)
     hardware_out_of_sync = live_mode in VICARE_KNOWN_MODES and live_mode != target_mode
     temp_changed = need_heating and (setting.target_temperature is not None) and (abs(float(setting.target_temperature) - float(target_temp)) >= 0.5)
-    sync_required = db_out_of_sync or hardware_out_of_sync or temp_changed or force_sync
+    sync_required = db_out_of_sync or hardware_out_of_sync or temp_changed or clear_indefinite_hold or force_sync
 
     commands_sent = 0
     vicare_error = None
@@ -14280,7 +14331,18 @@ def evaluate_and_sync_stay_heating(db: Session, force_sync: bool = False, dry_ru
             setting.target_temperature = configured_comfort_temp
             dhw_setting.mode = target_dhw_state
             dhw_setting.target_temperature = target_dhw_temp
-            if manual_override_until is None:
+            if clear_indefinite_hold and _clear_indefinite_manual_hold(setting):
+                clear_reason = (
+                    "séjour confirmé actif"
+                    if active_stays
+                    else "arrêt manuel détecté sur la chaudière ou l'app ViCare (standby)"
+                )
+                db.add(Log(
+                    action="HEATING_INDEFINITE_HOLD_CLEARED",
+                    user_name=HEATING_AUTOMATION_AUTHOR,
+                    details=f"Exception marche continue chaudière levée automatiquement ({clear_reason}). Retour à l'asservissement normal aux séjours."
+                ))
+            if manual_override_until is None and not indefinite_hold_active:
                 setting.updated_by = HEATING_AUTOMATION_AUTHOR
                 setting.updated_at = datetime.utcnow()
                 dhw_setting.updated_by = HEATING_AUTOMATION_AUTHOR
@@ -14322,6 +14384,7 @@ def evaluate_and_sync_stay_heating(db: Session, force_sync: bool = False, dry_ru
         "target_comfort_temperature": configured_comfort_temp,
         "target_dhw_temperature": target_dhw_temp,
         "manual_override_until": manual_override_until.isoformat() if manual_override_until else None,
+        "indefinite_manual_hold": indefinite_hold_active,
         "db_out_of_sync": db_out_of_sync,
         "hardware_out_of_sync": hardware_out_of_sync,
         "sync_required": sync_required,

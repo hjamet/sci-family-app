@@ -2183,6 +2183,15 @@ def execute_toaster_action(
             setting.target_temperature = target_temp
             setting.updated_by = member_display
             setting.updated_at = datetime.utcnow()
+            if setting.schedule_json:
+                try:
+                    sched_data = json.loads(setting.schedule_json)
+                    if isinstance(sched_data, dict) and sched_data.get("indefinite_manual_hold"):
+                        for k in ("indefinite_manual_hold", "activated_at", "reason"):
+                            sched_data.pop(k, None)
+                        setting.schedule_json = json.dumps(sched_data) if sched_data else None
+                except Exception:
+                    pass
 
             dhw_setting = prod_db.query(ThermalSettings).filter(ThermalSettings.equipment_type == "dhw").first()
             if not dhw_setting:
