@@ -31,11 +31,15 @@ export default function TricountGroupWorkspace({
   onQuickCreateExpense,
   onOpenAdvancedExpense,
   onMarkReimbursed,
+  onConfirmSettlement,
+  onDisputeSettlement,
   onMarkNotDoneYet,
   onDeleteExpense,
   onCopyText,
   copiedKey = null,
   settlingKey = null,
+  confirmingId = null,
+  disputingId = null,
   undoingId = null,
   deletingId = null,
 }) {
@@ -153,7 +157,9 @@ export default function TricountGroupWorkspace({
     [participants]
   );
 
-  const myNetBalance = Number(myParticipant?.net_balance || 0);
+  const myNetBalance = Number(
+    group?.my_pending_net_balance ?? myParticipant?.net_balance ?? 0
+  );
 
   const parsedQuickAmount = Number(String(quickAmount).replace(',', '.'));
   const hasValidQuickAmount =
@@ -193,22 +199,44 @@ export default function TricountGroupWorkspace({
   };
 
   const renderSettlementCard = (s) => {
-    const key = `${s.from_participant_id}-${s.to_participant_id}`;
+    const status = s.settlement_status || 'open';
+    const key = s.entry_id
+      ? `entry-${s.entry_id}`
+      : `${s.from_participant_id}-${s.to_participant_id}`;
     const isMyDebt =
       isParticipant && Number(s.from_participant_id) === Number(myParticipant.id);
     const isOwedToMe =
       isParticipant && Number(s.to_participant_id) === Number(myParticipant.id);
     const isSettling = settlingKey === key;
+    const isConfirming = s.entry_id != null && confirmingId === s.entry_id;
+    const isDisputing = s.entry_id != null && disputingId === s.entry_id;
+    const isUndoing = s.entry_id != null && undoingId === s.entry_id;
     const isCopied = copiedKey === key;
+    const isAwaitingCreditor = status === 'awaiting_creditor';
+    const isAwaitingDebtor = status === 'awaiting_debtor';
+
+    let badgeText = 'Pas encore fait';
+    let badgeClass = 'bg-[#FBF4E4] border-[#E5D09D] text-[#6E490D]';
+    if (isAwaitingCreditor) {
+      badgeText = `${s.from_prenom} a indiqué avoir remboursé`;
+      badgeClass = 'bg-[#E5EFE9] border-[#BBD2C5] text-[#153C30]';
+    } else if (isAwaitingDebtor) {
+      badgeText = `${s.to_prenom} a indiqué avoir reçu`;
+      badgeClass = 'bg-[#E5EFE9] border-[#BBD2C5] text-[#153C30]';
+    }
 
     return (
       <article
         key={key}
         className={`rounded-[10px] bg-[#FAF8F2] border border-[#D6CEBE] p-4 space-y-3 ${
-          isMyDebt ? 'border-l-[3px] border-l-[#1B4D3E]' : ''
+          isAwaitingCreditor && isOwedToMe
+            ? 'border-l-[3px] border-l-[#9A6B19]'
+            : isMyDebt
+              ? 'border-l-[3px] border-l-[#1B4D3E]'
+              : ''
         }`}
       >
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <p className="text-[15px] text-[#1E1C1A] leading-snug">
             {isMyDebt ? (
               <>
@@ -240,10 +268,24 @@ export default function TricountGroupWorkspace({
               </>
             )}
           </p>
-          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#FBF4E4] border border-[#E5D09D] text-[#6E490D] text-[11px] font-medium shrink-0">
-            Pas encore fait
+          <span
+            className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] font-medium shrink-0 ${badgeClass}`}
+          >
+            {badgeText}
           </span>
         </div>
+
+        {/* Bandeau d'alerte si le bénéficiaire a contesté un précédent « C'est fait » */}
+        {status === 'open' && s.last_disputed_at && (
+          <div className="rounded-[6px] bg-[#F8EAE5] border border-[#DFC0B7] px-3 py-2 text-xs text-[#6E2C22] flex items-center gap-2">
+            <span className="material-symbols-outlined text-[16px] text-[#A8382B] shrink-0">
+              error_outline
+            </span>
+            <span>
+              {s.last_disputed_by_prenom || s.to_prenom} a indiqué ne pas avoir reçu ce remboursement.
+            </span>
+          </div>
+        )}
 
         <div className="border-t border-[#E6DFD2] pt-2.5 space-y-1.5">
           <div className="text-xs text-[#6B655D]">
@@ -274,7 +316,8 @@ export default function TricountGroupWorkspace({
           )}
         </div>
 
-        {s.can_mark_done && (
+        {/* Actions selon l'état du flux de double confirmation souple */}
+        {status === 'open' && s.can_mark_done && (
           <div className="pt-1 flex items-center justify-end">
             <button
               type="button"
@@ -291,6 +334,63 @@ export default function TricountGroupWorkspace({
                     : "C'est fait, remboursé"}
               </span>
             </button>
+          </div>
+        )}
+
+        {isAwaitingCreditor && s.can_confirm && (
+          <div className="pt-1 flex flex-wrap items-center justify-end gap-2">
+            {s.can_dispute && onDisputeSettlement && (
+              <button
+                type="button"
+                disabled={isDisputing || isConfirming}
+                onClick={() => onDisputeSettlement(s)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-white hover:bg-[#F8EAE5] border border-[#DFC0B7] text-[#6E2C22] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-[15px]">cancel</span>
+                <span>
+                  {isDisputing ? 'Envoi…' : "Non, le remboursement n'a pas eu lieu"}
+                </span>
+              </button>
+            )}
+            {onConfirmSettlement && (
+              <button
+                type="button"
+                disabled={isConfirming || isDisputing}
+                onClick={() => onConfirmSettlement(s)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-[16px]">check_circle</span>
+                <span>
+                  {isConfirming ? 'Confirmation…' : "Je confirme, c'est bien remboursé"}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {isAwaitingDebtor && s.can_confirm && (
+          <div className="pt-1 flex flex-wrap items-center justify-end gap-2">
+            {s.can_undo && onMarkNotDoneYet && (
+              <button
+                type="button"
+                disabled={isUndoing || isConfirming}
+                onClick={() => onMarkNotDoneYet(s.entry_id)}
+                className="px-2.5 py-1.5 rounded-[6px] bg-white hover:bg-[#F8EAE5] border border-[#D6CEBE] text-xs font-medium text-[#6B655D] hover:text-[#6E2C22] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isUndoing ? 'Annulation…' : 'Pas encore payé'}
+              </button>
+            )}
+            {onConfirmSettlement && (
+              <button
+                type="button"
+                disabled={isConfirming || isUndoing}
+                onClick={() => onConfirmSettlement(s)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-[16px]">check_circle</span>
+                <span>{isConfirming ? 'Confirmation…' : "Je confirme, c'est fait"}</span>
+              </button>
+            )}
           </div>
         )}
       </article>
@@ -613,15 +713,24 @@ export default function TricountGroupWorkspace({
             <div className="space-y-2">
               {completedSettlements.map((cs) => {
                 const isUndoing = undoingId === cs.entry_id;
+                const isFullyConfirmed = cs.is_fully_confirmed !== false;
                 return (
                   <div
                     key={cs.entry_id}
-                    className="rounded-[10px] bg-[#F4F8F4] border border-[#C5D8CD] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                    className={`rounded-[10px] border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 ${
+                      isFullyConfirmed
+                        ? 'bg-[#F4F8F4] border-[#C5D8CD]'
+                        : 'bg-[#FBF8F0] border-[#E5D7B7]'
+                    }`}
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-sm text-[#153C30]">
-                        <span className="material-symbols-outlined text-[16px] text-[#1B4D3E]">
-                          check_circle
+                        <span
+                          className={`material-symbols-outlined text-[16px] ${
+                            isFullyConfirmed ? 'text-[#1B4D3E]' : 'text-[#9A6B19]'
+                          }`}
+                        >
+                          {isFullyConfirmed ? 'check_circle' : 'schedule'}
                         </span>
                         <span className="font-semibold">{cs.from_prenom}</span>
                         <span className="text-[#535B55]">→</span>
@@ -631,7 +740,7 @@ export default function TricountGroupWorkspace({
                         </span>
                       </div>
                       <div className="text-[11px] text-[#535B55] mt-0.5">
-                        C&apos;est fait · {formatShortDate(cs.expense_date)}
+                        {cs.status_label || "C'est fait"} · {formatShortDate(cs.expense_date)}
                       </div>
                     </div>
 

@@ -699,6 +699,7 @@ class TricountGroup(Base):
     reservation_id = Column(Integer, ForeignKey("reservations.id", ondelete="SET NULL"), nullable=True, index=True)
     created_by_member_id = Column(Integer, ForeignKey("members.id", ondelete="SET NULL"), nullable=True)
     status = Column(String(30), default="open", nullable=False, server_default="open")  # 'open' | 'archived'
+    invite_token = Column(String(64), unique=True, index=True, nullable=True)  # Lien d'invitation unique partagé pour tous les invités extérieurs du groupe
     email_notified_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
@@ -709,7 +710,7 @@ class TricountGroup(Base):
 
 
 class TricountParticipant(Base):
-    """Participant d'un pot commun Tricount (associé SCI ou personne extérieure invitée par lien unique)."""
+    """Participant d'un pot commun Tricount (associé SCI ou personne extérieure invitée)."""
     __tablename__ = "tricount_participants"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -718,7 +719,7 @@ class TricountParticipant(Base):
     display_name = Column(String(120), nullable=False)
     email = Column(String(255), nullable=True)
     is_external = Column(Boolean, default=False, nullable=False, server_default="0")
-    invite_token = Column(String(64), unique=True, index=True, nullable=True)
+    invite_token = Column(String(64), unique=True, index=True, nullable=True)  # Rétro-compatibilité anciens liens individuels
     iban = Column(String(64), nullable=True)  # Utilisé pour les invités extérieurs (les associés lisent members.iban)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
@@ -739,10 +740,14 @@ class TricountExpense(Base):
     paid_by_participant_id = Column(Integer, ForeignKey("tricount_participants.id", ondelete="CASCADE"), nullable=True, index=True)
     participants_json = Column(Text, nullable=False, default="[]")  # Legacy member_ids ou fallback
     participant_ids_json = Column(Text, nullable=True)  # JSON list[int] des tricount_participants.id bénéficiaires
-    entry_type = Column(String(20), default="expense", nullable=False, server_default="expense")  # 'expense' | 'settlement'
+    entry_type = Column(String(20), default="expense", nullable=False, server_default="expense")  # 'expense' | 'settlement' | 'settlement_disputed'
     reservation_id = Column(Integer, ForeignKey("reservations.id", ondelete="SET NULL"), nullable=True, index=True)
     created_by_member_id = Column(Integer, ForeignKey("members.id", ondelete="SET NULL"), nullable=True)
     created_by_participant_id = Column(Integer, ForeignKey("tricount_participants.id", ondelete="SET NULL"), nullable=True)
+    debtor_confirmed_at = Column(DateTime, nullable=True)
+    creditor_confirmed_at = Column(DateTime, nullable=True)
+    disputed_at = Column(DateTime, nullable=True)
+    disputed_by_participant_id = Column(Integer, ForeignKey("tricount_participants.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
     group = relationship("TricountGroup", back_populates="expenses", foreign_keys=[group_id])
@@ -750,6 +755,7 @@ class TricountExpense(Base):
     paid_by_participant = relationship("TricountParticipant", foreign_keys=[paid_by_participant_id])
     created_by = relationship("Member", foreign_keys=[created_by_member_id])
     created_by_participant = relationship("TricountParticipant", foreign_keys=[created_by_participant_id])
+    disputed_by_participant = relationship("TricountParticipant", foreign_keys=[disputed_by_participant_id])
     reservation = relationship("Reservation", foreign_keys=[reservation_id])
 
 

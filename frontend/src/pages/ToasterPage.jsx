@@ -2769,13 +2769,17 @@ export default function ToasterPage({ currentUser }) {
                 isTricountCard &&
                 ((tricountOp === 'create_group' &&
                   !String(card.payload?.group_title || card.payload?.title || '').trim()) ||
-                  (tricountOp === 'add_guest' && !String(card.payload?.guest_name || '').trim()) ||
+                  ((tricountOp === 'add_guest' || tricountOp === 'add_participant' || tricountOp === 'remove_participant') &&
+                    !String(card.payload?.guest_name || '').trim()) ||
                   (tricountOp === 'add_expense' &&
                     (!String(card.payload?.title || '').trim() || !(Number(card.payload?.amount) > 0))) ||
                   (tricountOp === 'settle' &&
                     (!String(card.payload?.to_member || '').trim() || !(Number(card.payload?.amount) > 0))) ||
                   (tricountOp === 'set_iban' && !String(card.payload?.iban || '').trim()) ||
-                  (tricountOp === 'delete_expense' && !card.payload?.entry_id));
+                  ((tricountOp === 'delete_expense' ||
+                    tricountOp === 'confirm_settlement' ||
+                    tricountOp === 'dispute_settlement') &&
+                    !card.payload?.entry_id));
 
               // Exclure des puces vertes génériques les champs qui disposent d'un éditeur structuré dédié
               const STAY_DEDICATED_KEYS = new Set([
@@ -4418,7 +4422,7 @@ export default function ToasterPage({ currentUser }) {
 
                                 <div>
                                   <label className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] block mb-1">
-                                    Personnes extérieures (séparées par virgule — 1 lien unique par personne)
+                                    Personnes extérieures (séparées par virgule — un seul lien partagé)
                                   </label>
                                   <input
                                     type="text"
@@ -4451,10 +4455,12 @@ export default function ToasterPage({ currentUser }) {
                               </>
                             )}
 
-                            {tricountOp === 'add_guest' && (
+                            {(tricountOp === 'add_guest' || tricountOp === 'add_participant' || tricountOp === 'remove_participant') && (
                               <div>
                                 <label className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D] block mb-1">
-                                  Prénom / nom de la personne extérieure
+                                  {tricountOp === 'remove_participant'
+                                    ? 'Participant à retirer (rééquilibrage automatique)'
+                                    : 'Prénom / nom du participant à ajouter'}
                                 </label>
                                 <input
                                   type="text"
@@ -4466,9 +4472,17 @@ export default function ToasterPage({ currentUser }) {
                                       payload: { ...(c.payload || {}), guest_name: e.target.value },
                                     }))
                                   }
-                                  placeholder="Ex. Annabelle"
+                                  placeholder="Ex. Alexandre, Julien…"
                                   className="w-full px-2.5 py-1.5 rounded-[6px] bg-white border border-[#D6CEBE] text-xs text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
                                 />
+                              </div>
+                            )}
+
+                            {(tricountOp === 'confirm_settlement' || tricountOp === 'dispute_settlement') && (
+                              <div className="text-xs text-[#1E1C1A]">
+                                {tricountOp === 'dispute_settlement'
+                                  ? `Signaler le remboursement #${card.payload?.entry_id} comme non reçu (réouverture et e-mail de relance).`
+                                  : `Confirmer la réception du remboursement #${card.payload?.entry_id}.`}
                               </div>
                             )}
 

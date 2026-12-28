@@ -35,13 +35,13 @@ PATCH_120_PAGES: List[Dict[str, Any]] = [
             },
             {
                 "icon": "link",
-                "title": "Liens individuels pour les invités extérieurs",
-                "text": "Conjoints, amis ou proches de passage n'ont pas besoin de compte sur le portail : chaque personne extérieure dispose de son propre lien personnel pour consulter l'équilibre, ajouter ses frais et renseigner son IBAN."
+                "title": "Un lien d'invitation unique pour les invités",
+                "text": "Conjoints, amis ou proches de passage n'ont pas besoin de compte sur le portail : un seul lien partagé par pot commun leur permet de sélectionner leur prénom à l'ouverture, consulter l'équilibre, ajouter leurs frais et renseigner leur IBAN."
             },
             {
                 "icon": "account_balance",
-                "title": "IBAN enregistré une seule fois et suivi clair",
-                "text": "Enregistrez votre IBAN personnel une seule fois : dès que quelqu'un doit vous rembourser, il s'affiche automatiquement avec un bouton pour le copier en un clic, puis marquer le virement comme effectué (« C'est fait » / « Pas encore fait »)."
+                "title": "IBAN enregistré une fois et double confirmation souple",
+                "text": "Enregistrez votre IBAN personnel une seule fois : il s'affiche avec un bouton de copie dès qu'on vous doit un virement. Chacun peut marquer un remboursement comme effectué dans n'importe quel ordre, puis le bénéficiaire confirme la réception (ou signale que le virement n'a pas eu lieu avec relance par e-mail)."
             },
             {
                 "icon": "auto_awesome",

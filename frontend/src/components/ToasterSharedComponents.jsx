@@ -1902,8 +1902,18 @@ function SharedTricountWidget({ data }) {
                       <span className="text-[#6B655D]"> à </span>
                       <span className="font-semibold">{s.to_prenom}</span>
                     </div>
-                    <span className="px-2 py-0.5 rounded-full bg-[#FBF4E4] border border-[#E5D09D] text-[#6E490D] text-[10px] font-semibold shrink-0">
-                      Pas encore fait
+                    <span
+                      className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold shrink-0 ${
+                        s.settlement_status === 'awaiting_creditor' || s.settlement_status === 'awaiting_debtor'
+                          ? 'bg-[#E5EFE9] border-[#BBD2C5] text-[#153C30]'
+                          : 'bg-[#FBF4E4] border-[#E5D09D] text-[#6E490D]'
+                      }`}
+                    >
+                      {s.settlement_status === 'awaiting_creditor'
+                        ? 'Déclaré payé · à confirmer'
+                        : s.settlement_status === 'awaiting_debtor'
+                          ? 'Reçu confirmé · à valider'
+                          : 'Pas encore fait'}
                     </span>
                   </div>
                   {s.has_to_iban ? (
@@ -1951,29 +1961,28 @@ function SharedTricountWidget({ data }) {
           </div>
         )}
 
-        {externalGuests.length > 0 && (
+        {externalGuests.length > 0 && (activeGroup?.invite_url || activeGroup?.invite_token) && (
           <div className="pt-2 border-t border-[#E6DFD2] space-y-1.5">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D]">
-              Liens d&apos;invitation extérieurs
-            </div>
-            {externalGuests.map((eg) => {
-              const link = eg.invite_url || (eg.invite_token ? `${window.location.origin}/tricount/invite/${eg.invite_token}` : null);
-              const k = `ext-${eg.id}`;
-              return (
-                <div key={eg.id} className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-medium text-[#1E3A4A]">{eg.prenom}</span>
-                  {link && (
-                    <button
-                      type="button"
-                      onClick={() => copyText(link, k)}
-                      className="px-2 py-0.5 rounded-[6px] bg-[#E8EFF3] hover:bg-[#D7E4EC] border border-[#BFD1DD] text-[11px] font-medium text-[#1E3A4A] cursor-pointer"
-                    >
-                      {copiedKey === k ? 'Lien copié' : 'Copier son lien'}
-                    </button>
-                  )}
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <div className="text-[11px] font-medium uppercase tracking-wider text-[#6B655D]">
+                  Lien d&apos;invitation unique ({externalGuests.map((eg) => eg.prenom).join(', ')})
                 </div>
-              );
-            })}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  copyText(
+                    activeGroup.invite_url ||
+                      `${window.location.origin}/tricount/invite/${activeGroup.invite_token}`,
+                    `ext-group-${activeGroup.id}`
+                  )
+                }
+                className="px-2.5 py-1 rounded-[6px] bg-[#E8EFF3] hover:bg-[#D7E4EC] border border-[#BFD1DD] text-[11px] font-medium text-[#1E3A4A] shrink-0 cursor-pointer"
+              >
+                {copiedKey === `ext-group-${activeGroup.id}` ? 'Lien copié' : 'Copier le lien'}
+              </button>
+            </div>
           </div>
         )}
 

@@ -43,13 +43,18 @@ from .treasury_service import add_ledger_entry, get_member_treasury_summary
 from .tricount_service import (
     APP_BASE_URL,
     add_external_guest_to_group,
+    add_participant_to_group,
     compute_tricount_state,
+    confirm_tricount_settlement,
     create_tricount_expense,
     create_tricount_group,
     create_tricount_settlement,
     delete_tricount_entry,
+    dispute_tricount_settlement,
+    ensure_group_invite_token,
     format_iban_display,
     normalize_and_validate_iban,
+    remove_participant_from_group,
     resolve_group_participant,
     resolve_member_by_id_or_name,
     update_member_iban,
@@ -1466,10 +1471,15 @@ def compute_member_pending_actions(
             }
         )
 
-    # 5. Remboursements de séjour en attente (Tricount)
+    # 5. Remboursements de séjour en attente (Tricount : dettes à payer + confirmations de réception attendues)
     ensure_tricount_schema_once()
     tricount_state = compute_tricount_state(prod_db, active_member_id=active_member.id)
     pending_tricount_debts = list(tricount_state.get("my_debts") or [])
+    pending_tricount_confirmations = [
+        c
+        for c in (tricount_state.get("my_credits") or [])
+        if c.get("settlement_status") == "awaiting_creditor"
+    ]
 
     counts = {
         "tasks": len(pending_tasks),
@@ -1477,6 +1487,7 @@ def compute_member_pending_actions(
         "messages": len(pending_messages),
         "fees": len(pending_fees),
         "tricount_debts": len(pending_tricount_debts),
+        "tricount_confirmations": len(pending_tricount_confirmations),
     }
     total_count = sum(counts.values())
     total_fees_due = round(abs(cca_balance), 2) if cca_balance < -0.01 else 0.0
@@ -1494,6 +1505,7 @@ def compute_member_pending_actions(
         "messages": pending_messages,
         "fees": pending_fees,
         "tricount_debts": pending_tricount_debts,
+        "tricount_confirmations": pending_tricount_confirmations,
     }
 
 
@@ -2979,31 +2991,83 @@ def execute_toaster_action(
             ).all()
             ext_str = ""
             if ext_parts:
-                links_txt = ", ".join(
-                    f"{ep.display_name} ({APP_BASE_URL}/tricount/invite/{ep.invite_token})"
-                    for ep in ext_parts if ep.invite_token
-                )
-                ext_str = f" Liens individuels pour les personnes extérieures : {links_txt}."
+                shared_token = ensure_group_invite_token(prod_db, group, commit=True)
+                shared_url = f"{APP_BASE_URL}/tricount/invite/{shared_token}"
+                extra_return["invite_url"] = shared_url
+                names_txt = ", ".join(ep.display_name for ep in ext_parts)
+                ext_str = f" Lien d'invitation unique pour les invités ({names_txt}) : {shared_url} (chacun choisit son prénom à l'ouverture)."
             confirmation_msg = f"Pot commun « {group.title} » créé.{init_exp_str}{notified_str}{ext_str}"
-        elif op in ("add_guest", "invite_guest", "add_external"):
+        elif op in ("add_guest", "invite_guest", "add_external", "add_participant"):
             raw_gid = merged_payload.get("group_id")
             if not raw_gid or not str(raw_gid).isdigit():
                 latest_g = prod_db.query(TricountGroup).order_by(TricountGroup.created_at.desc(), TricountGroup.id.desc()).first()
                 if not latest_g:
-                    raise ValueError("Aucun pot commun ouvert pour y ajouter un invité extérieur.")
+                    raise ValueError("Aucun pot commun ouvert pour y ajouter un participant.")
                 raw_gid = latest_g.id
-            guest_name = str(merged_payload.get("guest_name") or merged_payload.get("name") or "").strip()
-            guest = add_external_guest_to_group(
+            guest_name = str(merged_payload.get("guest_name") or merged_payload.get("participant_name") or merged_payload.get("name") or "").strip()
+            matched_member = resolve_member_by_id_or_name(prod_db, member_name=guest_name) if guest_name else None
+            part, rebalanced = add_participant_to_group(
                 prod_db,
                 group_id=int(raw_gid),
+                member_id=matched_member.id if matched_member and op == "add_participant" else None,
                 display_name=guest_name,
                 email=merged_payload.get("email"),
+                include_in_shared_expenses=bool(merged_payload.get("include_in_shared_expenses", True)),
             )
-            invite_url = f"{APP_BASE_URL}/tricount/invite/{guest.invite_token}"
-            extra_return["invite_url"] = invite_url
+            grp = prod_db.query(TricountGroup).filter(TricountGroup.id == int(raw_gid)).first()
+            shared_url = f"{APP_BASE_URL}/tricount/invite/{ensure_group_invite_token(prod_db, grp, commit=True)}" if grp else None
+            if shared_url and part.is_external:
+                extra_return["invite_url"] = shared_url
+            rebal_str = (
+                f" ({rebalanced} dépense(s) partagée(s) rééquilibrée(s) automatiquement)"
+                if rebalanced > 0
+                else ""
+            )
+            link_str = f" Lien d'invitation unique des invités : {shared_url}" if (part.is_external and shared_url) else ""
+            confirmation_msg = f"{part.display_name} a été ajouté(e) au pot commun{rebal_str}.{link_str}"
+        elif op in ("remove_participant", "delete_participant", "remove_guest"):
+            raw_gid = merged_payload.get("group_id")
+            if not raw_gid or not str(raw_gid).isdigit():
+                latest_g = prod_db.query(TricountGroup).order_by(TricountGroup.created_at.desc(), TricountGroup.id.desc()).first()
+                if not latest_g:
+                    raise ValueError("Aucun pot commun ouvert.")
+                raw_gid = latest_g.id
+            p_raw = merged_payload.get("participant_id") or merged_payload.get("participant_name") or merged_payload.get("guest_name") or merged_payload.get("name")
+            target_p = resolve_group_participant(
+                prod_db,
+                int(raw_gid),
+                participant_id=int(p_raw) if str(p_raw or "").isdigit() else None,
+                name=str(p_raw) if p_raw and not str(p_raw).isdigit() else None,
+            )
+            if not target_p:
+                raise ValueError(f"Participant « {p_raw} » introuvable dans ce pot commun.")
+            removed = remove_participant_from_group(prod_db, group_id=int(raw_gid), participant_id=target_p.id)
+            extra_return["removed_participant"] = removed
+            rebal_n = removed.get("rebalanced_expenses_count", 0)
             confirmation_msg = (
-                f"{guest.display_name} a été ajouté(e) au pot commun. "
-                f"Lien d'invitation personnel à lui transmettre : {invite_url}"
+                f"{removed['display_name']} a été retiré(e) du pot commun"
+                + (f" et {rebal_n} dépense(s) ont été rééquilibrées automatiquement." if rebal_n > 0 else ".")
+            )
+        elif op in ("confirm_settlement", "confirm"):
+            entry_id = merged_payload.get("entry_id")
+            if not entry_id or not str(entry_id).isdigit():
+                raise ValueError("Identifiant de remboursement manquant pour la confirmation.")
+            entry = confirm_tricount_settlement(prod_db, entry_id=int(entry_id), actor_member=member)
+            extra_return["tricount_entry_id"] = entry.id
+            confirmation_msg = f"Remboursement « {entry.title} » ({float(entry.amount):.2f} €) confirmé par les deux parties."
+        elif op in ("dispute_settlement", "dispute", "contest_settlement"):
+            entry_id = merged_payload.get("entry_id")
+            if not entry_id or not str(entry_id).isdigit():
+                raise ValueError("Identifiant de remboursement manquant pour la contestation.")
+            res_disp = dispute_tricount_settlement(prod_db, entry_id=int(entry_id), actor_member=member)
+            extra_return["dispute"] = res_disp
+            mail_note = (
+                f" Un e-mail de rappel a été envoyé à {res_disp['from_prenom']}."
+                if res_disp.get("email_sent")
+                else f" Pensez à prévenir {res_disp['from_prenom']} directement (aucune adresse e-mail renseignée)."
+            )
+            confirmation_msg = (
+                f"Le remboursement de {float(res_disp['amount']):.2f} € a été réouvert pour {res_disp['from_prenom']}.{mail_note}"
             )
         elif op in ("set_iban", "iban", "update_iban"):
             raw_iban = merged_payload.get("iban")
@@ -3759,11 +3823,14 @@ def execute_toaster_read_tool(
                 "summary": (
                     "Onglet Tricount (/tricount) : pots communs par séjour ou événement (courses, repas, activités de groupe), "
                     "strictement distincts de la comptabilité officielle de la SCI (Swan / CCA / factures travaux & matériel). "
-                    "Utiliser read_tricount pour lire les pots communs, soldes, remboursements en attente et effectués, "
-                    "display_ui_component('tricount_card') pour afficher la carte interactive « qui doit combien à qui » avec IBAN copiable et statut « c'est fait / pas encore fait », "
-                    "et propose_tricount_action pour créer un pot commun lié à un séjour ('create_group', envoie un e-mail aux associés concernés uniquement après confirmation), "
-                    "inviter une personne extérieure avec un lien unique ('add_guest'), ajouter une dépense ('add_expense'), "
-                    "marquer un remboursement effectué ('settle') ou non effectué ('unsettle'/'delete_expense'), ou enregistrer son IBAN ('set_iban')."
+                    "Un unique lien d'invitation partagé est généré par pot commun pour tous les invités extérieurs (chacun sélectionne son prénom à l'ouverture). "
+                    "Les remboursements suivent une double confirmation souple : n'importe laquelle des deux parties peut cliquer « C'est fait », "
+                    "puis la seconde confirme (disparaît pour les deux) ou conteste (« Non, pas reçu », ce qui réouvre le virement et envoie un e-mail de relance au débiteur). "
+                    "Utiliser read_tricount pour lire les pots communs, soldes et remboursements, "
+                    "display_ui_component('tricount_card') pour afficher la carte interactive, "
+                    "et propose_tricount_action pour créer un pot commun ('create_group'), ajouter/retirer un participant avec rééquilibrage automatique "
+                    "('add_guest'/'add_participant'/'remove_participant'), ajouter une dépense ('add_expense'), "
+                    "déclarer/confirmer/contester un remboursement ('settle'/'confirm_settlement'/'dispute_settlement'/'unsettle'), ou enregistrer son IBAN ('set_iban')."
                 ),
             },
         }

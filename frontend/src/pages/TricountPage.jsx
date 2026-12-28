@@ -7,9 +7,12 @@ import {
   fetchTricount,
   createTricountGroup,
   deleteTricountGroup,
-  addTricountExternalGuest,
+  addTricountParticipant,
+  removeTricountParticipant,
   createTricountExpense,
   createTricountSettlement,
+  confirmTricountSettlement,
+  disputeTricountSettlement,
   deleteTricountExpense,
   updateMyIban,
 } from '../api';
@@ -64,15 +67,20 @@ export default function TricountPage({ currentUser }) {
 
   // Remboursements & suppressions
   const [settlingKey, setSettlingKey] = useState(null);
+  const [confirmingId, setConfirmingId] = useState(null);
+  const [disputingId, setDisputingId] = useState(null);
   const [undoingId, setUndoingId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
   const [confirmDeleteGroup, setConfirmDeleteGroup] = useState(false);
   const [deletingGroup, setDeletingGroup] = useState(false);
 
-  // Ajout rapide d'une personne extérieure sur le pot commun actif
-  const [isAddGuestOpen, setIsAddGuestOpen] = useState(false);
+  // Ajout / retrait rapide d'un participant (associé SCI ou invité extérieur) avec rééquilibrage
+  const [isAddParticipantOpen, setIsAddParticipantOpen] = useState(false);
   const [newGuestName, setNewGuestName] = useState('');
-  const [addingGuest, setAddingGuest] = useState(false);
+  const [includeInSharedOnAdd, setIncludeInSharedOnAdd] = useState(true);
+  const [addingParticipant, setAddingParticipant] = useState(false);
+  const [confirmRemoveParticipant, setConfirmRemoveParticipant] = useState(null);
+  const [removingParticipantId, setRemovingParticipantId] = useState(null);
 
   // Tiroir : Nouveau pot commun
   const [isCreateGroupOpen, setIsCreateGroupOpen] = useState(false);
@@ -179,6 +187,20 @@ export default function TricountPage({ currentUser }) {
     () => participants.filter((p) => p.is_external),
     [participants]
   );
+  const missingAssociates = useMemo(() => {
+    const presentMids = new Set(
+      participants.filter((p) => !p.is_external && p.member_id != null).map((p) => Number(p.member_id))
+    );
+    return members.filter((m) => !presentMids.has(Number(m.id)));
+  }, [members, participants]);
+  const sharedInviteUrl = useMemo(() => {
+    if (!activeGroup) return null;
+    if (activeGroup.invite_url) return activeGroup.invite_url;
+    if (activeGroup.invite_token && typeof window !== 'undefined') {
+      return `${window.location.origin}/tricount/invite/${activeGroup.invite_token}`;
+    }
+    return null;
+  }, [activeGroup]);
   const myParticipant = useMemo(
     () =>
       participants.find(
@@ -190,7 +212,8 @@ export default function TricountPage({ currentUser }) {
   const handleSelectGroup = (gid) => {
     setSelectedGroupId(gid);
     setConfirmDeleteGroup(false);
-    setIsAddGuestOpen(false);
+    setIsAddParticipantOpen(false);
+    setConfirmRemoveParticipant(null);
     const next = new URLSearchParams(searchParams);
     next.set('group', String(gid));
     setSearchParams(next, { replace: true });
@@ -395,24 +418,75 @@ export default function TricountPage({ currentUser }) {
     }
   };
 
-  // --- Ajout personne extérieure sur un pot commun existant ---
+  // --- Ajout / retrait de participants sur un pot commun existant (avec rééquilibrage auto) ---
   const handleAddExternalGuestToActive = async (e) => {
     e.preventDefault();
     if (!activeGroup || !newGuestName.trim()) return;
     setActionError(null);
     try {
-      setAddingGuest(true);
-      const res = await addTricountExternalGuest(activeGroup.id, { name: newGuestName.trim() });
+      setAddingParticipant(true);
+      const res = await addTricountParticipant(activeGroup.id, {
+        name: newGuestName.trim(),
+        include_in_shared_expenses: includeInSharedOnAdd,
+      });
       if (res?.state) setData(res.state);
       setNewGuestName('');
-      setIsAddGuestOpen(false);
+      setIsAddParticipantOpen(false);
+      const rebalNote =
+        res?.rebalanced_expenses_count > 0
+          ? ` (${res.rebalanced_expenses_count} dépense${res.rebalanced_expenses_count > 1 ? 's' : ''} rééquilibrée${res.rebalanced_expenses_count > 1 ? 's' : ''})`
+          : '';
       setSuccessBanner(
-        `${res.display_name} a été ajouté(e) : copiez son lien personnel ci-dessous pour le lui transmettre.`
+        `${res.display_name} a été ajouté(e)${rebalNote}. Partagez le lien d'invitation unique ci-dessous pour qu'il/elle sélectionne son prénom.`
       );
     } catch (err) {
       setActionError(err.message || "Impossible d'ajouter cette personne extérieure.");
     } finally {
-      setAddingGuest(false);
+      setAddingParticipant(false);
+    }
+  };
+
+  const handleAddAssociateToActive = async (memberObj) => {
+    if (!activeGroup || !memberObj?.id) return;
+    setActionError(null);
+    try {
+      setAddingParticipant(true);
+      const res = await addTricountParticipant(activeGroup.id, {
+        member_id: memberObj.id,
+        include_in_shared_expenses: includeInSharedOnAdd,
+      });
+      if (res?.state) setData(res.state);
+      const rebalNote =
+        res?.rebalanced_expenses_count > 0
+          ? ` et ${res.rebalanced_expenses_count} dépense${res.rebalanced_expenses_count > 1 ? 's' : ''} rééquilibrée${res.rebalanced_expenses_count > 1 ? 's' : ''}`
+          : '';
+      setSuccessBanner(`${res.display_name} a été ajouté(e) au pot commun${rebalNote}.`);
+    } catch (err) {
+      setActionError(err.message || "Impossible d'ajouter cet associé.");
+    } finally {
+      setAddingParticipant(false);
+    }
+  };
+
+  const handleRemoveParticipantFromActive = async (participantObj) => {
+    if (!activeGroup || !participantObj?.id) return;
+    setActionError(null);
+    try {
+      setRemovingParticipantId(participantObj.id);
+      const res = await removeTricountParticipant(activeGroup.id, participantObj.id);
+      if (res?.state) setData(res.state);
+      setConfirmRemoveParticipant(null);
+      const rebalN = res?.removed?.rebalanced_expenses_count || 0;
+      setSuccessBanner(
+        rebalN > 0
+          ? `${participantObj.prenom} a été retiré(e) du pot commun — ${rebalN} dépense${rebalN > 1 ? 's' : ''} rééquilibrée${rebalN > 1 ? 's' : ''} automatiquement.`
+          : `${participantObj.prenom} a été retiré(e) du pot commun.`
+      );
+    } catch (err) {
+      setActionError(err.message || 'Impossible de retirer ce participant.');
+      setConfirmRemoveParticipant(null);
+    } finally {
+      setRemovingParticipantId(null);
     }
   };
 
@@ -507,10 +581,11 @@ export default function TricountPage({ currentUser }) {
     }
   };
 
-  // --- Statut de remboursement « C'est fait » / « Pas encore fait » ---
+  // --- Flux de double confirmation souple : « C'est fait », Confirmation & Contestation ---
   const handleMarkReimbursed = async (settlement, key) => {
     if (!activeGroup) return;
     setActionError(null);
+    setSuccessBanner(null);
     try {
       setSettlingKey(key);
       const updated = await createTricountSettlement({
@@ -527,8 +602,45 @@ export default function TricountPage({ currentUser }) {
     }
   };
 
+  const handleConfirmSettlement = async (settlement) => {
+    if (!settlement?.entry_id) return;
+    setActionError(null);
+    setSuccessBanner(null);
+    try {
+      setConfirmingId(settlement.entry_id);
+      const updated = await confirmTricountSettlement(settlement.entry_id);
+      setData(updated?.state || updated);
+      setSuccessBanner('Remboursement confirmé par les deux parties.');
+    } catch (err) {
+      setActionError(err.message || 'Impossible de confirmer ce remboursement.');
+    } finally {
+      setConfirmingId(null);
+    }
+  };
+
+  const handleDisputeSettlement = async (settlement) => {
+    if (!settlement?.entry_id) return;
+    setActionError(null);
+    setSuccessBanner(null);
+    try {
+      setDisputingId(settlement.entry_id);
+      const res = await disputeTricountSettlement(settlement.entry_id);
+      setData(res?.state || res);
+      setSuccessBanner(
+        res?.email_sent
+          ? `Le remboursement est réapparu pour ${res.from_prenom} et un e-mail de rappel lui a été envoyé.`
+          : `Le remboursement est réapparu pour ${res?.from_prenom || settlement.from_prenom} (aucune adresse e-mail renseignée pour cet invité extérieur : pensez à le prévenir directement).`
+      );
+    } catch (err) {
+      setActionError(err.message || 'Impossible de signaler ce remboursement comme non reçu.');
+    } finally {
+      setDisputingId(null);
+    }
+  };
+
   const handleMarkNotDoneYet = async (entryId) => {
     setActionError(null);
+    setSuccessBanner(null);
     try {
       setUndoingId(entryId);
       const updated = await deleteTricountExpense(entryId);
@@ -735,7 +847,12 @@ export default function TricountPage({ currentUser }) {
             <div className="flex flex-wrap gap-2.5">
               {groups.map((g) => {
                 const isSelected = activeGroup && Number(g.id) === Number(activeGroup.id);
-                const pendingCount = Array.isArray(g.settlements) ? g.settlements.length : 0;
+                const pendingCount =
+                  g.pending_transfers_count != null
+                    ? Number(g.pending_transfers_count)
+                    : Array.isArray(g.settlements)
+                      ? g.settlements.length
+                      : 0;
                 return (
                   <button
                     key={g.id}
@@ -800,11 +917,14 @@ export default function TricountPage({ currentUser }) {
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => setIsAddGuestOpen((v) => !v)}
+                    onClick={() => {
+                      setIsAddParticipantOpen((v) => !v);
+                      setConfirmRemoveParticipant(null);
+                    }}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[6px] bg-[#EFECE2] hover:bg-[#E5DFD2] border border-[#D6CEBE] text-[#1E1C1A] text-xs font-medium transition-colors cursor-pointer"
                   >
                     <span className="material-symbols-outlined text-[17px] text-[#35586C]">person_add</span>
-                    <span>Inviter un extérieur</span>
+                    <span>Ajouter un participant</span>
                   </button>
                   {activeGroup.can_delete && (
                     !confirmDeleteGroup ? (
@@ -839,101 +959,165 @@ export default function TricountPage({ currentUser }) {
                 </div>
               </div>
 
-              {/* Formulaire inline d'ajout d'une personne extérieure */}
-              {isAddGuestOpen && (
-                <form
-                  onSubmit={handleAddExternalGuestToActive}
-                  className="rounded-[8px] bg-[#EFECE2]/70 border border-[#D6CEBE] p-3 flex flex-col sm:flex-row sm:items-center gap-2.5"
-                >
-                  <span className="text-xs font-medium text-[#1E1C1A] shrink-0">
-                    Nouvelle personne extérieure :
-                  </span>
-                  <input
-                    type="text"
-                    value={newGuestName}
-                    onChange={(e) => setNewGuestName(e.target.value)}
-                    placeholder="Prénom ou nom (ex. Annabelle, Antoine…)"
-                    required
-                    className="flex-1 min-w-0 px-3 py-1.5 rounded-[6px] border border-[#D6CEBE] bg-white text-sm text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
-                  />
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="submit"
-                      disabled={addingGuest}
-                      className="px-3.5 py-1.5 rounded-[6px] bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs font-medium cursor-pointer disabled:opacity-50"
-                    >
-                      {addingGuest ? 'Création du lien…' : 'Créer son lien unique'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsAddGuestOpen(false)}
-                      className="text-xs text-[#6B655D] hover:text-[#1E1C1A] cursor-pointer"
-                    >
-                      Annuler
-                    </button>
-                  </div>
-                </form>
+              {/* Panneau inline d'ajout de participant (associé SCI ou invité extérieur) avec rééquilibrage */}
+              {isAddParticipantOpen && (
+                <div className="rounded-[8px] bg-[#EFECE2]/70 border border-[#D6CEBE] p-3.5 space-y-3">
+                  {missingAssociates.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-medium text-[#535B55] mr-1">
+                        Ajouter un associé SCI :
+                      </span>
+                      {missingAssociates.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          disabled={addingParticipant}
+                          onClick={() => handleAddAssociateToActive(m)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] bg-white hover:bg-[#DCECE3] border border-[#D6CEBE] hover:border-[#1B4D3E]/50 text-xs font-medium text-[#153C30] transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <span>+ {m.prenom}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <form
+                    onSubmit={handleAddExternalGuestToActive}
+                    className="flex flex-col sm:flex-row sm:items-center gap-2.5"
+                  >
+                    <span className="text-xs font-medium text-[#1E1C1A] shrink-0">
+                      Ajouter un invité extérieur :
+                    </span>
+                    <input
+                      type="text"
+                      value={newGuestName}
+                      onChange={(e) => setNewGuestName(e.target.value)}
+                      placeholder="Prénom ou nom (ex. Alexandre, Julien…)"
+                      required
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-[6px] border border-[#D6CEBE] bg-white text-sm text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
+                    />
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="submit"
+                        disabled={addingParticipant}
+                        className="px-3.5 py-1.5 rounded-[6px] bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        {addingParticipant ? 'Ajout…' : 'Ajouter'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsAddParticipantOpen(false)}
+                        className="text-xs text-[#6B655D] hover:text-[#1E1C1A] cursor-pointer"
+                      >
+                        Fermer
+                      </button>
+                    </div>
+                  </form>
+
+                  {Number(activeGroup.expenses_count || 0) > 0 && (
+                    <label className="inline-flex items-center gap-2 text-xs text-[#535B55] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={includeInSharedOnAdd}
+                        onChange={(e) => setIncludeInSharedOnAdd(e.target.checked)}
+                        className="rounded border-[#D6CEBE] accent-[#1B4D3E]"
+                      />
+                      <span>
+                        Inclure automatiquement dans les dépenses « Pour tous » existantes pour rééquilibrer
+                      </span>
+                    </label>
+                  )}
+                </div>
               )}
 
-              {/* Participants + Liens d'invitation uniques pour extérieurs */}
+              {/* Participants (avec suppression & rééquilibrage) + Unique lien d'invitation partagé pour extérieurs */}
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-xs font-medium uppercase tracking-wider text-[#6B655D] mr-1">
                     Participants :
                   </span>
-                  {participants.map((p) => (
-                    <span
-                      key={p.id}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] text-xs font-medium border ${
-                        p.is_external
-                          ? 'bg-[#E8EFF3] text-[#1E3A4A] border-[#BFD1DD]'
-                          : 'bg-[#F2EFE7] text-[#1E1C1A] border-[#DFD8C8]'
-                      }`}
-                    >
-                      <span>{p.prenom}</span>
-                      {p.is_external && <span className="text-[10px] opacity-75">(ext.)</span>}
-                    </span>
-                  ))}
+                  {participants.map((p) => {
+                    const isPendingRemove = confirmRemoveParticipant?.id === p.id;
+                    return (
+                      <span
+                        key={p.id}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] text-xs font-medium border transition-colors ${
+                          isPendingRemove
+                            ? 'bg-[#F8EAE5] text-[#6E2C22] border-[#DFC0B7]'
+                            : p.is_external
+                              ? 'bg-[#E8EFF3] text-[#1E3A4A] border-[#BFD1DD]'
+                              : 'bg-[#F2EFE7] text-[#1E1C1A] border-[#DFD8C8]'
+                        }`}
+                      >
+                        <span>{p.prenom}</span>
+                        {p.is_external && <span className="text-[10px] opacity-75">(ext.)</span>}
+                        {participants.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfirmRemoveParticipant(isPendingRemove ? null : p)
+                            }
+                            aria-label={`Retirer ${p.prenom}`}
+                            title={`Retirer ${p.prenom} et rééquilibrer les dépenses`}
+                            className="ml-0.5 text-[13px] leading-none opacity-60 hover:opacity-100 hover:text-[#A8382B] cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
                 </div>
 
-                {externalGuests.length > 0 && (
-                  <div className="rounded-[8px] bg-[#F2F6F8] border border-[#C6D5DF] p-3 space-y-2">
-                    <div className="text-xs font-semibold text-[#1E3A4A] flex items-center gap-1.5">
-                      <span className="material-symbols-outlined text-[16px]">link</span>
-                      <span>Liens d’invitation individuels (1 lien unique par personne extérieure)</span>
+                {confirmRemoveParticipant && (
+                  <div className="rounded-[8px] bg-[#F8EAE5] border border-[#DFC0B7] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6E2C22]">
+                    <span>
+                      Retirer <strong className="font-semibold">{confirmRemoveParticipant.prenom}</strong> du pot commun et rééquilibrer automatiquement les dépenses entre les {participants.length - 1} autres participants ?
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={removingParticipantId === confirmRemoveParticipant.id}
+                        onClick={() => handleRemoveParticipantFromActive(confirmRemoveParticipant)}
+                        className="px-3 py-1 rounded-[6px] bg-[#A8382B] hover:bg-[#8E2E22] text-[#FAF8F2] font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {removingParticipantId === confirmRemoveParticipant.id
+                          ? 'Suppression…'
+                          : 'Retirer'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={removingParticipantId === confirmRemoveParticipant.id}
+                        onClick={() => setConfirmRemoveParticipant(null)}
+                        className="text-[#6E2C22] hover:underline cursor-pointer"
+                      >
+                        Annuler
+                      </button>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {externalGuests.map((g) => {
-                        const inviteUrl =
-                          g.invite_url ||
-                          (g.invite_token
-                            ? `${window.location.origin}/tricount/invite/${g.invite_token}`
-                            : null);
-                        const copyKey = `invite-${g.id}`;
-                        return (
-                          <div
-                            key={g.id}
-                            className="flex items-center justify-between gap-2 rounded-[6px] bg-white border border-[#D2DFEA] px-3 py-1.5"
-                          >
-                            <div className="min-w-0">
-                              <span className="text-xs font-semibold text-[#1E3A4A] block truncate">
-                                {g.prenom}
-                              </span>
-                              <span className="font-mono text-[10px] text-[#6B655D] block truncate">
-                                {inviteUrl}
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleCopyText(inviteUrl, copyKey)}
-                              className="px-2.5 py-1 rounded-[6px] bg-[#E8EFF3] hover:bg-[#D7E4EC] border border-[#BFD1DD] text-xs font-semibold text-[#1E3A4A] shrink-0 transition-colors cursor-pointer"
-                            >
-                              {copiedKey === copyKey ? 'Copié' : 'Copier le lien'}
-                            </button>
-                          </div>
-                        );
-                      })}
+                  </div>
+                )}
+
+                {externalGuests.length > 0 && sharedInviteUrl && (
+                  <div className="rounded-[8px] bg-[#F2F6F8] border border-[#C6D5DF] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-semibold text-[#1E3A4A] flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[16px]">link</span>
+                        <span>Lien d’invitation unique pour tous les invités</span>
+                      </div>
+                      <p className="text-[11px] text-[#4E6370]">
+                        À partager à {externalGuests.map((g) => g.prenom).join(', ')} — chacun sélectionne son prénom à l’ouverture.
+                      </p>
+                      <span className="font-mono text-[11px] text-[#35586C] block truncate select-all">
+                        {sharedInviteUrl}
+                      </span>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText(sharedInviteUrl, `invite-group-${activeGroup.id}`)}
+                      className="px-3.5 py-2 rounded-[6px] bg-[#E8EFF3] hover:bg-[#D7E4EC] border border-[#BFD1DD] text-xs font-semibold text-[#1E3A4A] shrink-0 transition-colors cursor-pointer"
+                    >
+                      {copiedKey === `invite-group-${activeGroup.id}` ? 'Lien copié' : 'Copier le lien'}
+                    </button>
                   </div>
                 )}
               </div>
@@ -949,11 +1133,15 @@ export default function TricountPage({ currentUser }) {
               onQuickCreateExpense={handleQuickCreateExpense}
               onOpenAdvancedExpense={openExpenseDrawer}
               onMarkReimbursed={handleMarkReimbursed}
+              onConfirmSettlement={handleConfirmSettlement}
+              onDisputeSettlement={handleDisputeSettlement}
               onMarkNotDoneYet={handleMarkNotDoneYet}
               onDeleteExpense={handleDeleteEntry}
               onCopyText={handleCopyText}
               copiedKey={copiedKey}
               settlingKey={settlingKey}
+              confirmingId={confirmingId}
+              disputingId={disputingId}
               undoingId={undoingId}
               deletingId={deletingId}
             />
@@ -1123,13 +1311,13 @@ export default function TricountPage({ currentUser }) {
                   </div>
                 </div>
 
-                {/* Personnes extérieures (1 lien unique par personne) */}
+                {/* Personnes extérieures (un seul lien d'invitation partagé) */}
                 <div className="space-y-2">
                   <label
                     htmlFor="tricount-ext-guest-input"
                     className="block text-xs font-medium uppercase tracking-wider text-[#6B655D]"
                   >
-                    Personnes extérieures (chacune aura son propre lien d’invitation)
+                    Personnes extérieures (un seul lien d’invitation pour tous les invités)
                   </label>
                   <div className="flex gap-2">
                     <input

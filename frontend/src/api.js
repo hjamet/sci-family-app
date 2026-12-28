@@ -2372,6 +2372,33 @@ export async function addTricountExternalGuest(groupId, payload) {
   return res.json();
 }
 
+export async function addTricountParticipant(groupId, payload) {
+  const res = await fetch(`${API_BASE}/tricount/groups/${groupId}/participants`, {
+    method: 'POST',
+    headers: getAuthJsonHeaders(),
+    body: JSON.stringify(payload),
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, "Erreur lors de l'ajout du participant."));
+  }
+  return res.json();
+}
+
+export async function removeTricountParticipant(groupId, participantId) {
+  const res = await fetch(`${API_BASE}/tricount/groups/${groupId}/participants/${participantId}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, 'Impossible de retirer ce participant.'));
+  }
+  return res.json();
+}
+
 export async function createTricountExpense(payload) {
   const res = await fetch(`${API_BASE}/tricount/expenses`, {
     method: 'POST',
@@ -2396,6 +2423,32 @@ export async function createTricountSettlement(payload) {
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(parseApiError(err, "Erreur lors de l'enregistrement du remboursement."));
+  }
+  return res.json();
+}
+
+export async function confirmTricountSettlement(entryId) {
+  const res = await fetch(`${API_BASE}/tricount/settlements/${entryId}/confirm`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, 'Erreur lors de la confirmation du remboursement.'));
+  }
+  return res.json();
+}
+
+export async function disputeTricountSettlement(entryId) {
+  const res = await fetch(`${API_BASE}/tricount/settlements/${entryId}/dispute`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, 'Erreur lors du signalement du remboursement non reçu.'));
   }
   return res.json();
 }
@@ -2428,9 +2481,14 @@ export async function updateMyIban(iban, groupId = null) {
   return res.json();
 }
 
-// Routes publiques pour personne extérieure (jeton individuel unique, sans connexion SCI)
-export async function fetchTricountInvite(token) {
-  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}`, {
+function _inviteParticipantQs(participantId) {
+  return participantId != null ? `?participant_id=${encodeURIComponent(participantId)}` : '';
+}
+
+// Routes publiques pour les invités extérieurs (lien partagé unique avec sélection de prénom, ou ancien lien individuel)
+export async function fetchTricountInvite(token, participantId = null) {
+  const qs = _inviteParticipantQs(participantId);
+  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}${qs}`, {
     silentError: true,
   });
   if (!res.ok) {
@@ -2440,8 +2498,9 @@ export async function fetchTricountInvite(token) {
   return res.json();
 }
 
-export async function createTricountInviteExpense(token, payload) {
-  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}/expenses`, {
+export async function createTricountInviteExpense(token, payload, participantId = null) {
+  const qs = _inviteParticipantQs(participantId);
+  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}/expenses${qs}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -2454,8 +2513,9 @@ export async function createTricountInviteExpense(token, payload) {
   return res.json();
 }
 
-export async function createTricountInviteSettlement(token, payload) {
-  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}/settlements`, {
+export async function createTricountInviteSettlement(token, payload, participantId = null) {
+  const qs = _inviteParticipantQs(participantId);
+  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}/settlements${qs}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -2468,11 +2528,47 @@ export async function createTricountInviteSettlement(token, payload) {
   return res.json();
 }
 
-export async function deleteTricountInviteExpense(token, entryId) {
-  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}/expenses/${entryId}`, {
-    method: 'DELETE',
-    silentError: true,
-  });
+export async function confirmTricountInviteSettlement(token, entryId, participantId = null) {
+  const qs = _inviteParticipantQs(participantId);
+  const res = await fetch(
+    `${API_BASE}/tricount/invite/${encodeURIComponent(token)}/settlements/${entryId}/confirm${qs}`,
+    {
+      method: 'POST',
+      silentError: true,
+    }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, 'Erreur lors de la confirmation du remboursement.'));
+  }
+  return res.json();
+}
+
+export async function disputeTricountInviteSettlement(token, entryId, participantId = null) {
+  const qs = _inviteParticipantQs(participantId);
+  const res = await fetch(
+    `${API_BASE}/tricount/invite/${encodeURIComponent(token)}/settlements/${entryId}/dispute${qs}`,
+    {
+      method: 'POST',
+      silentError: true,
+    }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, 'Erreur lors du signalement du remboursement non reçu.'));
+  }
+  return res.json();
+}
+
+export async function deleteTricountInviteExpense(token, entryId, participantId = null) {
+  const qs = _inviteParticipantQs(participantId);
+  const res = await fetch(
+    `${API_BASE}/tricount/invite/${encodeURIComponent(token)}/expenses/${entryId}${qs}`,
+    {
+      method: 'DELETE',
+      silentError: true,
+    }
+  );
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(parseApiError(err, 'Erreur lors de la suppression de cette ligne.'));
@@ -2480,8 +2576,9 @@ export async function deleteTricountInviteExpense(token, entryId) {
   return res.json();
 }
 
-export async function updateTricountInviteIban(token, iban) {
-  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}/iban`, {
+export async function updateTricountInviteIban(token, iban, participantId = null) {
+  const qs = _inviteParticipantQs(participantId);
+  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}/iban${qs}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ iban }),

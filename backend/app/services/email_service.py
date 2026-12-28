@@ -2458,7 +2458,8 @@ def send_tricount_created_email(
     ext_note = (
         f'<p style="margin: 12px 0 0 0; font-size: 13px; color: #535B55;">'
         f'Personnes extérieures incluses ({escape_html_text(", ".join(ext_parts))}) : '
-        f'chacune dispose de son propre lien d\'invitation individuel sur la page Tricount.</p>'
+        f'un lien d\'invitation unique pour tous les invités est disponible sur la page Tricount '
+        f'(chacun choisit son prénom à l\'ouverture).</p>'
         if ext_parts
         else ""
     )
@@ -2484,6 +2485,65 @@ def send_tricount_created_email(
         content_html=content_html,
         action_url=f"{APP_BASE_URL}/tricount?group={int(group_id)}",
         action_label="Ouvrir le Tricount et ajouter mes dépenses",
+    )
+
+    return send_email(
+        to_email=to_email,
+        subject=subject,
+        html_content=html_body,
+    )
+
+
+def send_tricount_settlement_disputed_email(
+    to_email: str,
+    debtor_name: str,
+    creditor_name: str,
+    group_title: str,
+    group_id: int,
+    amount: float,
+    creditor_iban: Optional[str] = None,
+    action_url: Optional[str] = None,
+) -> dict:
+    """
+    Envoie un e-mail de notification lorsqu'un bénéficiaire indique ne pas avoir reçu
+    un remboursement déclaré effectué sur un Tricount : la ligne réapparaît aussitôt pour
+    le débiteur avec l'IBAN du bénéficiaire afin de procéder au règlement.
+    """
+    safe_debtor = escape_html_text(debtor_name or "Bonjour")
+    safe_creditor = escape_html_text(creditor_name)
+    safe_title = escape_html_text(group_title)
+    amount_str = format_eur_fr(amount)
+    safe_amount = escape_html_text(amount_str)
+    iban_block = ""
+    if creditor_iban:
+        safe_iban = escape_html_text(creditor_iban)
+        iban_block = (
+            f'<p style="margin: 10px 0 0 0; font-size: 13px; color: #1E1C1A;">'
+            f'<strong>IBAN de {safe_creditor} :</strong> '
+            f'<span style="font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; '
+            f'background-color: #EFECE2; padding: 3px 6px; border-radius: 4px;">{safe_iban}</span></p>'
+        )
+
+    content_html = f"""
+    <p>Bonjour {safe_debtor},</p>
+    <p><strong>{safe_creditor}</strong> a indiqué ne pas avoir encore reçu le remboursement que vous aviez marqué comme effectué sur le pot commun <strong>{safe_title}</strong>.</p>
+    <div style="background-color: #FAF8F2; border: 1px solid #DFC0B7; border-left: 3px solid #A8382B; border-radius: 8px; padding: 16px 18px; margin: 18px 0;">
+        <p style="margin: 0 0 6px 0; font-size: 15px; font-weight: 700; color: #6E2C22;">Remboursement à régler : {safe_amount}</p>
+        <p style="margin: 0; font-size: 14px; color: #1E1C1A;"><strong>Bénéficiaire :</strong> {safe_creditor}</p>
+        <p style="margin: 4px 0 0 0; font-size: 14px; color: #1E1C1A;"><strong>Pot commun :</strong> {safe_title}</p>
+        {iban_block}
+    </div>
+    <p>Ce remboursement est de nouveau affiché dans votre espace Tricount. Dès que le virement aura bien été envoyé, vous pourrez cliquer à nouveau sur « C'est fait, j'ai remboursé ».</p>
+    """
+
+    subject = f"[Domaine d'Hellenvilliers] Remboursement non reçu ({amount_str}) : {group_title}"
+    preheader = f"{creditor_name} n'a pas encore reçu le remboursement de {amount_str} sur « {group_title} »."
+    html_body = render_email_layout(
+        title="Remboursement non reçu sur Tricount",
+        preheader=preheader,
+        content_html=content_html,
+        action_url=action_url or f"{APP_BASE_URL}/tricount?group={int(group_id)}",
+        action_label="Ouvrir le Tricount",
     )
 
     return send_email(

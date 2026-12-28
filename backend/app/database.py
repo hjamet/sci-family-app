@@ -782,12 +782,17 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                     reservation_id INTEGER REFERENCES reservations(id) ON DELETE SET NULL,
                     created_by_member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
                     status VARCHAR(30) NOT NULL DEFAULT 'open',
+                    invite_token VARCHAR(64) UNIQUE,
                     email_notified_at DATETIME,
                     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
             """))
+            existing_g_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(tricount_groups)")).fetchall()}
+            if "invite_token" not in existing_g_cols:
+                conn.execute(text("ALTER TABLE tricount_groups ADD COLUMN invite_token VARCHAR(64);"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_groups_res ON tricount_groups (reservation_id);"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_groups_created_at ON tricount_groups (created_at);"))
+            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_tricount_groups_invite_token ON tricount_groups (invite_token) WHERE invite_token IS NOT NULL;"))
 
             conn.execute(text("""
                 CREATE TABLE IF NOT EXISTS tricount_participants (
@@ -825,6 +830,10 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                         reservation_id INTEGER REFERENCES reservations(id) ON DELETE SET NULL,
                         created_by_member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
                         created_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE SET NULL,
+                        debtor_confirmed_at DATETIME,
+                        creditor_confirmed_at DATETIME,
+                        disputed_at DATETIME,
+                        disputed_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE SET NULL,
                         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                     );
                 """))
@@ -838,6 +847,26 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                     conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN participant_ids_json TEXT;"))
                 if "created_by_participant_id" not in existing_e_cols:
                     conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN created_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE SET NULL;"))
+                added_conf_cols = False
+                if "debtor_confirmed_at" not in existing_e_cols:
+                    conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN debtor_confirmed_at DATETIME;"))
+                    added_conf_cols = True
+                if "creditor_confirmed_at" not in existing_e_cols:
+                    conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN creditor_confirmed_at DATETIME;"))
+                    added_conf_cols = True
+                if "disputed_at" not in existing_e_cols:
+                    conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN disputed_at DATETIME;"))
+                if "disputed_by_participant_id" not in existing_e_cols:
+                    conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN disputed_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE SET NULL;"))
+                if added_conf_cols:
+                    conn.execute(text("""
+                        UPDATE tricount_expenses
+                        SET debtor_confirmed_at = COALESCE(debtor_confirmed_at, created_at),
+                            creditor_confirmed_at = COALESCE(creditor_confirmed_at, created_at)
+                        WHERE LOWER(COALESCE(entry_type, '')) = 'settlement'
+                          AND debtor_confirmed_at IS NULL
+                          AND creditor_confirmed_at IS NULL;
+                    """))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_group ON tricount_expenses (group_id);"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_paid_by ON tricount_expenses (paid_by_member_id);"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_paid_by_part ON tricount_expenses (paid_by_participant_id);"))
@@ -860,6 +889,17 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                       AND table_name IN ('tricount_groups', 'tricount_participants', 'tricount_expenses')
                 """)).fetchall()
             }
+            existing_group_cols = set()
+            if "tricount_groups" in existing_tables:
+                existing_group_cols = {
+                    r[0]
+                    for r in conn.execute(text("""
+                        SELECT column_name
+                        FROM information_schema.columns
+                        WHERE table_schema = current_schema()
+                          AND table_name = 'tricount_groups'
+                    """)).fetchall()
+                }
             existing_exp_cols = {}
             if "tricount_expenses" in existing_tables:
                 for r in conn.execute(text("""
@@ -875,10 +915,15 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                 or "tricount_groups" not in existing_tables
                 or "tricount_participants" not in existing_tables
                 or "tricount_expenses" not in existing_tables
+                or "invite_token" not in existing_group_cols
                 or "group_id" not in existing_exp_cols
                 or "paid_by_participant_id" not in existing_exp_cols
                 or "participant_ids_json" not in existing_exp_cols
                 or "created_by_participant_id" not in existing_exp_cols
+                or "debtor_confirmed_at" not in existing_exp_cols
+                or "creditor_confirmed_at" not in existing_exp_cols
+                or "disputed_at" not in existing_exp_cols
+                or "disputed_by_participant_id" not in existing_exp_cols
                 or existing_exp_cols.get("paid_by_member_id") == "NO"
             )
 
@@ -895,12 +940,16 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                             reservation_id INTEGER REFERENCES reservations(id) ON DELETE SET NULL,
                             created_by_member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
                             status VARCHAR(30) NOT NULL DEFAULT 'open',
+                            invite_token VARCHAR(64) UNIQUE,
                             email_notified_at TIMESTAMP,
                             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                         );
                     """))
                     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_groups_res ON tricount_groups (reservation_id);"))
                     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_groups_created_at ON tricount_groups (created_at);"))
+                elif "invite_token" not in existing_group_cols:
+                    conn.execute(text("ALTER TABLE tricount_groups ADD COLUMN IF NOT EXISTS invite_token VARCHAR(64);"))
+                conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_tricount_groups_invite_token ON tricount_groups (invite_token) WHERE invite_token IS NOT NULL;"))
                 if "tricount_participants" not in existing_tables:
                     conn.execute(text("""
                         CREATE TABLE IF NOT EXISTS tricount_participants (
@@ -934,6 +983,10 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                             reservation_id INTEGER REFERENCES reservations(id) ON DELETE SET NULL,
                             created_by_member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
                             created_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE SET NULL,
+                            debtor_confirmed_at TIMESTAMP,
+                            creditor_confirmed_at TIMESTAMP,
+                            disputed_at TIMESTAMP,
+                            disputed_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE SET NULL,
                             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                         );
                     """))
@@ -946,6 +999,26 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                         conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN IF NOT EXISTS participant_ids_json TEXT;"))
                     if "created_by_participant_id" not in existing_exp_cols:
                         conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN IF NOT EXISTS created_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE SET NULL;"))
+                    added_conf_cols = False
+                    if "debtor_confirmed_at" not in existing_exp_cols:
+                        conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN IF NOT EXISTS debtor_confirmed_at TIMESTAMP;"))
+                        added_conf_cols = True
+                    if "creditor_confirmed_at" not in existing_exp_cols:
+                        conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN IF NOT EXISTS creditor_confirmed_at TIMESTAMP;"))
+                        added_conf_cols = True
+                    if "disputed_at" not in existing_exp_cols:
+                        conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN IF NOT EXISTS disputed_at TIMESTAMP;"))
+                    if "disputed_by_participant_id" not in existing_exp_cols:
+                        conn.execute(text("ALTER TABLE tricount_expenses ADD COLUMN IF NOT EXISTS disputed_by_participant_id INTEGER REFERENCES tricount_participants(id) ON DELETE SET NULL;"))
+                    if added_conf_cols:
+                        conn.execute(text("""
+                            UPDATE tricount_expenses
+                            SET debtor_confirmed_at = COALESCE(debtor_confirmed_at, created_at),
+                                creditor_confirmed_at = COALESCE(creditor_confirmed_at, created_at)
+                            WHERE LOWER(COALESCE(entry_type, '')) = 'settlement'
+                              AND debtor_confirmed_at IS NULL
+                              AND creditor_confirmed_at IS NULL;
+                        """))
                     if existing_exp_cols.get("paid_by_member_id") == "NO":
                         conn.execute(text("ALTER TABLE tricount_expenses ALTER COLUMN paid_by_member_id DROP NOT NULL;"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_group ON tricount_expenses (group_id);"))

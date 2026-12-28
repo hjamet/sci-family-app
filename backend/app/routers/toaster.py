@@ -579,26 +579,29 @@ TOASTER_FUNCTION_DECLARATIONS: List[Dict[str, Any]] = [
         "name": "propose_tricount_action",
         "description": (
             "Propose une action sur les pots communs / Tricounts (onglet Tricount, /tricount, distinct des factures SCI) — toujours soumise à confirmation explicite avant exécution : "
-            "'create_group' (créer un nouveau Tricount / pot commun lié à un séjour ou événement, ajoutant automatiquement les participants du séjour + éventuelles personnes extérieures avec lien unique, et envoyant un e-mail d'invitation aux associés concernés une fois confirmé), "
-            "'add_guest' (ajouter une personne extérieure à un Tricount existant et générer son lien d'invitation unique), "
+            "'create_group' (créer un nouveau Tricount / pot commun lié à un séjour ou événement, avec lien d'invitation unique partagé pour tous les invités extérieurs, et envoi d'un e-mail d'annonce aux associés concernés une fois confirmé), "
+            "'add_guest' ou 'add_participant' (ajouter une personne extérieure ou un associé à un Tricount existant en rééquilibrant les dépenses partagées), "
+            "'remove_participant' (retirer un participant d'un Tricount existant et rééquilibrer automatiquement les dépenses entre les restants), "
             "'add_expense' (ajouter une dépense partagée dans un Tricount, ex. courses, repas), "
-            "'settle' (marquer un remboursement comme effectué « c'est fait » entre deux participants), "
-            "'unsettle' ou 'delete_expense' (annuler un remboursement « pas encore fait » ou supprimer une écriture par entry_id), "
+            "'settle' (marquer un remboursement comme effectué « c'est fait » de son côté), "
+            "'confirm_settlement' (confirmer un remboursement déjà déclaré par l'autre partie, par entry_id), "
+            "'dispute_settlement' (contester un remboursement non reçu par entry_id : réouvre la dette et envoie un e-mail de relance au débiteur), "
+            "'unsettle' ou 'delete_expense' (annuler un remboursement ou supprimer une écriture par entry_id), "
             "ou 'set_iban' (enregistrer ou modifier l'IBAN personnel de l'associé connecté)."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "operation": {"type": "STRING", "description": "'create_group', 'add_guest', 'add_expense', 'settle', 'unsettle', 'delete_expense' ou 'set_iban'."},
-                "group_id": {"type": "INTEGER", "description": "ID du pot commun Tricount ciblé (pour add_expense, settle, add_guest). Défaut : le pot commun actif le plus récent."},
+                "operation": {"type": "STRING", "description": "'create_group', 'add_guest', 'add_participant', 'remove_participant', 'add_expense', 'settle', 'confirm_settlement', 'dispute_settlement', 'unsettle', 'delete_expense' ou 'set_iban'."},
+                "group_id": {"type": "INTEGER", "description": "ID du pot commun Tricount ciblé (pour add_expense, settle, add_guest, remove_participant). Défaut : le pot commun actif le plus récent."},
                 "group_title": {"type": "STRING", "description": "Nom du pot commun (requis pour create_group, ou pour cibler un groupe existant par nom)."},
                 "reservation_id": {"type": "INTEGER", "description": "Pour create_group : ID d'un séjour du calendrier auquel lier ce Tricount (pré-remplit automatiquement tous les participants du séjour)."},
                 "external_guests": {
                     "type": "ARRAY",
                     "items": {"type": "STRING"},
-                    "description": "Pour create_group : prénoms/noms des personnes extérieures à inclure (chacune recevra un lien d'invitation unique).",
+                    "description": "Pour create_group : prénoms/noms des personnes extérieures à inclure (elles accèdent via un lien d'invitation unique partagé).",
                 },
-                "guest_name": {"type": "STRING", "description": "Pour add_guest : prénom/nom de la personne extérieure à inviter."},
+                "guest_name": {"type": "STRING", "description": "Pour add_guest / add_participant / remove_participant : prénom ou nom du participant à ajouter ou retirer."},
                 "title": {"type": "STRING", "description": "Intitulé court de la dépense (add_expense, ou première dépense facultative lors d'un create_group si group_title est aussi fourni) ou titre du pot commun (create_group)."},
                 "amount": {"type": "NUMBER", "description": "Montant en euros (> 0). Requis pour add_expense et settle ; facultatif sur create_group pour enregistrer directement la première dépense payée par le créateur."},
                 "paid_by": {"type": "STRING", "description": "Prénom/nom du participant (associé ou invité extérieur) qui a payé (défaut : associé connecté)."},
@@ -1759,27 +1762,75 @@ def _build_action_card(
                 },
             }
 
-        if operation in ("add_guest", "invite_guest", "add_external"):
+        if operation in ("add_guest", "invite_guest", "add_external", "add_participant"):
             target_group = _pick_group()
             guest_name = str(args.get("guest_name") or args.get("title") or "").strip()
             if target_group:
                 deduced.append({"key": "group_id", "label": "Pot commun", "value": target_group["title"], "raw_value": target_group["id"]})
             else:
-                missing.append({"key": "group_id", "label": "Pot commun", "question": "Dans quel pot commun inviter cette personne ?", "options": []})
+                missing.append({"key": "group_id", "label": "Pot commun", "question": "Dans quel pot commun ajouter ce participant ?", "options": []})
             if guest_name:
-                deduced.append({"key": "guest_name", "label": "Personne extérieure", "value": guest_name, "raw_value": guest_name})
+                deduced.append({"key": "guest_name", "label": "Participant à ajouter", "value": guest_name, "raw_value": guest_name})
             else:
-                missing.append({"key": "guest_name", "label": "Personne extérieure", "question": "Quel est le prénom ou nom de la personne extérieure ?", "options": []})
+                missing.append({"key": "guest_name", "label": "Participant", "question": "Quel est le prénom ou nom de la personne à ajouter ?", "options": []})
             return {
                 "action_type": "tricount",
-                "title": f"Inviter {guest_name or 'un extérieur'} au Tricount",
+                "title": f"Ajouter {guest_name or 'un participant'} au Tricount",
                 "deduced_fields": deduced,
                 "missing_fields": missing,
                 "ready_to_execute": len(missing) == 0,
                 "payload": {
-                    "operation": "add_guest",
+                    "operation": "add_participant" if operation == "add_participant" else "add_guest",
                     "group_id": target_group["id"] if target_group else None,
                     "guest_name": guest_name,
+                    "include_in_shared_expenses": True,
+                },
+            }
+
+        if operation in ("remove_participant", "delete_participant", "remove_guest"):
+            target_group = _pick_group()
+            guest_name = str(args.get("guest_name") or args.get("title") or "").strip()
+            if target_group:
+                deduced.append({"key": "group_id", "label": "Pot commun", "value": target_group["title"], "raw_value": target_group["id"]})
+            else:
+                missing.append({"key": "group_id", "label": "Pot commun", "question": "De quel pot commun retirer cette personne ?", "options": []})
+            if guest_name:
+                deduced.append({"key": "guest_name", "label": "Participant à retirer", "value": guest_name, "raw_value": guest_name})
+            else:
+                missing.append({"key": "guest_name", "label": "Participant à retirer", "question": "Qui souhaitez-vous retirer du pot commun ?", "options": []})
+            return {
+                "action_type": "tricount",
+                "title": f"Retirer {guest_name or 'un participant'} du Tricount et rééquilibrer",
+                "deduced_fields": deduced,
+                "missing_fields": missing,
+                "ready_to_execute": len(missing) == 0,
+                "payload": {
+                    "operation": "remove_participant",
+                    "group_id": target_group["id"] if target_group else None,
+                    "guest_name": guest_name,
+                },
+            }
+
+        if operation in ("confirm_settlement", "confirm", "dispute_settlement", "dispute", "contest_settlement"):
+            eid = args.get("entry_id")
+            is_dispute = operation in ("dispute_settlement", "dispute", "contest_settlement")
+            if eid is not None and str(eid).isdigit():
+                deduced.append({"key": "entry_id", "label": "Remboursement #", "value": int(eid), "raw_value": int(eid), "readonly": True})
+            else:
+                missing.append({"key": "entry_id", "label": "Remboursement", "question": "Quel remboursement souhaitez-vous confirmer ou contester ?", "options": []})
+            return {
+                "action_type": "tricount",
+                "title": (
+                    f"Signaler le remboursement #{eid} non reçu (relance e-mail)"
+                    if is_dispute
+                    else f"Confirmer la réception du remboursement #{eid}"
+                ),
+                "deduced_fields": deduced,
+                "missing_fields": missing,
+                "ready_to_execute": len(missing) == 0,
+                "payload": {
+                    "operation": "dispute_settlement" if is_dispute else "confirm_settlement",
+                    "entry_id": int(eid) if eid is not None and str(eid).isdigit() else None,
                 },
             }
 

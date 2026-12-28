@@ -8,14 +8,19 @@ from ..database import ensure_tricount_schema_once, get_db
 from ..models import Member
 from ..security import decode_access_token
 from ..services.tricount_service import (
+    APP_BASE_URL,
     add_external_guest_to_group,
+    add_participant_to_group,
     compute_invite_view_state,
     compute_tricount_state,
+    confirm_tricount_settlement,
     create_tricount_expense,
     create_tricount_group,
     create_tricount_settlement,
     delete_tricount_entry,
     delete_tricount_group,
+    dispute_tricount_settlement,
+    remove_participant_from_group,
     resolve_invite_token,
     resolve_member_by_id_or_name,
     update_member_iban,
@@ -28,6 +33,14 @@ router = APIRouter(prefix="/api/tricount", tags=["Tricount & Pots Communs"])
 class ExternalGuestInput(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     email: Optional[str] = Field(default=None, max_length=255)
+    include_in_shared_expenses: bool = True
+
+
+class TricountParticipantAddRequest(BaseModel):
+    member_id: Optional[int] = None
+    name: Optional[str] = Field(default=None, max_length=120)
+    email: Optional[str] = Field(default=None, max_length=255)
+    include_in_shared_expenses: bool = True
 
 
 class InitialExpenseInput(BaseModel):
@@ -55,6 +68,7 @@ class TricountExpenseCreateRequest(BaseModel):
     participant_ids: List[int] = Field(..., min_length=1)
     expense_date: Optional[str] = None
     reservation_id: Optional[int] = None
+    actor_participant_id: Optional[int] = None
 
 
 class TricountSettlementCreateRequest(BaseModel):
@@ -65,10 +79,12 @@ class TricountSettlementCreateRequest(BaseModel):
     to_member_id: Optional[int] = None
     amount: float = Field(..., gt=0)
     expense_date: Optional[str] = None
+    actor_participant_id: Optional[int] = None
 
 
 class MemberIbanUpdateRequest(BaseModel):
     iban: Optional[str] = None
+    actor_participant_id: Optional[int] = None
 
 
 def _require_authenticated_member(request: Request, db: Session) -> Member:
@@ -165,6 +181,63 @@ def delete_tricount_group_endpoint(
     return {"deleted": deleted, "state": state}
 
 
+@router.post("/groups/{group_id}/participants", status_code=201)
+def post_tricount_group_participant(
+    group_id: int,
+    body: TricountParticipantAddRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    ensure_tricount_schema_once()
+    member = _require_authenticated_member(request, db)
+    try:
+        participant, rebalanced_count = add_participant_to_group(
+            db,
+            group_id=group_id,
+            member_id=body.member_id,
+            display_name=body.name,
+            email=body.email,
+            include_in_shared_expenses=body.include_in_shared_expenses,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    state = compute_tricount_state(db, active_member_id=member.id, selected_group_id=group_id)
+    active_group = state.get("active_group") or {}
+    return {
+        "participant_id": participant.id,
+        "display_name": participant.display_name,
+        "is_external": bool(participant.is_external),
+        "rebalanced_expenses_count": rebalanced_count,
+        "group_invite_url": active_group.get("invite_url"),
+        "state": state,
+    }
+
+
+@router.delete("/groups/{group_id}/participants/{participant_id}")
+def delete_tricount_group_participant(
+    group_id: int,
+    participant_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    ensure_tricount_schema_once()
+    member = _require_authenticated_member(request, db)
+    try:
+        removed = remove_participant_from_group(
+            db,
+            group_id=group_id,
+            participant_id=participant_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    state = compute_tricount_state(db, active_member_id=member.id, selected_group_id=group_id)
+    return {"removed": removed, "state": state}
+
+
 @router.post("/groups/{group_id}/guests", status_code=201)
 def post_tricount_group_guest(
     group_id: int,
@@ -175,21 +248,27 @@ def post_tricount_group_guest(
     ensure_tricount_schema_once()
     member = _require_authenticated_member(request, db)
     try:
-        guest = add_external_guest_to_group(
+        guest, rebalanced_count = add_participant_to_group(
             db,
             group_id=group_id,
             display_name=body.name,
             email=body.email,
+            include_in_shared_expenses=body.include_in_shared_expenses,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     state = compute_tricount_state(db, active_member_id=member.id, selected_group_id=group_id)
+    active_group = state.get("active_group") or {}
     return {
         "guest_id": guest.id,
         "display_name": guest.display_name,
-        "invite_token": guest.invite_token,
+        "invite_token": active_group.get("invite_token") or guest.invite_token,
+        "group_invite_url": active_group.get("invite_url") or (
+            f"{APP_BASE_URL}/tricount/invite/{guest.invite_token}" if guest.invite_token else None
+        ),
+        "rebalanced_expenses_count": rebalanced_count,
         "state": state,
     }
 
@@ -245,10 +324,52 @@ def post_tricount_settlement(
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     state = compute_tricount_state(db, active_member_id=member.id, selected_group_id=entry.group_id)
     return {"id": entry.id, "group_id": entry.group_id, "state": state}
+
+
+@router.post("/settlements/{entry_id}/confirm")
+def post_confirm_tricount_settlement(
+    entry_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    ensure_tricount_schema_once()
+    member = _require_authenticated_member(request, db)
+    try:
+        entry = confirm_tricount_settlement(db, entry_id=entry_id, actor_member=member)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    state = compute_tricount_state(db, active_member_id=member.id, selected_group_id=entry.group_id)
+    return {"id": entry.id, "group_id": entry.group_id, "state": state}
+
+
+@router.post("/settlements/{entry_id}/dispute")
+def post_dispute_tricount_settlement(
+    entry_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    ensure_tricount_schema_once()
+    member = _require_authenticated_member(request, db)
+    try:
+        result = dispute_tricount_settlement(db, entry_id=entry_id, actor_member=member)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    state = compute_tricount_state(db, active_member_id=member.id, selected_group_id=result["group_id"])
+    return {**result, "state": state}
 
 
 @router.delete("/expenses/{entry_id}")
@@ -292,14 +413,18 @@ def put_my_iban(
 
 
 # ==============================================================================
-# ROUTES PUBLIQUES PAR LIEN D'INVITATION UNIQUE (PERSONNES EXTÉRIEURES)
+# ROUTES PUBLIQUES PAR LIEN D'INVITATION PARTAGÉ (PERSONNES EXTÉRIEURES)
 # ==============================================================================
 
 @router.get("/invite/{token}")
-def get_invite_tricount(token: str, db: Session = Depends(get_db)):
+def get_invite_tricount(
+    token: str,
+    participant_id: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db),
+):
     ensure_tricount_schema_once()
     try:
-        return compute_invite_view_state(db, token)
+        return compute_invite_view_state(db, token, participant_id=participant_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
@@ -308,11 +433,13 @@ def get_invite_tricount(token: str, db: Session = Depends(get_db)):
 def post_invite_tricount_expense(
     token: str,
     body: TricountExpenseCreateRequest,
+    participant_id: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     ensure_tricount_schema_once()
+    resolved_pid = participant_id if participant_id is not None else body.actor_participant_id
     try:
-        guest, group = resolve_invite_token(db, token)
+        guest, group = resolve_invite_token(db, token, participant_id=resolved_pid)
         entry = create_tricount_expense(
             db,
             title=body.title,
@@ -327,18 +454,20 @@ def post_invite_tricount_expense(
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"id": entry.id, "view": compute_invite_view_state(db, token)}
+    return {"id": entry.id, "view": compute_invite_view_state(db, token, participant_id=guest.id)}
 
 
 @router.post("/invite/{token}/settlements", status_code=201)
 def post_invite_tricount_settlement(
     token: str,
     body: TricountSettlementCreateRequest,
+    participant_id: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     ensure_tricount_schema_once()
+    resolved_pid = participant_id if participant_id is not None else body.actor_participant_id
     try:
-        guest, group = resolve_invite_token(db, token)
+        guest, group = resolve_invite_token(db, token, participant_id=resolved_pid)
         from_pid = body.from_participant_id or guest.id
         to_pid = body.to_participant_id
         if guest.id not in (from_pid, to_pid):
@@ -357,37 +486,84 @@ def post_invite_tricount_settlement(
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"id": entry.id, "view": compute_invite_view_state(db, token)}
+    return {"id": entry.id, "view": compute_invite_view_state(db, token, participant_id=guest.id)}
+
+
+@router.post("/invite/{token}/settlements/{entry_id}/confirm")
+def post_invite_confirm_tricount_settlement(
+    token: str,
+    entry_id: int,
+    participant_id: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    ensure_tricount_schema_once()
+    try:
+        guest, _ = resolve_invite_token(db, token, participant_id=participant_id)
+        entry = confirm_tricount_settlement(db, entry_id=entry_id, actor_participant=guest)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"id": entry.id, "view": compute_invite_view_state(db, token, participant_id=guest.id)}
+
+
+@router.post("/invite/{token}/settlements/{entry_id}/dispute")
+def post_invite_dispute_tricount_settlement(
+    token: str,
+    entry_id: int,
+    participant_id: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    ensure_tricount_schema_once()
+    try:
+        guest, _ = resolve_invite_token(db, token, participant_id=participant_id)
+        result = dispute_tricount_settlement(db, entry_id=entry_id, actor_participant=guest)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {**result, "view": compute_invite_view_state(db, token, participant_id=guest.id)}
 
 
 @router.delete("/invite/{token}/expenses/{entry_id}")
 def delete_invite_tricount_expense(
     token: str,
     entry_id: int,
+    participant_id: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     ensure_tricount_schema_once()
     try:
-        guest, _ = resolve_invite_token(db, token)
+        guest, _ = resolve_invite_token(db, token, participant_id=participant_id)
         deleted = delete_tricount_entry(db, entry_id=entry_id, actor_participant=guest)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
-    return {"deleted": deleted, "view": compute_invite_view_state(db, token)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"deleted": deleted, "view": compute_invite_view_state(db, token, participant_id=guest.id)}
 
 
 @router.put("/invite/{token}/iban")
 def put_invite_iban(
     token: str,
     body: MemberIbanUpdateRequest,
+    participant_id: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     ensure_tricount_schema_once()
+    resolved_pid = participant_id if participant_id is not None else body.actor_participant_id
     try:
-        guest, _ = resolve_invite_token(db, token)
+        guest, _ = resolve_invite_token(db, token, participant_id=resolved_pid)
         formatted = update_participant_iban(db, guest, body.iban)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -396,5 +572,5 @@ def put_invite_iban(
     return {
         "iban": formatted,
         "iban_compact": guest.iban,
-        "view": compute_invite_view_state(db, token),
+        "view": compute_invite_view_state(db, token, participant_id=guest.id),
     }

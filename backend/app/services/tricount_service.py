@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
-from ..models import Member, Reservation, TricountExpense, TricountGroup, TricountParticipant
+from ..models import Member, Notification, Reservation, TricountExpense, TricountGroup, TricountParticipant
 
 logger = logging.getLogger("sci_api")
 
@@ -192,12 +192,27 @@ def extract_reservation_participants(
 
 
 def _generate_unique_invite_token(db: Session) -> str:
-    for _ in range(10):
+    for _ in range(20):
         candidate = secrets.token_urlsafe(24)
-        exists = db.query(TricountParticipant.id).filter(TricountParticipant.invite_token == candidate).first()
-        if not exists:
+        exists_p = db.query(TricountParticipant.id).filter(TricountParticipant.invite_token == candidate).first()
+        exists_g = db.query(TricountGroup.id).filter(TricountGroup.invite_token == candidate).first()
+        if not exists_p and not exists_g:
             return candidate
     raise RuntimeError("Impossible de générer un jeton d'invitation unique.")
+
+
+def ensure_group_invite_token(db: Session, group: TricountGroup, *, commit: bool = True) -> str:
+    """Garantit qu'un pot commun possède un unique lien d'invitation partagé pour tous ses invités extérieurs."""
+    if group.invite_token and str(group.invite_token).strip():
+        return str(group.invite_token).strip()
+    token = _generate_unique_invite_token(db)
+    group.invite_token = token
+    if commit:
+        db.commit()
+        db.refresh(group)
+    else:
+        db.flush()
+    return token
 
 
 def _parse_int_id_list(raw_json: Optional[str], valid_ids: set) -> List[int]:
@@ -311,6 +326,8 @@ def compute_group_state(
         members = db.query(Member).order_by(Member.id.asc()).all()
         members_by_id = {m.id: m for m in members}
 
+    group_invite_token = ensure_group_invite_token(db, group, commit=True)
+
     participants = (
         db.query(TricountParticipant)
         .filter(TricountParticipant.group_id == group.id)
@@ -344,6 +361,9 @@ def compute_group_state(
     total_expenses_cents = 0
     expenses_out: List[Dict[str, Any]] = []
     completed_settlements: List[Dict[str, Any]] = []
+    partially_confirmed_active: List[Dict[str, Any]] = []
+    disputed_by_pair: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    global_partially_confirmed_count = 0
 
     for row in rows:
         payer_pid = row.paid_by_participant_id
@@ -366,6 +386,22 @@ def compute_group_state(
             continue
 
         entry_type = (row.entry_type or "expense").strip().lower()
+
+        # Un remboursement contesté est ignoré dans les soldes afin de rouvrir la dette,
+        # mais conservé comme trace visuelle pour afficher l'alerte au débiteur.
+        if entry_type == "settlement_disputed":
+            if len(p_ids) == 1:
+                pair_key = (payer.id, p_ids[0])
+                if pair_key not in disputed_by_pair:
+                    disputer = parts_by_id.get(row.disputed_by_participant_id) if row.disputed_by_participant_id else parts_by_id.get(p_ids[0])
+                    disputed_by_pair[pair_key] = {
+                        "entry_id": row.id,
+                        "disputed_at": (row.disputed_at or row.created_at).isoformat() + "Z" if (row.disputed_at or row.created_at) else None,
+                        "disputed_by_prenom": _participant_display_prenom(disputer, members_by_id) if disputer else None,
+                        "amount": round(amount_cents / 100.0, 2),
+                    }
+            continue
+
         if entry_type != "settlement":
             total_expenses_cents += amount_cents
             paid_cents_by_part[payer.id] += amount_cents
@@ -430,29 +466,119 @@ def compute_group_state(
 
         if entry_type == "settlement" and len(sorted_p_ids) == 1:
             target_p = parts_by_id[sorted_p_ids[0]]
-            completed_settlements.append(
-                {
-                    "entry_id": row.id,
-                    "group_id": group.id,
-                    "group_title": group.title,
-                    "from_participant_id": payer.id,
-                    "from_member_id": payer.member_id,
-                    "from_prenom": payer_prenom,
-                    "from_name": payer_name,
-                    "from_is_external": bool(payer.is_external),
-                    "to_participant_id": target_p.id,
-                    "to_member_id": target_p.member_id,
-                    "to_prenom": _participant_display_prenom(target_p, members_by_id),
-                    "to_name": _participant_display_name(target_p, members_by_id),
-                    "to_is_external": bool(target_p.is_external),
-                    "amount": round(amount_cents / 100.0, 2),
-                    "expense_date": row.expense_date,
-                    "is_done": True,
-                    "can_undo": can_delete,
-                }
-            )
+            target_prenom = _participant_display_prenom(target_p, members_by_id)
+            target_name = _participant_display_name(target_p, members_by_id)
+            to_iban_compact = _participant_live_iban(target_p, members_by_id)
 
-    # Algorithme glouton de simplification des dettes
+            debtor_ok = bool(row.debtor_confirmed_at)
+            creditor_ok = bool(row.creditor_confirmed_at)
+            # Rétro-compatibilité : un remboursement historique sans horodatage de double confirmation est réputé confirmé.
+            if not debtor_ok and not creditor_ok:
+                debtor_ok = True
+                creditor_ok = True
+
+            if debtor_ok and creditor_ok:
+                settlement_status = "confirmed"
+            elif debtor_ok:
+                settlement_status = "awaiting_creditor"
+                global_partially_confirmed_count += 1
+            else:
+                settlement_status = "awaiting_debtor"
+                global_partially_confirmed_count += 1
+
+            debtor_conf_iso = row.debtor_confirmed_at.isoformat() + "Z" if row.debtor_confirmed_at else None
+            creditor_conf_iso = row.creditor_confirmed_at.isoformat() + "Z" if row.creditor_confirmed_at else None
+
+            base_settlement = {
+                "entry_id": row.id,
+                "group_id": group.id,
+                "group_title": group.title,
+                "from_participant_id": payer.id,
+                "from_member_id": payer.member_id,
+                "from_prenom": payer_prenom,
+                "from_name": payer_name,
+                "from_is_external": bool(payer.is_external),
+                "to_participant_id": target_p.id,
+                "to_member_id": target_p.member_id,
+                "to_prenom": target_prenom,
+                "to_name": target_name,
+                "to_is_external": bool(target_p.is_external),
+                "amount": round(amount_cents / 100.0, 2),
+                "expense_date": row.expense_date,
+                "to_iban": format_iban_display(to_iban_compact),
+                "to_iban_compact": to_iban_compact,
+                "has_to_iban": bool(to_iban_compact),
+                "settlement_status": settlement_status,
+                "debtor_confirmed_at": debtor_conf_iso,
+                "creditor_confirmed_at": creditor_conf_iso,
+            }
+
+            if settlement_status == "confirmed":
+                completed_settlements.append(
+                    {
+                        **base_settlement,
+                        "is_done": True,
+                        "is_fully_confirmed": True,
+                        "status_label": "Confirmé par les deux",
+                        "can_undo": can_delete,
+                    }
+                )
+            elif settlement_status == "awaiting_creditor":
+                if resolved_active_pid is not None and resolved_active_pid == payer.id:
+                    # Le débiteur a déjà cliqué « C'est fait » : la ligne disparaît de sa vue active
+                    completed_settlements.append(
+                        {
+                            **base_settlement,
+                            "is_done": True,
+                            "is_fully_confirmed": False,
+                            "status_label": f"C'est fait de votre côté · en attente de {target_prenom}",
+                            "can_undo": True,
+                        }
+                    )
+                else:
+                    # Pour le bénéficiaire (confirmation ou contestation) ou un tiers observateur
+                    is_viewer_creditor = bool(resolved_active_pid is not None and resolved_active_pid == target_p.id)
+                    partially_confirmed_active.append(
+                        {
+                            **base_settlement,
+                            "is_done": False,
+                            "can_mark_done": False,
+                            "can_confirm": is_viewer_creditor,
+                            "can_dispute": is_viewer_creditor,
+                            "can_undo": False,
+                            "last_disputed_at": None,
+                            "last_disputed_by_prenom": None,
+                        }
+                    )
+            else:  # awaiting_debtor
+                if resolved_active_pid is not None and resolved_active_pid == target_p.id:
+                    # Le bénéficiaire a déjà cliqué « C'est fait » : la ligne disparaît de sa vue active
+                    completed_settlements.append(
+                        {
+                            **base_settlement,
+                            "is_done": True,
+                            "is_fully_confirmed": False,
+                            "status_label": f"C'est fait de votre côté · en attente de {payer_prenom}",
+                            "can_undo": True,
+                        }
+                    )
+                else:
+                    # Pour le débiteur (peut confirmer ou indiquer « Pas encore payé ») ou un tiers observateur
+                    is_viewer_debtor = bool(resolved_active_pid is not None and resolved_active_pid == payer.id)
+                    partially_confirmed_active.append(
+                        {
+                            **base_settlement,
+                            "is_done": False,
+                            "can_mark_done": False,
+                            "can_confirm": is_viewer_debtor,
+                            "can_dispute": False,
+                            "can_undo": is_viewer_debtor,
+                            "last_disputed_at": None,
+                            "last_disputed_by_prenom": None,
+                        }
+                    )
+
+    # Algorithme glouton de simplification des dettes sur le solde résiduel
     debtors: List[List[int]] = []
     creditors: List[List[int]] = []
     for pid, bal in balance_cents.items():
@@ -464,7 +590,7 @@ def compute_group_state(
     debtors.sort(key=lambda x: (-x[1], x[0]))
     creditors.sort(key=lambda x: (-x[1], x[0]))
 
-    settlements: List[Dict[str, Any]] = []
+    open_settlements: List[Dict[str, Any]] = []
     i_d = 0
     i_c = 0
     while i_d < len(debtors) and i_c < len(creditors):
@@ -476,11 +602,12 @@ def compute_group_state(
             to_p = parts_by_id[c_pid]
             to_iban_compact = _participant_live_iban(to_p, members_by_id)
             can_mark_done = bool(
-                is_coordinator
-                or (resolved_active_pid is not None and resolved_active_pid in (from_p.id, to_p.id))
+                resolved_active_pid is not None and resolved_active_pid in (from_p.id, to_p.id)
             )
-            settlements.append(
+            dispute_info = disputed_by_pair.get((from_p.id, to_p.id))
+            open_settlements.append(
                 {
+                    "entry_id": None,
                     "group_id": group.id,
                     "group_title": group.title,
                     "from_participant_id": from_p.id,
@@ -498,7 +625,15 @@ def compute_group_state(
                     "to_iban_compact": to_iban_compact,
                     "has_to_iban": bool(to_iban_compact),
                     "is_done": False,
+                    "settlement_status": "open",
+                    "debtor_confirmed_at": None,
+                    "creditor_confirmed_at": None,
                     "can_mark_done": can_mark_done,
+                    "can_confirm": False,
+                    "can_dispute": False,
+                    "can_undo": False,
+                    "last_disputed_at": dispute_info["disputed_at"] if dispute_info else None,
+                    "last_disputed_by_prenom": dispute_info["disputed_by_prenom"] if dispute_info else None,
                 }
             )
         debtors[i_d][1] -= transfer_cents
@@ -507,6 +642,17 @@ def compute_group_state(
             i_d += 1
         if creditors[i_c][1] == 0:
             i_c += 1
+
+    # Fusion des virements visibles pour l'utilisateur courant : confirmations attendues + virements ouverts
+    settlements: List[Dict[str, Any]] = partially_confirmed_active + open_settlements
+
+    # Soldes nets cohérents avec la vue active (les virements encore en attente de confirmation
+    # de l'utilisateur courant restent reflétés dans les soldes affichés jusqu'à sa validation)
+    display_balance_cents = dict(balance_cents)
+    for ps in partially_confirmed_active:
+        amt_c = int(round(float(ps["amount"]) * 100))
+        display_balance_cents[ps["from_participant_id"]] -= amt_c
+        display_balance_cents[ps["to_participant_id"]] += amt_c
 
     participants_out = []
     for p in participants:
@@ -531,7 +677,7 @@ def compute_group_state(
                 "iban": format_iban_display(iban_compact),
                 "iban_compact": iban_compact,
                 "has_iban": bool(iban_compact),
-                "net_balance": round(balance_cents[p.id] / 100.0, 2),
+                "net_balance": round(display_balance_cents[p.id] / 100.0, 2),
                 "total_paid": round(paid_cents_by_part[p.id] / 100.0, 2),
                 "total_share": round(share_cents_by_part[p.id] / 100.0, 2),
             }
@@ -556,6 +702,10 @@ def compute_group_state(
         if (resolved_active_pid is not None and s["to_participant_id"] == resolved_active_pid)
         or (active_member_id is not None and s["to_member_id"] == active_member_id)
     ]
+    my_pending_net_cents = sum(int(round(float(s["amount"]) * 100)) for s in my_credits) - sum(
+        int(round(float(s["amount"]) * 100)) for s in my_debts
+    )
+    total_pending_count = len(open_settlements) + global_partially_confirmed_count
 
     return {
         "id": group.id,
@@ -566,6 +716,8 @@ def compute_group_state(
         "reservation_label": _format_reservation_label(res_obj),
         "created_by_member_id": group.created_by_member_id,
         "created_by_prenom": clean_display_prenom(creator_m) if creator_m else None,
+        "invite_token": group_invite_token if include_invite_tokens else None,
+        "invite_url": f"{APP_BASE_URL}/tricount/invite/{group_invite_token}" if include_invite_tokens else None,
         "email_notified_at": group.email_notified_at.isoformat() + "Z" if group.email_notified_at else None,
         "created_at": group.created_at.isoformat() + "Z" if group.created_at else None,
         "can_delete": can_delete_group,
@@ -575,11 +727,13 @@ def compute_group_state(
         "completed_settlements": completed_settlements,
         "my_debts": my_debts,
         "my_credits": my_credits,
+        "my_pending_net_balance": round(my_pending_net_cents / 100.0, 2),
         "expenses": expenses_out,
         "total_expenses": round(total_expenses_cents / 100.0, 2),
         "expenses_count": sum(1 for e in expenses_out if e["entry_type"] == "expense"),
         "settlements_recorded_count": len(completed_settlements),
-        "is_balanced": len(settlements) == 0,
+        "pending_transfers_count": total_pending_count,
+        "is_balanced": total_pending_count == 0,
     }
 
 
@@ -799,12 +953,14 @@ def create_tricount_group(
     if total_count < 1:
         raise ValueError("Ajoutez au moins un participant au pot commun.")
 
+    group_token = _generate_unique_invite_token(db)
     group = TricountGroup(
         title=clean_title[:255],
         description=(description or "").strip()[:1000] or None,
         reservation_id=res_obj.id if res_obj else None,
         created_by_member_id=creator.id,
         status="open",
+        invite_token=group_token,
         created_at=datetime.utcnow(),
     )
     db.add(group)
@@ -916,41 +1072,183 @@ def create_tricount_group(
     return group, email_result
 
 
+def add_participant_to_group(
+    db: Session,
+    *,
+    group_id: int,
+    member_id: Optional[int] = None,
+    display_name: Optional[str] = None,
+    email: Optional[str] = None,
+    include_in_shared_expenses: bool = True,
+) -> Tuple[TricountParticipant, int]:
+    """
+    Ajoute un participant (associé SCI ou personne extérieure) à un pot commun existant
+    et rééquilibre automatiquement les dépenses déjà partagées entre tous si demandé.
+    """
+    group = db.query(TricountGroup).filter(TricountGroup.id == int(group_id)).first()
+    if not group:
+        raise LookupError(f"Pot commun #{group_id} introuvable.")
+
+    ensure_group_invite_token(db, group, commit=False)
+    existing = db.query(TricountParticipant).filter(TricountParticipant.group_id == group.id).all()
+    old_all_pids = {p.id for p in existing}
+
+    if member_id is not None:
+        member = db.query(Member).filter(Member.id == int(member_id)).first()
+        if not member:
+            raise LookupError(f"Associé #{member_id} introuvable.")
+        if any(p.member_id == member.id for p in existing):
+            raise ValueError(f"{clean_display_prenom(member)} fait déjà partie de ce pot commun.")
+        new_part = TricountParticipant(
+            group_id=group.id,
+            member_id=member.id,
+            display_name=clean_display_prenom(member),
+            email=member.email,
+            is_external=False,
+            invite_token=None,
+            created_at=datetime.utcnow(),
+        )
+    else:
+        clean_name = (display_name or "").strip()
+        if not clean_name:
+            raise ValueError("Indiquez le prénom ou nom de la personne extérieure.")
+        norm_new = _norm_token(clean_name)
+        for p in existing:
+            if _norm_token(p.display_name) == norm_new:
+                raise ValueError(f"« {clean_name} » fait déjà partie de ce pot commun.")
+        token = _generate_unique_invite_token(db)
+        new_part = TricountParticipant(
+            group_id=group.id,
+            member_id=None,
+            display_name=clean_name[:120],
+            email=(email or "").strip()[:255] or None,
+            is_external=True,
+            invite_token=token,
+            created_at=datetime.utcnow(),
+        )
+
+    db.add(new_part)
+    db.flush()
+
+    rebalanced_count = 0
+    if include_in_shared_expenses and old_all_pids:
+        exp_rows = (
+            db.query(TricountExpense)
+            .filter(
+                TricountExpense.group_id == group.id,
+                TricountExpense.entry_type == "expense",
+            )
+            .all()
+        )
+        for exp in exp_rows:
+            cur_pids = _parse_int_id_list(exp.participant_ids_json, old_all_pids)
+            if cur_pids and set(cur_pids) == old_all_pids:
+                updated_pids = sorted(set(cur_pids) | {new_part.id})
+                exp.participant_ids_json = json.dumps(updated_pids)
+                if new_part.member_id is not None:
+                    cur_mids = _parse_int_id_list(exp.participants_json, {p.member_id for p in existing if p.member_id is not None})
+                    exp.participants_json = json.dumps(sorted(set(cur_mids) | {new_part.member_id}))
+                rebalanced_count += 1
+
+    db.commit()
+    db.refresh(new_part)
+    return new_part, rebalanced_count
+
+
 def add_external_guest_to_group(
     db: Session,
     *,
     group_id: int,
     display_name: str,
     email: Optional[str] = None,
+    include_in_shared_expenses: bool = True,
 ) -> TricountParticipant:
+    guest, _ = add_participant_to_group(
+        db,
+        group_id=group_id,
+        display_name=display_name,
+        email=email,
+        include_in_shared_expenses=include_in_shared_expenses,
+    )
+    return guest
+
+
+def remove_participant_from_group(
+    db: Session,
+    *,
+    group_id: int,
+    participant_id: int,
+) -> Dict[str, Any]:
+    """
+    Supprime un participant (associé ou invité extérieur) d'un pot commun et rééquilibre
+    automatiquement toutes les dépenses partagées entre les participants restants.
+    """
     group = db.query(TricountGroup).filter(TricountGroup.id == int(group_id)).first()
     if not group:
         raise LookupError(f"Pot commun #{group_id} introuvable.")
-    clean_name = (display_name or "").strip()
-    if not clean_name:
-        raise ValueError("Indiquez le prénom ou nom de la personne extérieure.")
 
-    # Vérifier absence de doublon de nom dans le même groupe
-    existing = db.query(TricountParticipant).filter(TricountParticipant.group_id == group.id).all()
-    norm_new = _norm_token(clean_name)
-    for p in existing:
-        if _norm_token(p.display_name) == norm_new:
-            raise ValueError(f"« {clean_name} » fait déjà partie de ce pot commun.")
+    participants = db.query(TricountParticipant).filter(TricountParticipant.group_id == group.id).all()
+    target = next((p for p in participants if p.id == int(participant_id)), None)
+    if not target:
+        raise LookupError(f"Participant #{participant_id} introuvable dans ce pot commun.")
+    if len(participants) <= 1:
+        raise ValueError("Impossible de retirer le dernier participant du pot commun.")
 
-    token = _generate_unique_invite_token(db)
-    guest = TricountParticipant(
-        group_id=group.id,
-        member_id=None,
-        display_name=clean_name[:120],
-        email=(email or "").strip()[:255] or None,
-        is_external=True,
-        invite_token=token,
-        created_at=datetime.utcnow(),
-    )
-    db.add(guest)
+    valid_pids = {p.id for p in participants}
+    target_name = target.display_name
+    rows = db.query(TricountExpense).filter(TricountExpense.group_id == group.id).all()
+
+    paid_expenses = [
+        r for r in rows
+        if (r.entry_type or "expense").lower() == "expense" and r.paid_by_participant_id == target.id
+    ]
+    if paid_expenses:
+        raise ValueError(
+            f"Impossible de retirer {target_name} car cette personne a payé {len(paid_expenses)} dépense(s) dans ce pot commun. Supprimez d'abord ses dépenses."
+        )
+
+    for r in rows:
+        etype = (r.entry_type or "expense").lower()
+        r_pids = _parse_int_id_list(r.participant_ids_json, valid_pids)
+        if etype == "settlement":
+            if r.paid_by_participant_id == target.id or target.id in r_pids:
+                raise ValueError(
+                    f"Impossible de retirer {target_name} car un remboursement enregistré ou en cours de confirmation concerne cette personne (annulez-le d'abord si nécessaire)."
+                )
+        elif etype == "expense" and target.id in r_pids and len(r_pids) <= 1:
+            raise ValueError(
+                f"Impossible de retirer {target_name} car la dépense « {r.title} » ne concerne que cette personne."
+            )
+
+    rebalanced_count = 0
+    for r in rows:
+        etype = (r.entry_type or "expense").lower()
+        r_pids = _parse_int_id_list(r.participant_ids_json, valid_pids)
+        if etype == "settlement_disputed":
+            if r.paid_by_participant_id == target.id or target.id in r_pids:
+                db.delete(r)
+            continue
+        if etype == "expense" and target.id in r_pids:
+            next_pids = [pid for pid in r_pids if pid != target.id]
+            r.participant_ids_json = json.dumps(next_pids)
+            if target.member_id is not None:
+                cur_mids = _parse_int_id_list(
+                    r.participants_json,
+                    {p.member_id for p in participants if p.member_id is not None},
+                )
+                r.participants_json = json.dumps([mid for mid in cur_mids if mid != target.member_id])
+            rebalanced_count += 1
+
+    summary = {
+        "id": target.id,
+        "group_id": group.id,
+        "display_name": target_name,
+        "is_external": bool(target.is_external),
+        "rebalanced_expenses_count": rebalanced_count,
+    }
+    db.delete(target)
     db.commit()
-    db.refresh(guest)
-    return guest
+    return summary
 
 
 def delete_tricount_group(db: Session, *, group_id: int, actor: Member) -> Dict[str, Any]:
@@ -1108,6 +1406,14 @@ def create_tricount_settlement(
     created_by_member_id: Optional[int] = None,
     created_by_participant_id: Optional[int] = None,
 ) -> TricountExpense:
+    """
+    Déclare ou confirme un remboursement dans un flux de double confirmation souple :
+    - N'importe laquelle des deux personnes concernées (débiteur ou bénéficiaire) peut cliquer en premier.
+    - La ligne disparaît aussitôt pour la personne qui a cliqué, mais reste visible pour la seconde
+      afin qu'elle confirme la réception (ou signale que le remboursement n'a pas eu lieu).
+    - Si un remboursement identique en attente de la seconde confirmation existe déjà, l'appel
+      complète de manière idempotente la confirmation manquante au lieu de créer un doublon.
+    """
     amt = round(float(amount or 0.0), 2)
     if amt <= 0:
         raise ValueError("Le montant du remboursement doit être strictement supérieur à 0 €.")
@@ -1132,13 +1438,63 @@ def create_tricount_settlement(
     if from_p.id == to_p.id:
         raise ValueError("Le débiteur et le bénéficiaire d'un remboursement doivent être différents.")
 
-    date_str = (expense_date or datetime.utcnow().strftime("%Y-%m-%d")).strip()[:10]
-    if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
-        date_str = datetime.utcnow().strftime("%Y-%m-%d")
+    actor_pid = created_by_participant_id
+    if actor_pid is None and created_by_member_id is not None and int(created_by_member_id) in part_by_mid:
+        actor_pid = part_by_mid[int(created_by_member_id)].id
+    if actor_pid not in (from_p.id, to_p.id):
+        raise PermissionError(
+            "Seules les deux personnes concernées par ce remboursement peuvent le marquer comme effectué."
+        )
 
-    creator_pid = created_by_participant_id
-    if creator_pid is None and created_by_member_id is not None and int(created_by_member_id) in part_by_mid:
-        creator_pid = part_by_mid[int(created_by_member_id)].id
+    now = datetime.utcnow()
+    amt_cents = int(round(amt * 100))
+
+    # Vérifier s'il existe déjà un remboursement en attente de la 2e confirmation pour cette paire/montant
+    existing_settlements = (
+        db.query(TricountExpense)
+        .filter(
+            TricountExpense.group_id == group.id,
+            TricountExpense.entry_type == "settlement",
+            TricountExpense.paid_by_participant_id == from_p.id,
+        )
+        .all()
+    )
+    for ex in existing_settlements:
+        ex_pids = _parse_int_id_list(ex.participant_ids_json, set(parts_by_id.keys()))
+        if ex_pids == [to_p.id] and abs(int(round(float(ex.amount or 0.0) * 100)) - amt_cents) <= 1:
+            if actor_pid == from_p.id and ex.debtor_confirmed_at is None:
+                ex.debtor_confirmed_at = now
+                db.commit()
+                db.refresh(ex)
+                return ex
+            if actor_pid == to_p.id and ex.creditor_confirmed_at is None:
+                ex.creditor_confirmed_at = now
+                db.commit()
+                db.refresh(ex)
+                return ex
+            if (actor_pid == from_p.id and ex.debtor_confirmed_at is not None) or (
+                actor_pid == to_p.id and ex.creditor_confirmed_at is not None
+            ):
+                return ex
+
+    # Purger d'éventuelles anciennes alertes de contestation sur cette paire
+    old_disputes = (
+        db.query(TricountExpense)
+        .filter(
+            TricountExpense.group_id == group.id,
+            TricountExpense.entry_type == "settlement_disputed",
+            TricountExpense.paid_by_participant_id == from_p.id,
+        )
+        .all()
+    )
+    for disp in old_disputes:
+        d_pids = _parse_int_id_list(disp.participant_ids_json, set(parts_by_id.keys()))
+        if d_pids == [to_p.id]:
+            db.delete(disp)
+
+    date_str = (expense_date or now.strftime("%Y-%m-%d")).strip()[:10]
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
+        date_str = now.strftime("%Y-%m-%d")
 
     entry = TricountExpense(
         group_id=group.id,
@@ -1152,13 +1508,180 @@ def create_tricount_settlement(
         entry_type="settlement",
         reservation_id=group.reservation_id,
         created_by_member_id=int(created_by_member_id) if created_by_member_id else from_p.member_id,
-        created_by_participant_id=creator_pid or from_p.id,
-        created_at=datetime.utcnow(),
+        created_by_participant_id=actor_pid,
+        debtor_confirmed_at=now if actor_pid == from_p.id else None,
+        creditor_confirmed_at=now if actor_pid == to_p.id else None,
+        created_at=now,
     )
     db.add(entry)
     db.commit()
     db.refresh(entry)
     return entry
+
+
+def confirm_tricount_settlement(
+    db: Session,
+    *,
+    entry_id: int,
+    actor_member: Optional[Member] = None,
+    actor_participant: Optional[TricountParticipant] = None,
+) -> TricountExpense:
+    """Confirme un remboursement déjà marqué par l'autre personne (double confirmation)."""
+    entry = db.query(TricountExpense).filter(TricountExpense.id == int(entry_id)).first()
+    if not entry or (entry.entry_type or "").lower() != "settlement":
+        raise LookupError(f"Remboursement #{entry_id} introuvable ou déjà réouvert.")
+
+    group_parts = db.query(TricountParticipant).filter(TricountParticipant.group_id == entry.group_id).all()
+    parts_by_id = {p.id: p for p in group_parts}
+    part_by_mid = {p.member_id: p for p in group_parts if p.member_id is not None}
+
+    actor_pid = None
+    if actor_participant is not None:
+        if actor_participant.group_id != entry.group_id:
+            raise PermissionError("Accès refusé à un autre pot commun.")
+        actor_pid = actor_participant.id
+    elif actor_member is not None and actor_member.id in part_by_mid:
+        actor_pid = part_by_mid[actor_member.id].id
+
+    from_pid = entry.paid_by_participant_id
+    target_pids = _parse_int_id_list(entry.participant_ids_json, set(parts_by_id.keys()))
+    to_pid = target_pids[0] if len(target_pids) == 1 else None
+    if actor_pid is None or actor_pid not in (from_pid, to_pid):
+        raise PermissionError("Vous ne pouvez confirmer que les remboursements qui vous concernent.")
+
+    now = datetime.utcnow()
+    if actor_pid == from_pid:
+        entry.debtor_confirmed_at = entry.debtor_confirmed_at or now
+    elif actor_pid == to_pid:
+        entry.creditor_confirmed_at = entry.creditor_confirmed_at or now
+    db.commit()
+    db.refresh(entry)
+    return entry
+
+
+def dispute_tricount_settlement(
+    db: Session,
+    *,
+    entry_id: int,
+    actor_member: Optional[Member] = None,
+    actor_participant: Optional[TricountParticipant] = None,
+) -> Dict[str, Any]:
+    """
+    Contestation par le bénéficiaire (« Non, le remboursement n'a pas eu lieu ») :
+    - Réouvre immédiatement la dette chez le débiteur (avec bandeau explicite).
+    - Crée une notification in-app (si associé SCI) et envoie un e-mail au débiteur avec l'IBAN
+      du bénéficiaire pour lui demander de procéder au règlement.
+    """
+    entry = db.query(TricountExpense).filter(TricountExpense.id == int(entry_id)).first()
+    if not entry or (entry.entry_type or "").lower() != "settlement":
+        raise LookupError(f"Remboursement #{entry_id} introuvable ou déjà réouvert.")
+
+    group = db.query(TricountGroup).filter(TricountGroup.id == entry.group_id).first()
+    if not group:
+        raise LookupError("Pot commun introuvable.")
+    group_token = ensure_group_invite_token(db, group, commit=False)
+
+    members = db.query(Member).order_by(Member.id.asc()).all()
+    members_by_id = {m.id: m for m in members}
+    group_parts = db.query(TricountParticipant).filter(TricountParticipant.group_id == group.id).all()
+    parts_by_id = {p.id: p for p in group_parts}
+    part_by_mid = {p.member_id: p for p in group_parts if p.member_id is not None}
+
+    actor_pid = None
+    if actor_participant is not None:
+        if actor_participant.group_id != entry.group_id:
+            raise PermissionError("Accès refusé à un autre pot commun.")
+        actor_pid = actor_participant.id
+    elif actor_member is not None and actor_member.id in part_by_mid:
+        actor_pid = part_by_mid[actor_member.id].id
+
+    from_p = parts_by_id.get(entry.paid_by_participant_id)
+    target_pids = _parse_int_id_list(entry.participant_ids_json, set(parts_by_id.keys()))
+    to_p = parts_by_id.get(target_pids[0]) if len(target_pids) == 1 else None
+    if not from_p or not to_p:
+        raise LookupError("Participants introuvables pour ce remboursement.")
+    if actor_pid != to_p.id:
+        raise PermissionError(
+            "Seule la personne censée recevoir le remboursement peut indiquer qu'il n'a pas eu lieu."
+        )
+
+    now = datetime.utcnow()
+    amount_val = round(float(entry.amount or 0.0), 2)
+    from_prenom = _participant_display_prenom(from_p, members_by_id)
+    to_prenom = _participant_display_prenom(to_p, members_by_id)
+    to_name = _participant_display_name(to_p, members_by_id)
+    to_iban_formatted = format_iban_display(_participant_live_iban(to_p, members_by_id))
+
+    entry.entry_type = "settlement_disputed"
+    entry.disputed_at = now
+    entry.disputed_by_participant_id = to_p.id
+    entry.debtor_confirmed_at = None
+    entry.creditor_confirmed_at = None
+
+    # Notification in-app dans la cloche du portail si le débiteur est un associé SCI
+    if from_p.member_id is not None:
+        amt_fr = f"{amount_val:,.2f}".replace(",", " ").replace(".", ",") + " €"
+        db.add(
+            Notification(
+                member_id=from_p.member_id,
+                title=f"Remboursement non reçu ({group.title})",
+                description=(
+                    f"{to_prenom} a indiqué ne pas avoir reçu votre remboursement de {amt_fr} "
+                    f"sur le Tricount « {group.title} ». Le virement est de nouveau affiché dans vos comptes."
+                ),
+                type="alert",
+                link_path=f"/tricount?group={group.id}",
+                link_id=str(group.id),
+                created_at=now,
+            )
+        )
+
+    db.commit()
+
+    debtor_email = None
+    if not from_p.is_external and from_p.member_id and from_p.member_id in members_by_id:
+        debtor_email = (members_by_id[from_p.member_id].email or "").strip() or None
+    elif from_p.email:
+        debtor_email = (from_p.email or "").strip() or None
+
+    action_url = (
+        f"{APP_BASE_URL}/tricount/invite/{group_token}"
+        if from_p.is_external
+        else f"{APP_BASE_URL}/tricount?group={group.id}"
+    )
+
+    email_sent = False
+    email_status = "no_email"
+    if debtor_email:
+        try:
+            from .email_service import send_tricount_settlement_disputed_email
+
+            mail_res = send_tricount_settlement_disputed_email(
+                to_email=debtor_email,
+                debtor_name=from_prenom,
+                creditor_name=to_name,
+                group_title=group.title,
+                group_id=group.id,
+                amount=amount_val,
+                creditor_iban=to_iban_formatted,
+                action_url=action_url,
+            )
+            email_status = mail_res.get("status") if isinstance(mail_res, dict) else "unknown"
+            email_sent = email_status in ("sent", "simulated")
+        except Exception as mail_exc:
+            logger.warning(f"[tricount] Échec e-mail contestation remboursement #{entry.id} : {mail_exc}")
+            email_status = f"error: {mail_exc}"
+
+    return {
+        "entry_id": entry.id,
+        "group_id": group.id,
+        "from_prenom": from_prenom,
+        "to_prenom": to_prenom,
+        "amount": amount_val,
+        "debtor_has_email": bool(debtor_email),
+        "email_sent": email_sent,
+        "email_status": email_status,
+    }
 
 
 def delete_tricount_entry(
@@ -1235,10 +1758,39 @@ def update_participant_iban(db: Session, participant: TricountParticipant, raw_i
     return format_iban_display(clean_iban)
 
 
-def resolve_invite_token(db: Session, token: str) -> Tuple[TricountParticipant, TricountGroup]:
+def resolve_invite_group_or_guest(
+    db: Session,
+    token: str,
+    participant_id: Optional[int] = None,
+) -> Tuple[str, TricountGroup, Optional[TricountParticipant], List[TricountParticipant]]:
+    """
+    Résout un lien d'invitation Tricount :
+    1. En priorité, le lien d'invitation unique partagé du pot commun (`TricountGroup.invite_token`) :
+       retourne la liste des invités extérieurs disponibles et, si `participant_id` est fourni,
+       l'invité sélectionné.
+    2. En rétro-compatibilité, un ancien lien individuel (`TricountParticipant.invite_token`).
+    """
     clean_tok = (token or "").strip()
     if not clean_tok:
         raise LookupError("Lien d'invitation invalide.")
+
+    group = db.query(TricountGroup).filter(TricountGroup.invite_token == clean_tok).first()
+    if group:
+        ext_guests = (
+            db.query(TricountParticipant)
+            .filter(
+                TricountParticipant.group_id == group.id,
+                TricountParticipant.is_external.is_(True),
+            )
+            .order_by(TricountParticipant.id.asc())
+            .all()
+        )
+        matched_guest = None
+        if participant_id is not None:
+            matched_guest = next((g for g in ext_guests if g.id == int(participant_id)), None)
+        return "shared", group, matched_guest, ext_guests
+
+    # Fallback rétro-compatibilité pour un ancien lien individuel
     part = (
         db.query(TricountParticipant)
         .filter(
@@ -1252,11 +1804,64 @@ def resolve_invite_token(db: Session, token: str) -> Tuple[TricountParticipant, 
     group = db.query(TricountGroup).filter(TricountGroup.id == part.group_id).first()
     if not group:
         raise LookupError("Le pot commun associé à ce lien n'existe plus.")
-    return part, group
+    ensure_group_invite_token(db, group, commit=True)
+    ext_guests = (
+        db.query(TricountParticipant)
+        .filter(
+            TricountParticipant.group_id == group.id,
+            TricountParticipant.is_external.is_(True),
+        )
+        .order_by(TricountParticipant.id.asc())
+        .all()
+    )
+    return "individual", group, part, ext_guests
 
 
-def compute_invite_view_state(db: Session, token: str) -> Dict[str, Any]:
-    guest, group = resolve_invite_token(db, token)
+def resolve_invite_token(
+    db: Session,
+    token: str,
+    participant_id: Optional[int] = None,
+) -> Tuple[TricountParticipant, TricountGroup]:
+    _, group, guest, _ = resolve_invite_group_or_guest(db, token, participant_id=participant_id)
+    if guest is None:
+        raise ValueError("Sélectionnez d'abord qui vous êtes parmi la liste des invités.")
+    return guest, group
+
+
+def compute_invite_view_state(
+    db: Session,
+    token: str,
+    participant_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    mode, group, guest, ext_guests = resolve_invite_group_or_guest(db, token, participant_id=participant_id)
+    choices = [
+        {
+            "id": g.id,
+            "prenom": (g.display_name or "Invité").strip(),
+            "display_name": (g.display_name or "Invité").strip(),
+            "has_iban": bool((g.iban or "").strip()),
+        }
+        for g in ext_guests
+    ]
+
+    if guest is None:
+        res_obj = db.query(Reservation).filter(Reservation.id == group.reservation_id).first() if group.reservation_id else None
+        all_parts_count = db.query(TricountParticipant.id).filter(TricountParticipant.group_id == group.id).count()
+        return {
+            "mode": "select_identity",
+            "is_shared_link": True,
+            "group_summary": {
+                "id": group.id,
+                "title": group.title,
+                "description": group.description,
+                "reservation_label": _format_reservation_label(res_obj),
+                "participants_count": all_parts_count,
+            },
+            "choices": choices,
+            "guest": None,
+            "group": None,
+        }
+
     group_state = compute_group_state(
         db,
         group,
@@ -1265,6 +1870,9 @@ def compute_invite_view_state(db: Session, token: str) -> Dict[str, Any]:
     )
     guest_info = next((p for p in group_state["participants"] if p["id"] == guest.id), None)
     return {
+        "mode": "workspace",
+        "is_shared_link": mode == "shared",
         "guest": guest_info,
         "group": group_state,
+        "choices": choices,
     }
