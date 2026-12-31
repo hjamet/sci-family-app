@@ -820,14 +820,22 @@ def _build_system_prompt(
         f"{' (Séjour #' + str(g['reservation_id']) + ' ' + str(g['reservation_label']) + ')' if g.get('reservation_id') else ''}"
         f" : {len(g.get('participants') or [])} participants "
         f"({', '.join(p['prenom'] + (' [ext.]' if p.get('is_external') else '') for p in (g.get('participants') or []))}), "
+        f"validation={g.get('validated_count', 0)}/{g.get('participants_count', len(g.get('participants') or []))}"
+        f"{' (validé par tous)' if g.get('is_all_validated') else ' (en cours de validation, IBAN masqués par sécurité)'}, "
         f"total={float(g.get('total_expenses') or 0):.2f} €, "
         f"{'équilibré' if g.get('is_balanced') else str(len(g.get('settlements') or [])) + ' remboursement(s) en attente'}"
         for g in tc_groups[:10]
     ) or "  (Aucun pot commun Tricount ouvert actuellement — proposer create_group pour en créer un lié à un séjour)"
+    def _fmt_tc_settlement_line(s: Dict[str, Any]) -> str:
+        g_title = s.get("group_title") or "Tricount"
+        if s.get("iban_locked_until_validated"):
+            iban_note = "montant provisoire — IBAN masqué tant que tous les participants n'ont pas validé"
+        else:
+            iban_note = f"IBAN de {s['to_prenom']}: {s.get('to_iban') or 'non renseigné'}"
+        return f"  - [{g_title}] {s['from_prenom']} doit {float(s['amount']):.2f} € à {s['to_prenom']} ({iban_note})"
+
     tc_settlements_txt = "\n".join(
-        f"  - [{s.get('group_title') or 'Tricount'}] {s['from_prenom']} doit {float(s['amount']):.2f} € à {s['to_prenom']} "
-        f"(IBAN de {s['to_prenom']}: {s['to_iban'] or 'non renseigné'})"
-        for s in tc_all_settlements
+        _fmt_tc_settlement_line(s) for s in tc_all_settlements
     ) or "  (Tout est équilibré — aucun remboursement en attente)"
     tc_ibans_txt = " | ".join(
         f"{m['prenom']}: {m['iban'] if m.get('iban') else 'non renseigné'}"

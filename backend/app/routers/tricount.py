@@ -9,6 +9,7 @@ from ..models import Member
 from ..security import decode_access_token
 from ..services.tricount_service import (
     APP_BASE_URL,
+    _UNSET,
     add_external_guest_to_group,
     add_participant_to_group,
     compute_invite_view_state,
@@ -21,10 +22,13 @@ from ..services.tricount_service import (
     delete_tricount_group,
     dispute_tricount_settlement,
     remove_participant_from_group,
+    resolve_group_participant,
     resolve_invite_token,
     resolve_member_by_id_or_name,
     update_member_iban,
     update_participant_iban,
+    update_participant_profile,
+    validate_participant_expenses,
 )
 
 router = APIRouter(prefix="/api/tricount", tags=["Tricount & Pots Communs"])
@@ -84,7 +88,23 @@ class TricountSettlementCreateRequest(BaseModel):
 
 class MemberIbanUpdateRequest(BaseModel):
     iban: Optional[str] = None
+    holder_name: Optional[str] = Field(default=None, max_length=160)
     actor_participant_id: Optional[int] = None
+
+
+class TricountProfileUpdateRequest(BaseModel):
+    email: Optional[str] = Field(default=None, max_length=255)
+    holder_name: Optional[str] = Field(default=None, max_length=160)
+    iban: Optional[str] = Field(default=None, max_length=64)
+    actor_participant_id: Optional[int] = None
+
+
+class TricountValidateRequest(BaseModel):
+    email: Optional[str] = Field(default=None, max_length=255)
+    holder_name: Optional[str] = Field(default=None, max_length=160)
+    iban: Optional[str] = Field(default=None, max_length=64)
+    actor_participant_id: Optional[int] = None
+    send_validation_email: bool = True
 
 
 def _require_authenticated_member(request: Request, db: Session) -> Member:
@@ -399,8 +419,16 @@ def put_my_iban(
 ):
     ensure_tricount_schema_once()
     member = _require_authenticated_member(request, db)
+    fields_set = getattr(body, "model_fields_set", None)
+    if fields_set is None:
+        fields_set = getattr(body, "__fields_set__", set())
     try:
-        formatted = update_member_iban(db, member, body.iban)
+        formatted = update_member_iban(
+            db,
+            member,
+            body.iban,
+            holder_name=body.holder_name if "holder_name" in fields_set else _UNSET,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     state = compute_tricount_state(db, active_member_id=member.id, selected_group_id=group_id)
@@ -408,8 +436,68 @@ def put_my_iban(
         "member_id": member.id,
         "iban": formatted,
         "iban_compact": member.iban,
+        "iban_holder_name": member.iban_holder_name,
         "state": state,
     }
+
+
+@router.put("/groups/{group_id}/profile")
+def put_member_group_profile(
+    group_id: int,
+    body: TricountProfileUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    ensure_tricount_schema_once()
+    member = _require_authenticated_member(request, db)
+    participant = resolve_group_participant(db, group_id, member_id=member.id)
+    if not participant:
+        raise HTTPException(status_code=404, detail="Vous ne faites pas partie de ce pot commun.")
+    fields_set = getattr(body, "model_fields_set", None)
+    if fields_set is None:
+        fields_set = getattr(body, "__fields_set__", set())
+    try:
+        update_participant_profile(
+            db,
+            participant,
+            email=body.email if "email" in fields_set else _UNSET,
+            holder_name=body.holder_name if "holder_name" in fields_set else _UNSET,
+            iban=body.iban if "iban" in fields_set else _UNSET,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    state = compute_tricount_state(db, active_member_id=member.id, selected_group_id=group_id)
+    return {"participant_id": participant.id, "state": state}
+
+
+@router.post("/groups/{group_id}/validate")
+def post_validate_member_tricount(
+    group_id: int,
+    body: TricountValidateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    ensure_tricount_schema_once()
+    member = _require_authenticated_member(request, db)
+    fields_set = getattr(body, "model_fields_set", None)
+    if fields_set is None:
+        fields_set = getattr(body, "__fields_set__", set())
+    try:
+        validation_info = validate_participant_expenses(
+            db,
+            group_id=group_id,
+            actor_member=member,
+            email=body.email if "email" in fields_set else _UNSET,
+            holder_name=body.holder_name if "holder_name" in fields_set else _UNSET,
+            iban=body.iban if "iban" in fields_set else _UNSET,
+            send_validation_email=body.send_validation_email,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    state = compute_tricount_state(db, active_member_id=member.id, selected_group_id=group_id)
+    return {"validation": validation_info, "state": state}
 
 
 # ==============================================================================
@@ -562,9 +650,17 @@ def put_invite_iban(
 ):
     ensure_tricount_schema_once()
     resolved_pid = participant_id if participant_id is not None else body.actor_participant_id
+    fields_set = getattr(body, "model_fields_set", None)
+    if fields_set is None:
+        fields_set = getattr(body, "__fields_set__", set())
     try:
         guest, _ = resolve_invite_token(db, token, participant_id=resolved_pid)
-        formatted = update_participant_iban(db, guest, body.iban)
+        formatted = update_participant_iban(
+            db,
+            guest,
+            body.iban,
+            holder_name=body.holder_name if "holder_name" in fields_set else _UNSET,
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
@@ -572,5 +668,70 @@ def put_invite_iban(
     return {
         "iban": formatted,
         "iban_compact": guest.iban,
+        "iban_holder_name": guest.iban_holder_name,
+        "view": compute_invite_view_state(db, token, participant_id=guest.id),
+    }
+
+
+@router.put("/invite/{token}/profile")
+def put_invite_profile(
+    token: str,
+    body: TricountProfileUpdateRequest,
+    participant_id: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    ensure_tricount_schema_once()
+    resolved_pid = participant_id if participant_id is not None else body.actor_participant_id
+    fields_set = getattr(body, "model_fields_set", None)
+    if fields_set is None:
+        fields_set = getattr(body, "__fields_set__", set())
+    try:
+        guest, _ = resolve_invite_token(db, token, participant_id=resolved_pid)
+        update_participant_profile(
+            db,
+            guest,
+            email=body.email if "email" in fields_set else _UNSET,
+            holder_name=body.holder_name if "holder_name" in fields_set else _UNSET,
+            iban=body.iban if "iban" in fields_set else _UNSET,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "participant_id": guest.id,
+        "view": compute_invite_view_state(db, token, participant_id=guest.id),
+    }
+
+
+@router.post("/invite/{token}/validate")
+def post_invite_validate_tricount(
+    token: str,
+    body: TricountValidateRequest,
+    participant_id: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    ensure_tricount_schema_once()
+    resolved_pid = participant_id if participant_id is not None else body.actor_participant_id
+    fields_set = getattr(body, "model_fields_set", None)
+    if fields_set is None:
+        fields_set = getattr(body, "__fields_set__", set())
+    try:
+        guest, group = resolve_invite_token(db, token, participant_id=resolved_pid)
+        validation_info = validate_participant_expenses(
+            db,
+            group_id=group.id,
+            actor_participant=guest,
+            email=body.email if "email" in fields_set else _UNSET,
+            holder_name=body.holder_name if "holder_name" in fields_set else _UNSET,
+            iban=body.iban if "iban" in fields_set else _UNSET,
+            send_validation_email=body.send_validation_email,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "validation": validation_info,
         "view": compute_invite_view_state(db, token, participant_id=guest.id),
     }

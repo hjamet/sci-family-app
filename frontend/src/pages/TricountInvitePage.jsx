@@ -1,8 +1,12 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useParams } from 'react-router-dom';
-import PageHeroBanner, { HeroActionButton } from '../components/common/PageHeroBanner';
 import TricountGroupWorkspace from '../components/tricount/TricountGroupWorkspace';
+import {
+  TricountGuidedOnboarding,
+  TricountFullscreenSummary,
+} from '../components/tricount/TricountGuidedExperience';
+import { saveTricountProfile } from '../utils/tricountProfileCookie';
 import {
   fetchTricountInvite,
   createTricountInviteExpense,
@@ -10,7 +14,8 @@ import {
   confirmTricountInviteSettlement,
   disputeTricountInviteSettlement,
   deleteTricountInviteExpense,
-  updateTricountInviteIban,
+  updateTricountInviteProfile,
+  validateTricountInvite,
 } from '../api';
 
 function todayIsoDate() {
@@ -43,6 +48,7 @@ function setStoredGuestId(token, pid) {
 
 export default function TricountInvitePage() {
   const { token } = useParams();
+  const detailsRef = useRef(null);
   const [selectedParticipantId, setSelectedParticipantId] = useState(() => getStoredGuestId(token));
   const [view, setView] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -50,11 +56,13 @@ export default function TricountInvitePage() {
   const [actionError, setActionError] = useState(null);
   const [successBanner, setSuccessBanner] = useState(null);
 
-  // IBAN de l'invité extérieur
-  const [isEditingIban, setIsEditingIban] = useState(false);
+  // Coordonnées de l'invité extérieur (Nom et prénom, IBAN, E-mail) dans la vue détaillée
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [holderNameInput, setHolderNameInput] = useState('');
   const [ibanInput, setIbanInput] = useState('');
-  const [ibanSaving, setIbanSaving] = useState(false);
-  const [ibanError, setIbanError] = useState(null);
+  const [emailInput, setEmailInput] = useState('');
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState(null);
 
   const [copiedKey, setCopiedKey] = useState(null);
   const [settlingKey, setSettlingKey] = useState(null);
@@ -63,7 +71,7 @@ export default function TricountInvitePage() {
   const [undoingId, setUndoingId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
 
-  // Tiroir Nouvelle dépense
+  // Tiroir Nouvelle dépense (part spécifique)
   const [isExpenseOpen, setIsExpenseOpen] = useState(false);
   const [formTitle, setFormTitle] = useState('');
   const [formAmount, setFormAmount] = useState('');
@@ -85,11 +93,12 @@ export default function TricountInvitePage() {
         const res = await fetchTricountInvite(token, pidToUse);
         setView(res);
         if (res?.mode === 'select_identity' && pidToUse != null) {
-          // L'invité mémorisé n'est plus dans la liste : on nettoie le cache local proprement
           setStoredGuestId(token, null);
           setSelectedParticipantId(null);
-        } else if (res?.guest?.id != null && !isEditingIban) {
+        } else if (res?.guest?.id != null && !isEditingProfile) {
+          setHolderNameInput(res.guest.explicit_iban_holder_name || res.guest.iban_holder_name || '');
           setIbanInput(res.guest.iban || '');
+          setEmailInput(res.guest.email || '');
         }
       } catch (err) {
         setLoadError(err.message || "Ce lien d'invitation est invalide ou a expiré.");
@@ -97,7 +106,7 @@ export default function TricountInvitePage() {
         setLoading(false);
       }
     },
-    [token, selectedParticipantId, isEditingIban]
+    [token, selectedParticipantId, isEditingProfile]
   );
 
   useEffect(() => {
@@ -118,7 +127,7 @@ export default function TricountInvitePage() {
   const handleSelectIdentity = async (pid) => {
     setActionError(null);
     setSuccessBanner(null);
-    setIsEditingIban(false);
+    setIsEditingProfile(false);
     setStoredGuestId(token, pid);
     setSelectedParticipantId(pid);
     setLoading(true);
@@ -128,7 +137,7 @@ export default function TricountInvitePage() {
   const handleSwitchIdentity = async () => {
     setActionError(null);
     setSuccessBanner(null);
-    setIsEditingIban(false);
+    setIsEditingProfile(false);
     setStoredGuestId(token, null);
     setSelectedParticipantId(null);
     setLoading(true);
@@ -146,19 +155,71 @@ export default function TricountInvitePage() {
     }
   };
 
-  const handleSaveIban = async (e) => {
+  const handleScrollToDetails = () => {
+    detailsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleSaveProfileInline = async (payload) => {
+    const res = await updateTricountInviteProfile(token, payload, activePid);
+    if (res?.view) {
+      setView(res.view);
+      if (res.view.guest) {
+        setHolderNameInput(
+          res.view.guest.explicit_iban_holder_name || res.view.guest.iban_holder_name || ''
+        );
+        setIbanInput(res.view.guest.iban || '');
+        setEmailInput(res.view.guest.email || '');
+      }
+    }
+    return res;
+  };
+
+  const handleValidateGuest = async (payload = {}) => {
+    const res = await validateTricountInvite(token, payload, activePid);
+    if (res?.view) {
+      setView(res.view);
+      if (res.view.guest) {
+        setHolderNameInput(
+          res.view.guest.explicit_iban_holder_name || res.view.guest.iban_holder_name || ''
+        );
+        setIbanInput(res.view.guest.iban || '');
+        setEmailInput(res.view.guest.email || '');
+      }
+    }
+    if (res?.validation?.all_validated && res?.validation?.email_sent) {
+      setSuccessBanner(
+        'Tous les participants ont validé leurs dépenses : un e-mail récapitulatif vient d’être envoyé.'
+      );
+    }
+    return res;
+  };
+
+  const handleSaveProfileForm = async (e) => {
     e.preventDefault();
-    setIbanError(null);
+    setProfileError(null);
     try {
-      setIbanSaving(true);
-      const res = await updateTricountInviteIban(token, ibanInput.trim(), activePid);
-      if (res?.view) setView(res.view);
-      setIbanInput(res?.iban || '');
-      setIsEditingIban(false);
+      setProfileSaving(true);
+      const cleanEmail = emailInput.trim();
+      const cleanHolder = holderNameInput.trim();
+      const cleanIban = ibanInput.trim();
+      await handleSaveProfileInline({
+        email: cleanEmail,
+        holder_name: cleanHolder,
+        iban: cleanIban,
+      });
+      if (guest?.prenom) {
+        saveTricountProfile({
+          guestName: guest.prenom,
+          email: cleanEmail,
+          holderName: cleanHolder,
+          iban: cleanIban,
+        });
+      }
+      setIsEditingProfile(false);
     } catch (err) {
-      setIbanError(err.message || 'IBAN invalide.');
+      setProfileError(err.message || 'Impossible de mettre à jour vos coordonnées.');
     } finally {
-      setIbanSaving(false);
+      setProfileSaving(false);
     }
   };
 
@@ -194,7 +255,12 @@ export default function TricountInvitePage() {
     e.preventDefault();
     setFormError(null);
     const parsedAmt = Number(String(formAmount).replace(',', '.'));
-    if (!formTitle.trim() || !Number.isFinite(parsedAmt) || parsedAmt <= 0 || formParticipantIds.length === 0) {
+    if (
+      !formTitle.trim() ||
+      !Number.isFinite(parsedAmt) ||
+      parsedAmt <= 0 ||
+      formParticipantIds.length === 0
+    ) {
       setFormError('Renseignez un intitulé, un montant positif et au moins un participant.');
       return;
     }
@@ -294,240 +360,383 @@ export default function TricountInvitePage() {
     }
   };
 
+  const switchButton =
+    isSharedLink && choices.length > 1 ? (
+      <button
+        type="button"
+        onClick={handleSwitchIdentity}
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] bg-[#FAF8F2]/90 hover:bg-white border border-[#D6CEBE] text-xs font-medium text-[#535B55] hover:text-[#153C30] transition-colors cursor-pointer"
+      >
+        <span className="material-symbols-outlined text-[15px]">switch_account</span>
+        <span>Changer de personne</span>
+      </button>
+    ) : null;
+
   const savedIban = guest?.iban || null;
-  const showIbanForm = isEditingIban || !savedIban;
+  const savedHolder = guest?.explicit_iban_holder_name || guest?.iban_holder_name || null;
+  const savedEmail = guest?.email || null;
+  const needsGuidedOnboarding = Boolean(group && guest && !guest.is_validated);
 
   return (
     <div className="min-h-screen bg-[#F6F2EA] text-[#1C2320] font-sans">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-6">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
         {loading ? (
-          <div className="py-16 text-center text-sm text-[#535B55]">
+          <div className="min-h-[60dvh] flex items-center justify-center text-sm text-[#535B55]">
             Chargement de votre invitation Tricount…
           </div>
         ) : loadError || !view ? (
-          <div className="rounded-xl bg-[#FAF8F2] border border-[#DFC0B7] p-8 text-center space-y-2">
+          <div className="max-w-xl mx-auto mt-12 rounded-xl bg-[#FAF8F2] border border-[#DFC0B7] p-8 text-center space-y-2">
             <h1 className="font-serif text-2xl font-semibold text-[#6E2C22]">
               Lien d’invitation introuvable
             </h1>
             <p className="text-sm text-[#535B55]">{loadError}</p>
           </div>
         ) : view.mode === 'select_identity' ? (
-          /* ==================== ÉCRAN DE SÉLECTION D'IDENTITÉ (LIEN INVITÉ UNIQUE) ==================== */
-          <div className="max-w-xl mx-auto pt-4 sm:pt-10 space-y-6">
-            <div className="rounded-xl bg-[#FAF8F2] border border-[#D6CEBE] overflow-hidden shadow-xs">
-              <div className="px-6 py-5 border-b border-[#E6DFD2] bg-gradient-to-r from-[#EDF3F6] to-[#FAF8F2] space-y-1.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#1E3A4A]">
-                  <span className="material-symbols-outlined text-[15px]">account_balance_wallet</span>
-                  <span>Domaine d’Hellenvilliers · Tricount</span>
+          /* ==================== ÉTAPE 0 : ÉCRAN CENTRÉ « QUI ÊTES-VOUS ? » ==================== */
+          <div className="min-h-[calc(100dvh-4rem)] flex items-center justify-center py-6">
+            <div className="w-full max-w-xl mx-auto">
+              <div className="rounded-xl bg-[#FAF8F2] border border-[#D6CEBE] overflow-hidden shadow-xs">
+                <div className="px-6 py-5 border-b border-[#E6DFD2] bg-gradient-to-r from-[#EDF3F6] to-[#FAF8F2] space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#1E3A4A]">
+                    <span className="material-symbols-outlined text-[15px]">
+                      account_balance_wallet
+                    </span>
+                    <span>Domaine d’Hellenvilliers · Tricount</span>
+                  </div>
+                  <h1 className="font-serif text-2xl sm:text-3xl font-semibold text-[#153C30]">
+                    {view.group_summary?.title || 'Pot commun'}
+                  </h1>
+                  {view.group_summary?.reservation_label && (
+                    <p className="text-xs text-[#535B55]">{view.group_summary.reservation_label}</p>
+                  )}
                 </div>
-                <h1 className="font-serif text-2xl sm:text-3xl font-semibold text-[#153C30]">
-                  {view.group_summary?.title || 'Pot commun'}
-                </h1>
-                {view.group_summary?.reservation_label && (
-                  <p className="text-xs text-[#535B55]">{view.group_summary.reservation_label}</p>
-                )}
-              </div>
 
-              <div className="p-6 space-y-5">
-                <div className="space-y-1">
-                  <h2 className="font-serif text-xl font-semibold text-[#1E1C1A]">
-                    Qui êtes-vous ?
-                  </h2>
-                  <p className="text-sm text-[#535B55] leading-relaxed">
-                    Sélectionnez votre prénom ci-dessous pour accéder au pot commun, ajouter vos dépenses et consulter vos remboursements.
+                <div className="p-6 space-y-5">
+                  <div className="space-y-1">
+                    <h2 className="font-serif text-xl font-semibold text-[#1E1C1A]">
+                      Qui êtes-vous ?
+                    </h2>
+                    <p className="text-sm text-[#535B55] leading-relaxed">
+                      Sélectionnez votre prénom ci-dessous pour accéder au pot commun, ajouter vos
+                      dépenses et consulter vos remboursements.
+                    </p>
+                  </div>
+
+                  {choices.length === 0 ? (
+                    <div className="rounded-[8px] bg-[#F2EFE7] border border-[#DFD8C8] px-4 py-4 text-sm text-[#535B55]">
+                      Aucun invité extérieur n’est actuellement inscrit sur ce pot commun.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {choices.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => handleSelectIdentity(c.id)}
+                          className="group rounded-[10px] bg-white hover:bg-[#E5EFE9] border border-[#D6CEBE] hover:border-[#1B4D3E] px-4 py-3.5 text-left transition-all cursor-pointer flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <span className="block text-[11px] uppercase tracking-wider text-[#6B655D] group-hover:text-[#1B4D3E]">
+                              Je suis
+                            </span>
+                            <span className="block font-serif text-lg font-semibold text-[#153C30] truncate">
+                              {c.prenom}
+                            </span>
+                          </div>
+                          <span className="material-symbols-outlined text-[20px] text-[#8C857B] group-hover:text-[#1B4D3E] group-hover:translate-x-0.5 transition-all shrink-0">
+                            arrow_forward
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <p className="text-[11px] text-[#6B655D]">
+                    Votre choix est mémorisé sur cet appareil et vous pourrez en changer à tout
+                    moment.
                   </p>
                 </div>
-
-                {choices.length === 0 ? (
-                  <div className="rounded-[8px] bg-[#F2EFE7] border border-[#DFD8C8] px-4 py-4 text-sm text-[#535B55]">
-                    Aucun invité extérieur n’est actuellement inscrit sur ce pot commun.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {choices.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => handleSelectIdentity(c.id)}
-                        className="group rounded-[10px] bg-white hover:bg-[#E5EFE9] border border-[#D6CEBE] hover:border-[#1B4D3E] px-4 py-3.5 text-left transition-all cursor-pointer flex items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0">
-                          <span className="block text-[11px] uppercase tracking-wider text-[#6B655D] group-hover:text-[#1B4D3E]">
-                            Je suis
-                          </span>
-                          <span className="block font-serif text-lg font-semibold text-[#153C30] truncate">
-                            {c.prenom}
-                          </span>
-                        </div>
-                        <span className="material-symbols-outlined text-[20px] text-[#8C857B] group-hover:text-[#1B4D3E] group-hover:translate-x-0.5 transition-all shrink-0">
-                          arrow_forward
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <p className="text-[11px] text-[#6B655D]">
-                  Votre choix est mémorisé sur cet appareil et vous pourrez en changer à tout moment.
-                </p>
               </div>
             </div>
           </div>
         ) : !group || !guest ? (
-          <div className="rounded-xl bg-[#FAF8F2] border border-[#DFC0B7] p-8 text-center space-y-2">
+          <div className="max-w-xl mx-auto mt-12 rounded-xl bg-[#FAF8F2] border border-[#DFC0B7] p-8 text-center space-y-2">
             <h1 className="font-serif text-2xl font-semibold text-[#6E2C22]">
               Invitation indisponible
             </h1>
             <p className="text-sm text-[#535B55]">Impossible de charger cet espace Tricount.</p>
           </div>
+        ) : needsGuidedOnboarding ? (
+          /* ==================== PARCOURS GUIDÉ PREMIÈRE VISITE (INVITÉ) ==================== */
+          <TricountGuidedOnboarding
+            group={group}
+            myParticipant={guest}
+            isExternal={true}
+            onQuickCreateExpense={handleQuickCreateExpense}
+            onOpenAdvancedExpense={openExpenseDrawer}
+            onDeleteExpense={(entryId) => handleUndoOrDelete(entryId, false)}
+            onSaveProfile={handleSaveProfileInline}
+            onValidate={handleValidateGuest}
+            topLeftAccessory={
+              <span className="text-xs text-[#535B55]">
+                Connecté en tant que <strong className="font-semibold text-[#153C30]">{guest.prenom}</strong>
+              </span>
+            }
+            topRightAccessory={switchButton}
+          />
         ) : (
+          /* ==================== VUE FINALE PLEIN ÉCRAN + DÉFILEMENT ANIMÉ VERS LE DÉTAIL ==================== */
           <>
-            <PageHeroBanner
-              tone="tricount"
-              eyebrow={`Domaine d’Hellenvilliers · Connecté en tant que ${guest.prenom}`}
-              eyebrowIcon="account_balance_wallet"
-              title={group.title}
-              subtitle={
-                group.reservation_label
-                  ? `Pot commun lié au séjour (${group.reservation_label}) · Aucune inscription requise : ajoutez vos dépenses à gauche et retrouvez votre solde à droite.`
-                  : 'Aucune inscription requise : ajoutez vos dépenses à gauche et retrouvez votre solde à droite.'
-              }
-              actions={
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <HeroActionButton
-                    icon="add_circle"
-                    label="Ajouter une dépense"
-                    variant="sage"
-                    onClick={() => openExpenseDrawer()}
-                  />
-                  {isSharedLink && choices.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={handleSwitchIdentity}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[8px] bg-[#FAF8F2]/90 hover:bg-white border border-[#D6CEBE] text-xs font-medium text-[#1E1C1A] transition-colors cursor-pointer"
-                    >
-                      <span className="material-symbols-outlined text-[16px] text-[#535B55]">
-                        switch_account
-                      </span>
-                      <span>Changer de personne</span>
-                    </button>
-                  )}
-                </div>
-              }
-            />
-
-            {successBanner && (
-              <div className="px-4 py-3 rounded-xl border border-[#BBD2C5] bg-[#E5EFE9] text-sm text-[#153C30] flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <span className="material-symbols-outlined text-[19px] text-[#1B4D3E]">check_circle</span>
-                  <span>{successBanner}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSuccessBanner(null)}
-                  className="text-xs font-semibold underline cursor-pointer shrink-0"
-                >
-                  Fermer
-                </button>
-              </div>
-            )}
-
-            {actionError && (
-              <div className="px-4 py-3 rounded-xl border border-[#A8382B]/40 bg-[#F8EAE5] text-sm text-[#6E2C22] flex items-center justify-between gap-3">
-                <span>{actionError}</span>
-                <button
-                  type="button"
-                  onClick={() => setActionError(null)}
-                  className="text-xs font-semibold underline cursor-pointer"
-                >
-                  Fermer
-                </button>
-              </div>
-            )}
-
-            {/* Mon IBAN (invité) */}
-            <section className="rounded-[10px] bg-[#FAF8F2] border border-[#D6CEBE] px-4 py-3">
-              {!showIbanForm ? (
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 min-w-0">
-                    <span className="text-xs font-medium uppercase tracking-wider text-[#6B655D]">
-                      Mon IBAN ({guest.prenom})
-                    </span>
-                    <span className="font-mono text-sm text-[#1E1C1A] select-all break-all">
-                      {savedIban}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIbanInput(savedIban || '');
-                      setIsEditingIban(true);
-                    }}
-                    className="text-xs font-semibold text-[#1B4D3E] hover:underline cursor-pointer"
-                  >
-                    Modifier
-                  </button>
-                </div>
-              ) : (
-                <form onSubmit={handleSaveIban} className="space-y-2">
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                    <label className="text-xs font-medium uppercase tracking-wider text-[#6B655D] shrink-0">
-                      Mon IBAN ({guest.prenom})
-                    </label>
-                    <input
-                      type="text"
-                      value={ibanInput}
-                      onChange={(e) => {
-                        setIbanInput(e.target.value);
-                        if (ibanError) setIbanError(null);
-                      }}
-                      placeholder="Optionnel : FR76 … (pour recevoir vos remboursements)"
-                      className="flex-1 min-w-0 px-3 py-1.5 rounded-[6px] border border-[#D6CEBE] bg-white font-mono text-sm text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
-                    />
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="submit"
-                        disabled={ibanSaving}
-                        className="px-3.5 py-1.5 rounded-[6px] bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs font-medium cursor-pointer disabled:opacity-50"
-                      >
-                        {ibanSaving ? 'Enregistrement…' : 'Enregistrer'}
-                      </button>
-                      {savedIban && (
-                        <button
-                          type="button"
-                          onClick={() => setIsEditingIban(false)}
-                          className="text-xs text-[#6B655D] cursor-pointer"
-                        >
-                          Annuler
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {ibanError && <p className="text-xs text-[#A8382B]">{ibanError}</p>}
-                </form>
-              )}
-            </section>
-
-            {/* Grille 2 colonnes : Mes dépenses (gauche) + Ce que je dois / Ce qu'on me doit (droite) */}
-            <TricountGroupWorkspace
+            <TricountFullscreenSummary
               group={group}
-              myParticipantId={guest.id}
-              myPrenom={guest.prenom}
-              onQuickCreateExpense={handleQuickCreateExpense}
-              onOpenAdvancedExpense={openExpenseDrawer}
+              myParticipant={guest}
+              onScrollToDetails={handleScrollToDetails}
               onMarkReimbursed={handleMarkReimbursed}
               onConfirmSettlement={handleConfirmSettlement}
               onDisputeSettlement={handleDisputeSettlement}
               onMarkNotDoneYet={(entryId) => handleUndoOrDelete(entryId, true)}
-              onDeleteExpense={(entryId) => handleUndoOrDelete(entryId, false)}
               onCopyText={handleCopy}
               copiedKey={copiedKey}
               settlingKey={settlingKey}
               confirmingId={confirmingId}
               disputingId={disputingId}
               undoingId={undoingId}
-              deletingId={deletingId}
+              topLeftAccessory={
+                <span className="text-xs text-[#535B55]">
+                  Domaine d’Hellenvilliers ·{' '}
+                  <strong className="font-semibold text-[#153C30]">{guest.prenom}</strong>
+                </span>
+              }
+              topRightAccessory={switchButton}
             />
+
+            {/* ==================== SECTION DÉTAILLÉE EN DESSOUS (DÉFILEMENT ANIMÉ) ==================== */}
+            <div
+              id="tricount-details-section"
+              ref={detailsRef}
+              className="scroll-mt-6 pt-8 pb-16 border-t border-[#D6CEBE] space-y-6"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-3">
+                <div>
+                  <h2 className="font-serif text-2xl font-semibold text-[#153C30]">
+                    Détails du pot commun · {group.title}
+                  </h2>
+                  {group.reservation_label && (
+                    <p className="text-xs text-[#535B55] mt-0.5">{group.reservation_label}</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openExpenseDrawer()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[8px] bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[16px]">add_circle</span>
+                  <span>Ajouter une dépense</span>
+                </button>
+              </div>
+
+              {successBanner && (
+                <div className="px-4 py-3 rounded-xl border border-[#BBD2C5] bg-[#E5EFE9] text-sm text-[#153C30] flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <span className="material-symbols-outlined text-[19px] text-[#1B4D3E]">
+                      check_circle
+                    </span>
+                    <span>{successBanner}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSuccessBanner(null)}
+                    className="text-xs font-semibold underline cursor-pointer shrink-0"
+                  >
+                    Fermer
+                  </button>
+                </div>
+              )}
+
+              {actionError && (
+                <div className="px-4 py-3 rounded-xl border border-[#A8382B]/40 bg-[#F8EAE5] text-sm text-[#6E2C22] flex items-center justify-between gap-3">
+                  <span>{actionError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setActionError(null)}
+                    className="text-xs font-semibold underline cursor-pointer shrink-0"
+                  >
+                    Fermer
+                  </button>
+                </div>
+              )}
+
+              {/* Avancement des validations */}
+              <section className="rounded-[10px] bg-[#FAF8F2] border border-[#D6CEBE] px-4 py-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium uppercase tracking-wider text-[#6B655D]">
+                    Validation des participants ({group.validated_count || 0}/
+                    {group.participants_count || participants.length})
+                  </span>
+                  {group.is_all_validated ? (
+                    <span className="text-xs font-medium text-[#1B4D3E]">
+                      Tous les participants ont validé
+                    </span>
+                  ) : (
+                    <span className="text-xs text-[#7D5817]">
+                      IBAN masqués jusqu’à la validation de tous
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {participants.map((p) => (
+                    <span
+                      key={p.id}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] text-xs font-medium border ${
+                        p.is_validated
+                          ? 'bg-[#E5EFE9] text-[#153C30] border-[#BBD2C5]'
+                          : 'bg-[#FBF4E4] text-[#6E490D] border-[#E5D09D]'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[14px]">
+                        {p.is_validated ? 'check_circle' : 'schedule'}
+                      </span>
+                      <span>{p.prenom}</span>
+                    </span>
+                  ))}
+                </div>
+              </section>
+
+              {/* Mes coordonnées (Nom et prénom, IBAN, E-mail) */}
+              <section className="rounded-[10px] bg-[#FAF8F2] border border-[#D6CEBE] px-4 py-3.5">
+                {!isEditingProfile ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1.5 min-w-0 text-sm">
+                      <div>
+                        <span className="text-xs font-medium uppercase tracking-wider text-[#6B655D] mr-2">
+                          Titulaire
+                        </span>
+                        <span className="text-[#1E1C1A] font-medium">
+                          {savedHolder || guest.prenom}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-xs font-medium uppercase tracking-wider text-[#6B655D] mr-2">
+                          IBAN
+                        </span>
+                        <span className="font-mono text-xs sm:text-sm text-[#1E1C1A] select-all break-all">
+                          {savedIban || 'Non renseigné'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-xs font-medium uppercase tracking-wider text-[#6B655D] mr-2">
+                          E-mail
+                        </span>
+                        <span className="text-xs sm:text-sm text-[#1E1C1A]">
+                          {savedEmail || 'Non renseigné'}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHolderNameInput(savedHolder || '');
+                        setIbanInput(savedIban || '');
+                        setEmailInput(savedEmail || '');
+                        setProfileError(null);
+                        setIsEditingProfile(true);
+                      }}
+                      className="text-xs font-semibold text-[#1B4D3E] hover:underline cursor-pointer shrink-0"
+                    >
+                      Modifier mes coordonnées
+                    </button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleSaveProfileForm} className="space-y-3">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-medium uppercase tracking-wider text-[#6B655D] mb-1">
+                          Nom et prénom (titulaire IBAN)
+                        </label>
+                        <input
+                          type="text"
+                          value={holderNameInput}
+                          onChange={(e) => {
+                            setHolderNameInput(e.target.value);
+                            if (profileError) setProfileError(null);
+                          }}
+                          placeholder="Ex. Alexandre Martin"
+                          className="w-full px-3 py-1.5 rounded-[6px] border border-[#D6CEBE] bg-white text-sm text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium uppercase tracking-wider text-[#6B655D] mb-1">
+                          IBAN
+                        </label>
+                        <input
+                          type="text"
+                          value={ibanInput}
+                          onChange={(e) => {
+                            setIbanInput(e.target.value);
+                            if (profileError) setProfileError(null);
+                          }}
+                          placeholder="FR76 …"
+                          className="w-full px-3 py-1.5 rounded-[6px] border border-[#D6CEBE] bg-white font-mono text-sm text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium uppercase tracking-wider text-[#6B655D] mb-1">
+                          Adresse e-mail
+                        </label>
+                        <input
+                          type="email"
+                          value={emailInput}
+                          onChange={(e) => {
+                            setEmailInput(e.target.value);
+                            if (profileError) setProfileError(null);
+                          }}
+                          placeholder="prenom.nom@exemple.fr"
+                          className="w-full px-3 py-1.5 rounded-[6px] border border-[#D6CEBE] bg-white text-sm text-[#1E1C1A] focus:outline-none focus:border-[#1B4D3E]"
+                        />
+                      </div>
+                    </div>
+                    {profileError && <p className="text-xs text-[#A8382B]">{profileError}</p>}
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setIsEditingProfile(false)}
+                        className="px-3 py-1.5 text-xs text-[#6B655D] hover:text-[#1E1C1A] cursor-pointer"
+                      >
+                        Annuler
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={profileSaving}
+                        className="px-4 py-1.5 rounded-[6px] bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        {profileSaving ? 'Enregistrement…' : 'Enregistrer'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </section>
+
+              {/* Grille 2 colonnes complète : Mes dépenses / Dépenses des autres + Ce que je dois */}
+              <TricountGroupWorkspace
+                group={group}
+                myParticipantId={guest.id}
+                myPrenom={guest.prenom}
+                onQuickCreateExpense={handleQuickCreateExpense}
+                onOpenAdvancedExpense={openExpenseDrawer}
+                onMarkReimbursed={handleMarkReimbursed}
+                onConfirmSettlement={handleConfirmSettlement}
+                onDisputeSettlement={handleDisputeSettlement}
+                onMarkNotDoneYet={(entryId) => handleUndoOrDelete(entryId, true)}
+                onDeleteExpense={(entryId) => handleUndoOrDelete(entryId, false)}
+                onCopyText={handleCopy}
+                copiedKey={copiedKey}
+                settlingKey={settlingKey}
+                confirmingId={confirmingId}
+                disputingId={disputingId}
+                undoingId={undoingId}
+                deletingId={deletingId}
+              />
+            </div>
           </>
         )}
       </div>
@@ -555,7 +764,10 @@ export default function TricountInvitePage() {
                   Fermer
                 </button>
               </div>
-              <form onSubmit={handleCreateExpense} className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+              <form
+                onSubmit={handleCreateExpense}
+                className="flex-1 overflow-y-auto px-6 py-5 space-y-5"
+              >
                 <div>
                   <label className="block text-xs font-medium uppercase tracking-wider text-[#6B655D] mb-1.5">
                     Intitulé
@@ -631,7 +843,9 @@ export default function TricountInvitePage() {
                           type="button"
                           onClick={() =>
                             setFormParticipantIds((prev) =>
-                              prev.includes(p.id) ? prev.filter((id) => id !== p.id) : [...prev, p.id]
+                              prev.includes(p.id)
+                                ? prev.filter((id) => id !== p.id)
+                                : [...prev, p.id]
                             )
                           }
                           className={`px-3 py-1.5 rounded-[6px] text-xs font-medium border cursor-pointer ${

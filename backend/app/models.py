@@ -41,6 +41,7 @@ class Member(Base):
     notif_invoice_approval_request = Column(Boolean, default=False, nullable=True)
     payment_reference = Column(String(50), unique=True, index=True, nullable=True)  # ex: "HLV-HENRI"
     iban = Column(String(64), nullable=True)  # IBAN personnel enregistré une fois pour les remboursements entre associés (Tricount)
+    iban_holder_name = Column(String(160), nullable=True)  # Nom et prénom complets du titulaire de l'IBAN (contrôle VoP SEPA)
     include_in_leaderboard = Column(Boolean, default=True, nullable=False, server_default="1")  # Inclusion dans le classement & relances d'équité (5 enfants=True ; parents Élisabeth & Frédéric=False par défaut, purement facultatif)
     last_rank_reminder_at = Column(DateTime, nullable=True)  # Dernier e-mail de relance « dernier au classement » (cadence mensuelle)
     was_last_in_leaderboard = Column(Boolean, default=False, nullable=False, server_default="0")  # Transition vers la dernière place du classement
@@ -701,6 +702,8 @@ class TricountGroup(Base):
     status = Column(String(30), default="open", nullable=False, server_default="open")  # 'open' | 'archived'
     invite_token = Column(String(64), unique=True, index=True, nullable=True)  # Lien d'invitation unique partagé pour tous les invités extérieurs du groupe
     email_notified_at = Column(DateTime, nullable=True)
+    all_validated_at = Column(DateTime, nullable=True)  # Date à laquelle 100 % des participants ont validé leurs dépenses
+    all_validated_notified_at = Column(DateTime, nullable=True)  # Date d'envoi de l'e-mail général de validation complète
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
     reservation = relationship("Reservation", foreign_keys=[reservation_id])
@@ -721,6 +724,9 @@ class TricountParticipant(Base):
     is_external = Column(Boolean, default=False, nullable=False, server_default="0")
     invite_token = Column(String(64), unique=True, index=True, nullable=True)  # Rétro-compatibilité anciens liens individuels
     iban = Column(String(64), nullable=True)  # Utilisé pour les invités extérieurs (les associés lisent members.iban)
+    iban_holder_name = Column(String(160), nullable=True)  # Nom et prénom complets du titulaire du compte bancaire (VoP SEPA)
+    expenses_validated_at = Column(DateTime, nullable=True)  # Validation de la déclaration des dépenses (« Suivant » ou « Je n'ai rien dépensé »)
+    last_validation_reminder_at = Column(DateTime, nullable=True)  # Dernier rappel de validation envoyé (cadence tous les 3 jours)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     group = relationship("TricountGroup", back_populates="participants")

@@ -95,6 +95,16 @@ def is_task_emails_preview_only() -> bool:
     return os.getenv("TASK_EMAILS_LIVE_ENABLED", "true").strip().lower() not in ("true", "1", "yes")
 
 
+def is_tricount_validation_reminders_enabled() -> bool:
+    """
+    GARDE-FOU CRITIQUE (consigne explicite d'Henri du 31/12/2026) :
+    Les e-mails automatiques de rappel de validation Tricount (tous les 3 jours) sont
+    STRICTEMENT DÉSACTIVÉS PAR DÉFAUT tant que TRICOUNT_VALIDATION_REMINDERS_ENABLED
+    n'est pas explicitement passé à 'true' en production.
+    """
+    return os.getenv("TRICOUNT_VALIDATION_REMINDERS_ENABLED", "false").strip().lower() in ("true", "1", "yes")
+
+
 def is_preview_only_trigger(trigger_action: Optional[str]) -> bool:
     """Indique si cet événement e-mail relève du mode prévisualisation tâches/relances."""
     action = str(trigger_action or "").strip().lower()
@@ -539,14 +549,16 @@ def send_email(
     subject: str,
     html_content: str,
     from_email: Optional[str] = None,
-    attachments: Optional[List[Dict[str, Any]]] = None
+    attachments: Optional[List[Dict[str, Any]]] = None,
+    extra_allowed_recipients: Optional[Set[str]] = None,
 ) -> dict:
     """
     Sends an email using Resend HTTP API client.
     Enforces a strict circuit breaker and hermetic family firewall:
     - If DISABLE_ALL_EMAILS is active, 0 network calls, returns {"status": "disabled", "id": "mock_emergency_off"}.
-    - Only ALLOWED_RECIPIENTS ("hellenvillierssci@gmail.com") is permitted if enabled.
-    - All other addresses (family members, third parties) are strictly blocked with 0 Resend network calls.
+    - Only ALLOWED_RECIPIENTS (plus explicit verified external Tricount guest addresses passed via
+      `extra_allowed_recipients`) are permitted if enabled.
+    - All other addresses are strictly blocked with 0 Resend network calls.
     - Returns {"status": "blocked_by_whitelist", "id": "local_mock_blocked"}.
     """
     # 0. COUPE-CIRCUIT D'URGENCE TOTAL & ABSOLU
@@ -579,6 +591,11 @@ def send_email(
         allowed_whitelist = {r.lower() for r in raw_recipients}
     else:
         allowed_whitelist = {r.strip().lower() for r in ALLOWED_RECIPIENTS}
+        if extra_allowed_recipients:
+            for ext_addr in extra_allowed_recipients:
+                clean_ext = str(ext_addr or "").strip().lower()
+                if re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", clean_ext):
+                    allowed_whitelist.add(clean_ext)
         allowed = []
         for r in incoming_recipients:
             if r.lower() in allowed_whitelist or is_henri_test_address(r):
@@ -2550,6 +2567,154 @@ def send_tricount_settlement_disputed_email(
         to_email=to_email,
         subject=subject,
         html_content=html_body,
+        extra_allowed_recipients={to_email} if to_email else None,
+    )
+
+
+def send_tricount_validated_email(
+    to_email: Union[str, List[str]],
+    group_title: str,
+    group_id: int,
+    settlements: List[Dict[str, Any]],
+    total_expenses: float = 0.0,
+    stay_label: Optional[str] = None,
+    action_url: Optional[str] = None,
+    extra_allowed_recipients: Optional[Set[str]] = None,
+) -> dict:
+    """
+    Envoie l'e-mail général de validation complète d'un Tricount lorsque 100 % des participants
+    ont validé leurs dépenses : récapitule clairement qui doit combien à qui avec le titulaire
+    et l'IBAN, dans l'apparence habituelle des e-mails de la SCI Hellenvilliers.
+    """
+    safe_title = escape_html_text(group_title)
+    safe_stay = escape_html_text(stay_label) if stay_label else None
+    total_str = escape_html_text(format_eur_fr(total_expenses))
+
+    stay_line = (
+        f'<p style="margin: 0 0 6px 0; font-size: 13px; color: #535B55;"><strong>Séjour :</strong> {safe_stay}</p>'
+        if safe_stay
+        else ""
+    )
+
+    if not settlements:
+        settlements_html = (
+            '<div style="background-color: #E5EFE9; border: 1px solid #BBD2C5; border-radius: 8px; padding: 14px 16px; margin: 16px 0;">'
+            '<p style="margin: 0; font-size: 14px; font-weight: 600; color: #153C30;">Tout est déjà équilibré : aucun remboursement n\'est nécessaire sur ce pot commun.</p>'
+            '</div>'
+        )
+    else:
+        rows_html = []
+        for s in settlements:
+            from_p = escape_html_text(str(s.get("from_prenom") or "Participant"))
+            to_p = escape_html_text(str(s.get("to_prenom") or "Bénéficiaire"))
+            to_holder = escape_html_text(str(s.get("to_iban_holder_name") or s.get("to_name") or to_p))
+            amt_str = escape_html_text(format_eur_fr(s.get("amount")))
+            iban_val = s.get("to_iban")
+            iban_html = ""
+            if iban_val:
+                safe_iban = escape_html_text(str(iban_val))
+                iban_html = (
+                    f'<p style="margin: 6px 0 0 0; font-size: 12px; color: #535B55;">'
+                    f'Titulaire : <strong style="color: #1E1C1A;">{to_holder}</strong><br>'
+                    f'IBAN : <span style="font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; '
+                    f'background-color: #EFECE2; color: #1E1C1A; padding: 2px 6px; border-radius: 4px;">{safe_iban}</span>'
+                    f'</p>'
+                )
+            else:
+                iban_html = (
+                    f'<p style="margin: 6px 0 0 0; font-size: 12px; color: #8C857B;">'
+                    f'IBAN non encore renseigné par {to_p}.</p>'
+                )
+            rows_html.append(
+                f'<div style="background-color: #FAF8F2; border: 1px solid #DDD5C7; border-left: 3px solid #1B4D3E; '
+                f'border-radius: 8px; padding: 14px 16px; margin: 10px 0;">'
+                f'<p style="margin: 0; font-size: 15px; color: #1E1C1A;">'
+                f'<strong>{from_p}</strong> doit <strong>{amt_str}</strong> à <strong>{to_p}</strong>'
+                f'</p>{iban_html}</div>'
+            )
+        settlements_html = "".join(rows_html)
+
+    content_html = f"""
+    <p>Bonjour,</p>
+    <p>Tous les participants ont validé leurs dépenses pour le Tricount <strong>{safe_title}</strong>. Les comptes sont désormais définitifs et prêts pour les remboursements.</p>
+    <div style="background-color: #F4F1E8; border: 1px solid #DDD5C7; border-radius: 8px; padding: 12px 16px; margin: 14px 0;">
+        {stay_line}
+        <p style="margin: 0; font-size: 13px; color: #535B55;"><strong>Total des dépenses partagées :</strong> <strong style="color: #153C30;">{total_str}</strong></p>
+    </div>
+    {settlements_html}
+    <p style="font-size: 13px; color: #535B55;">Une fois votre virement effectué, pensez à cliquer sur « C'est fait, j'ai remboursé » sur la page Tricount afin que le bénéficiaire puisse le confirmer.</p>
+    """
+
+    subject = f"[Domaine d'Hellenvilliers] Tricount validé : {group_title}"
+    preheader = f"Tous les participants ont validé « {group_title} » — voici les remboursements définitifs."
+    html_body = render_email_layout(
+        title=f"Tricount validé : {group_title}",
+        preheader=preheader,
+        content_html=content_html,
+        action_url=action_url or f"{APP_BASE_URL}/tricount?group={int(group_id)}",
+        action_label="Voir mes remboursements sur Tricount",
+    )
+
+    return send_email(
+        to_email=to_email,
+        subject=subject,
+        html_content=html_body,
+        extra_allowed_recipients=extra_allowed_recipients,
+    )
+
+
+def send_tricount_validation_reminder_email(
+    to_email: str,
+    recipient_name: str,
+    group_title: str,
+    group_id: int,
+    validated_count: int,
+    total_count: int,
+    stay_label: Optional[str] = None,
+    action_url: Optional[str] = None,
+    extra_allowed_recipients: Optional[Set[str]] = None,
+) -> dict:
+    """
+    Envoie un e-mail de rappel (cadence tous les 3 jours) à un participant n'ayant pas encore
+    validé ses dépenses sur un Tricount ouvert.
+    Note : l'exécution automatique est protégée par `is_tricount_validation_reminders_enabled()`
+    (False par défaut tant qu'Henri n'a pas activé l'envoi).
+    """
+    safe_name = escape_html_text(recipient_name or "Bonjour")
+    safe_title = escape_html_text(group_title)
+    safe_stay = escape_html_text(stay_label) if stay_label else None
+    stay_row = (
+        f'<p style="margin: 0 0 6px 0; font-size: 13px; color: #535B55;"><strong>Séjour :</strong> {safe_stay}</p>'
+        if safe_stay
+        else ""
+    )
+
+    content_html = f"""
+    <p>Bonjour {safe_name},</p>
+    <p>Un petit rappel au sujet du pot commun <strong>{safe_title}</strong> : votre déclaration de dépenses est encore attendue pour finaliser les comptes et débloquer les remboursements.</p>
+    <div style="background-color: #FAF8F2; border: 1px solid #DDD5C7; border-left: 3px solid #9A6B19; border-radius: 8px; padding: 14px 16px; margin: 16px 0;">
+        <p style="margin: 0 0 6px 0; font-size: 15px; font-weight: 700; color: #153C30;">{safe_title}</p>
+        {stay_row}
+        <p style="margin: 0; font-size: 13px; color: #535B55;"><strong>Avancement :</strong> {int(validated_count)} / {int(total_count)} participants ont déjà validé leurs dépenses.</p>
+    </div>
+    <p>Si vous avez avancé des frais, vous pouvez les ajouter en quelques secondes ; sinon, il suffit de cliquer sur <strong>« Je n'ai rien dépensé pour ce séjour »</strong> pour valider votre participation.</p>
+    """
+
+    subject = f"[Domaine d'Hellenvilliers] Rappel : validez vos dépenses sur « {group_title} »"
+    preheader = f"Validez vos dépenses (ou indiquez 0 €) sur le Tricount « {group_title} »."
+    html_body = render_email_layout(
+        title=f"Rappel Tricount : {group_title}",
+        preheader=preheader,
+        content_html=content_html,
+        action_url=action_url or f"{APP_BASE_URL}/tricount?group={int(group_id)}",
+        action_label="Valider mes dépenses sur Tricount",
+    )
+
+    return send_email(
+        to_email=to_email,
+        subject=subject,
+        html_content=html_body,
+        extra_allowed_recipients=extra_allowed_recipients,
     )
 
 

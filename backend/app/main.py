@@ -13427,6 +13427,36 @@ async def cron_smart_task_notifications(request: Request, db: Session = Depends(
     }
 
 
+@app.api_route("/api/cron/tricount-validation-reminders", methods=["GET", "POST"], tags=["Crons"])
+async def cron_tricount_validation_reminders(
+    request: Request,
+    interval_days: int = Query(3, ge=1, le=30),
+    db: Session = Depends(get_db),
+):
+    """
+    Rappels automatiques tous les 3 jours pour les participants n'ayant pas encore validé
+    leurs dépenses sur un Tricount ouvert (associés SCI et invités extérieurs ayant saisi leur e-mail).
+    - GARDE-FOU CRITIQUE : tant que `TRICOUNT_VALIDATION_REMINDERS_ENABLED` n'est pas explicitement
+      activé ('true'), GET et POST restent strictement en mode dry-run (0 e-mail envoyé, 0 écriture).
+    """
+    ensure_tricount_schema_once(engine)
+    from .services.tricount_service import dispatch_tricount_validation_reminders
+
+    if request.method == "GET":
+        return dispatch_tricount_validation_reminders(db, dry_run=True, interval_days=interval_days)
+
+    cron_secret = os.getenv("CRON_SECRET", "")
+    auth_header = request.headers.get("Authorization", "")
+    token = auth_header.replace("Bearer ", "", 1).strip() if auth_header.startswith("Bearer ") else ""
+    is_valid_cron = bool(cron_secret and token and secrets.compare_digest(token, cron_secret))
+    if not is_valid_cron:
+        user = get_optional_current_user(request, db)
+        if not user or not getattr(user, "is_coordinator", False):
+            verify_cron_auth(request)
+
+    return dispatch_tricount_validation_reminders(db, dry_run=False, interval_days=interval_days)
+
+
 @app.get("/api/admin/email-preview/status-and-simulation", tags=["Emails"])
 def get_email_preview_status_and_simulation(
     include_next_stay: bool = Query(True, description="Simuler aussi le prochain séjour confirmé à venir (> 25h)"),

@@ -2466,17 +2466,47 @@ export async function deleteTricountExpense(entryId) {
   return res.json();
 }
 
-export async function updateMyIban(iban, groupId = null) {
+export async function updateMyIban(iban, groupId = null, holderName = undefined) {
   const qs = groupId ? `?group_id=${encodeURIComponent(groupId)}` : '';
+  const body = { iban };
+  if (holderName !== undefined) body.holder_name = holderName;
   const res = await fetch(`${API_BASE}/tricount/iban${qs}`, {
     method: 'PUT',
     headers: getAuthJsonHeaders(),
-    body: JSON.stringify({ iban }),
+    body: JSON.stringify(body),
     silentError: true,
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(parseApiError(err, "Erreur lors de l'enregistrement de l'IBAN."));
+  }
+  return res.json();
+}
+
+export async function updateTricountMemberProfile(groupId, payload) {
+  const res = await fetch(`${API_BASE}/tricount/groups/${groupId}/profile`, {
+    method: 'PUT',
+    headers: getAuthJsonHeaders(),
+    body: JSON.stringify(payload || {}),
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, 'Erreur lors de la mise à jour de vos coordonnées.'));
+  }
+  return res.json();
+}
+
+export async function validateTricountMember(groupId, payload = {}) {
+  const res = await fetch(`${API_BASE}/tricount/groups/${groupId}/validate`, {
+    method: 'POST',
+    headers: getAuthJsonHeaders(),
+    body: JSON.stringify(payload || {}),
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, 'Erreur lors de la validation de vos dépenses.'));
   }
   return res.json();
 }
@@ -2576,17 +2606,49 @@ export async function deleteTricountInviteExpense(token, entryId, participantId 
   return res.json();
 }
 
-export async function updateTricountInviteIban(token, iban, participantId = null) {
+export async function updateTricountInviteIban(token, iban, participantId = null, holderName = undefined) {
   const qs = _inviteParticipantQs(participantId);
+  const body = { iban };
+  if (holderName !== undefined) body.holder_name = holderName;
   const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}/iban${qs}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ iban }),
+    body: JSON.stringify(body),
     silentError: true,
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(parseApiError(err, "Erreur lors de l'enregistrement de l'IBAN."));
+  }
+  return res.json();
+}
+
+export async function updateTricountInviteProfile(token, payload, participantId = null) {
+  const qs = _inviteParticipantQs(participantId);
+  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}/profile${qs}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, 'Erreur lors de la mise à jour de vos coordonnées.'));
+  }
+  return res.json();
+}
+
+export async function validateTricountInvite(token, payload = {}, participantId = null) {
+  const qs = _inviteParticipantQs(participantId);
+  const res = await fetch(`${API_BASE}/tricount/invite/${encodeURIComponent(token)}/validate${qs}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+    silentError: true,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(parseApiError(err, 'Erreur lors de la validation de vos dépenses.'));
   }
   return res.json();
 }

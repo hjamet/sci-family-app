@@ -1913,10 +1913,16 @@ function SharedTricountWidget({ data }) {
                         ? 'Déclaré payé · à confirmer'
                         : s.settlement_status === 'awaiting_debtor'
                           ? 'Reçu confirmé · à valider'
-                          : 'Pas encore fait'}
+                          : s.iban_locked_until_validated
+                            ? 'Montant provisoire'
+                            : 'Pas encore fait'}
                     </span>
                   </div>
-                  {s.has_to_iban ? (
+                  {s.iban_locked_until_validated ? (
+                    <div className="text-xs text-[#7D5817]">
+                      IBAN masqué tant que tous les participants n&apos;ont pas validé leurs dépenses.
+                    </div>
+                  ) : s.has_to_iban ? (
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-xs text-[#1E1C1A] select-all break-all">
                         {s.to_iban}

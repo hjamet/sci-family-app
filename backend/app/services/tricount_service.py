@@ -4,8 +4,8 @@ import os
 import re
 import secrets
 import unicodedata
-from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -14,6 +14,22 @@ from ..models import Member, Notification, Reservation, TricountExpense, Tricoun
 logger = logging.getLogger("sci_api")
 
 APP_BASE_URL = os.environ.get("APP_BASE_URL", "https://hellenvilliers.henri-jamet.com").rstrip("/")
+_UNSET = object()
+
+_FRENCH_MONTHS = {
+    1: "janvier",
+    2: "février",
+    3: "mars",
+    4: "avril",
+    5: "mai",
+    6: "juin",
+    7: "juillet",
+    8: "août",
+    9: "septembre",
+    10: "octobre",
+    11: "novembre",
+    12: "décembre",
+}
 
 
 def _norm_token(val: Optional[str]) -> str:
@@ -83,6 +99,51 @@ def format_iban_display(iban: Optional[str]) -> Optional[str]:
     if not compact:
         return None
     return " ".join(compact[i : i + 4] for i in range(0, len(compact), 4))
+
+
+def normalize_and_validate_email(raw: Optional[str]) -> Optional[str]:
+    """
+    Normalise et valide une adresse e-mail.
+    Retourne None si vide (effacement volontaire), ou l'adresse en minuscules.
+    Lève ValueError (Fail-Fast) si l'adresse est manifestement invalide.
+    """
+    if raw is None:
+        return None
+    clean = str(raw).strip().lower()
+    if not clean:
+        return None
+    if len(clean) > 255 or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", clean):
+        raise ValueError("Adresse e-mail invalide (ex. prenom.nom@exemple.fr).")
+    return clean
+
+
+def normalize_holder_name(raw: Optional[str]) -> Optional[str]:
+    if raw is None:
+        return None
+    clean = re.sub(r"\s+", " ", str(raw)).strip()
+    if not clean:
+        return None
+    return clean[:160]
+
+
+def _format_stay_context_sentence(res: Optional[Reservation], group_title: str) -> str:
+    """Formate le contexte d'en-tête du parcours guidé (« Pour le séjour du 20 au 24 décembre »)."""
+    if res and res.start_date:
+        try:
+            s_parts = [int(x) for x in str(res.start_date)[:10].split("-")]
+            s_day, s_month = s_parts[2], s_parts[1]
+            s_month_lbl = _FRENCH_MONTHS.get(s_month, str(s_month))
+            if res.end_date and str(res.end_date)[:10] != str(res.start_date)[:10]:
+                e_parts = [int(x) for x in str(res.end_date)[:10].split("-")]
+                e_day, e_month = e_parts[2], e_parts[1]
+                e_month_lbl = _FRENCH_MONTHS.get(e_month, str(e_month))
+                if s_month == e_month:
+                    return f"Pour le séjour du {s_day} au {e_day} {e_month_lbl}"
+                return f"Pour le séjour du {s_day} {s_month_lbl} au {e_day} {e_month_lbl}"
+            return f"Pour le séjour du {s_day} {s_month_lbl}"
+        except (ValueError, IndexError):
+            pass
+    return f"Pour « {(group_title or 'ce séjour').strip()} »"
 
 
 def _match_member_in_list(members: List[Member], member_name: Optional[str]) -> Optional[Member]:
@@ -241,6 +302,21 @@ def _participant_live_iban(p: TricountParticipant, members_by_id: Dict[int, Memb
     return (p.iban or "").strip() or None
 
 
+def _participant_live_holder_name(p: TricountParticipant, members_by_id: Dict[int, Member]) -> str:
+    if not p.is_external and p.member_id and p.member_id in members_by_id:
+        m = members_by_id[p.member_id]
+        explicit = (getattr(m, "iban_holder_name", None) or "").strip()
+        return explicit or clean_display_name(m)
+    explicit = (getattr(p, "iban_holder_name", None) or "").strip()
+    return explicit or (p.display_name or "Invité").strip()
+
+
+def _participant_live_email(p: TricountParticipant, members_by_id: Dict[int, Member]) -> Optional[str]:
+    if not p.is_external and p.member_id and p.member_id in members_by_id:
+        return (members_by_id[p.member_id].email or p.email or "").strip() or None
+    return (p.email or "").strip() or None
+
+
 def _participant_display_prenom(p: TricountParticipant, members_by_id: Dict[int, Member]) -> str:
     if not p.is_external and p.member_id and p.member_id in members_by_id:
         return clean_display_prenom(members_by_id[p.member_id])
@@ -250,7 +326,8 @@ def _participant_display_prenom(p: TricountParticipant, members_by_id: Dict[int,
 def _participant_display_name(p: TricountParticipant, members_by_id: Dict[int, Member]) -> str:
     if not p.is_external and p.member_id and p.member_id in members_by_id:
         return clean_display_name(members_by_id[p.member_id])
-    return (p.display_name or "Invité").strip()
+    explicit = (getattr(p, "iban_holder_name", None) or "").strip()
+    return explicit or (p.display_name or "Invité").strip()
 
 
 def _ensure_legacy_expenses_migrated(db: Session) -> None:
@@ -346,6 +423,10 @@ def compute_group_state(
 
     active_member = members_by_id.get(active_member_id) if active_member_id else None
     is_coordinator = bool(active_member and active_member.is_coordinator)
+
+    validated_participants = [p for p in participants if p.expenses_validated_at is not None]
+    pending_validation_participants = [p for p in participants if p.expenses_validated_at is None]
+    is_all_validated = len(participants) > 0 and len(pending_validation_participants) == 0
 
     balance_cents: Dict[int, int] = {p.id: 0 for p in participants}
     paid_cents_by_part: Dict[int, int] = {p.id: 0 for p in participants}
@@ -468,7 +549,9 @@ def compute_group_state(
             target_p = parts_by_id[sorted_p_ids[0]]
             target_prenom = _participant_display_prenom(target_p, members_by_id)
             target_name = _participant_display_name(target_p, members_by_id)
+            target_holder_name = _participant_live_holder_name(target_p, members_by_id)
             to_iban_compact = _participant_live_iban(target_p, members_by_id)
+            expose_iban = bool(is_all_validated)
 
             debtor_ok = bool(row.debtor_confirmed_at)
             creditor_ok = bool(row.creditor_confirmed_at)
@@ -502,12 +585,16 @@ def compute_group_state(
                 "to_member_id": target_p.member_id,
                 "to_prenom": target_prenom,
                 "to_name": target_name,
+                "to_iban_holder_name": target_holder_name,
                 "to_is_external": bool(target_p.is_external),
                 "amount": round(amount_cents / 100.0, 2),
                 "expense_date": row.expense_date,
-                "to_iban": format_iban_display(to_iban_compact),
-                "to_iban_compact": to_iban_compact,
-                "has_to_iban": bool(to_iban_compact),
+                "to_iban": format_iban_display(to_iban_compact) if expose_iban else None,
+                "to_iban_compact": to_iban_compact if expose_iban else None,
+                "has_to_iban": bool(to_iban_compact) if expose_iban else False,
+                "to_iban_configured": bool(to_iban_compact),
+                "is_provisional": not is_all_validated,
+                "iban_locked_until_validated": not is_all_validated,
                 "settlement_status": settlement_status,
                 "debtor_confirmed_at": debtor_conf_iso,
                 "creditor_confirmed_at": creditor_conf_iso,
@@ -601,8 +688,12 @@ def compute_group_state(
             from_p = parts_by_id[d_pid]
             to_p = parts_by_id[c_pid]
             to_iban_compact = _participant_live_iban(to_p, members_by_id)
+            to_holder_name = _participant_live_holder_name(to_p, members_by_id)
+            expose_iban = bool(is_all_validated)
             can_mark_done = bool(
-                resolved_active_pid is not None and resolved_active_pid in (from_p.id, to_p.id)
+                is_all_validated
+                and resolved_active_pid is not None
+                and resolved_active_pid in (from_p.id, to_p.id)
             )
             dispute_info = disputed_by_pair.get((from_p.id, to_p.id))
             open_settlements.append(
@@ -619,11 +710,15 @@ def compute_group_state(
                     "to_member_id": to_p.member_id,
                     "to_prenom": _participant_display_prenom(to_p, members_by_id),
                     "to_name": _participant_display_name(to_p, members_by_id),
+                    "to_iban_holder_name": to_holder_name,
                     "to_is_external": bool(to_p.is_external),
                     "amount": round(transfer_cents / 100.0, 2),
-                    "to_iban": format_iban_display(to_iban_compact),
-                    "to_iban_compact": to_iban_compact,
-                    "has_to_iban": bool(to_iban_compact),
+                    "to_iban": format_iban_display(to_iban_compact) if expose_iban else None,
+                    "to_iban_compact": to_iban_compact if expose_iban else None,
+                    "has_to_iban": bool(to_iban_compact) if expose_iban else False,
+                    "to_iban_configured": bool(to_iban_compact),
+                    "is_provisional": not is_all_validated,
+                    "iban_locked_until_validated": not is_all_validated,
                     "is_done": False,
                     "settlement_status": "open",
                     "debtor_confirmed_at": None,
@@ -657,11 +752,18 @@ def compute_group_state(
     participants_out = []
     for p in participants:
         iban_compact = _participant_live_iban(p, members_by_id)
+        holder_name = _participant_live_holder_name(p, members_by_id)
+        live_email = _participant_live_email(p, members_by_id)
+        is_self_viewer = bool(resolved_active_pid is not None and p.id == resolved_active_pid)
+        expose_this_iban = bool(is_all_validated or is_self_viewer)
         expose_token = bool(
             p.is_external
             and p.invite_token
-            and (include_invite_tokens or (resolved_active_pid is not None and p.id == resolved_active_pid))
+            and (include_invite_tokens or is_self_viewer)
         )
+        expose_email = bool(include_invite_tokens or is_self_viewer)
+        has_declared_expenses = bool(paid_cents_by_part[p.id] > 0)
+        needs_iban_for_reimb = bool((paid_cents_by_part[p.id] > 0 or display_balance_cents[p.id] > 0) and not iban_compact)
         participants_out.append(
             {
                 "id": p.id,
@@ -670,13 +772,27 @@ def compute_group_state(
                 "display_name": _participant_display_prenom(p, members_by_id),
                 "prenom": _participant_display_prenom(p, members_by_id),
                 "name": _participant_display_name(p, members_by_id),
-                "email": p.email if include_invite_tokens else None,
+                "iban_holder_name": holder_name,
+                "explicit_iban_holder_name": (
+                    (getattr(members_by_id[p.member_id], "iban_holder_name", None) or "").strip() or None
+                    if (not p.is_external and p.member_id and p.member_id in members_by_id)
+                    else ((getattr(p, "iban_holder_name", None) or "").strip() or None)
+                ),
+                "email": live_email if expose_email else None,
+                "has_email": bool(live_email),
                 "is_external": bool(p.is_external),
                 "invite_token": p.invite_token if expose_token else None,
                 "invite_url": f"{APP_BASE_URL}/tricount/invite/{p.invite_token}" if expose_token else None,
-                "iban": format_iban_display(iban_compact),
-                "iban_compact": iban_compact,
+                "iban": format_iban_display(iban_compact) if expose_this_iban else None,
+                "iban_compact": iban_compact if expose_this_iban else None,
                 "has_iban": bool(iban_compact),
+                "expenses_validated_at": p.expenses_validated_at.isoformat() + "Z" if p.expenses_validated_at else None,
+                "is_validated": bool(p.expenses_validated_at is not None),
+                "last_validation_reminder_at": (
+                    p.last_validation_reminder_at.isoformat() + "Z" if p.last_validation_reminder_at else None
+                ),
+                "has_declared_expenses": has_declared_expenses,
+                "needs_iban_for_reimbursement": needs_iban_for_reimb,
                 "net_balance": round(display_balance_cents[p.id] / 100.0, 2),
                 "total_paid": round(paid_cents_by_part[p.id] / 100.0, 2),
                 "total_share": round(share_cents_by_part[p.id] / 100.0, 2),
@@ -689,6 +805,10 @@ def compute_group_state(
         active_member
         and (is_coordinator or (group.created_by_member_id and group.created_by_member_id == active_member.id))
     )
+
+    my_part_out = next((p for p in participants_out if resolved_active_pid is not None and p["id"] == resolved_active_pid), None)
+
+    from .email_service import is_tricount_validation_reminders_enabled
 
     my_debts = [
         s
@@ -714,11 +834,27 @@ def compute_group_state(
         "status": group.status or "open",
         "reservation_id": group.reservation_id,
         "reservation_label": _format_reservation_label(res_obj),
+        "stay_period_label": _format_stay_context_sentence(res_obj, group.title),
         "created_by_member_id": group.created_by_member_id,
         "created_by_prenom": clean_display_prenom(creator_m) if creator_m else None,
         "invite_token": group_invite_token if include_invite_tokens else None,
         "invite_url": f"{APP_BASE_URL}/tricount/invite/{group_invite_token}" if include_invite_tokens else None,
         "email_notified_at": group.email_notified_at.isoformat() + "Z" if group.email_notified_at else None,
+        "is_all_validated": is_all_validated,
+        "validated_count": len(validated_participants),
+        "participants_count": len(participants),
+        "pending_validation_prenoms": [
+            _participant_display_prenom(p, members_by_id) for p in pending_validation_participants
+        ],
+        "all_validated_at": group.all_validated_at.isoformat() + "Z" if group.all_validated_at else None,
+        "all_validated_notified_at": (
+            group.all_validated_notified_at.isoformat() + "Z" if group.all_validated_notified_at else None
+        ),
+        "my_is_validated": bool(my_part_out["is_validated"]) if my_part_out else True,
+        "my_has_declared_expenses": bool(my_part_out["has_declared_expenses"]) if my_part_out else False,
+        "my_needs_iban": bool(my_part_out["needs_iban_for_reimbursement"]) if my_part_out else False,
+        "my_has_email": bool(my_part_out["has_email"]) if my_part_out else True,
+        "validation_reminders_enabled": is_tricount_validation_reminders_enabled(),
         "created_at": group.created_at.isoformat() + "Z" if group.created_at else None,
         "can_delete": can_delete_group,
         "participants": participants_out,
@@ -827,6 +963,7 @@ def compute_tricount_state(
                 "id": m.id,
                 "prenom": clean_display_prenom(m),
                 "name": clean_display_name(m),
+                "iban_holder_name": (getattr(m, "iban_holder_name", None) or "").strip() or clean_display_name(m),
                 "email": m.email,
                 "iban": format_iban_display(iban_compact),
                 "iban_compact": iban_compact,
@@ -1128,6 +1265,8 @@ def add_participant_to_group(
         )
 
     db.add(new_part)
+    # L'ajout d'un nouveau participant rouvre l'état de validation globale tant qu'il n'a pas validé
+    group.all_validated_at = None
     db.flush()
 
     rebalanced_count = 0
@@ -1248,6 +1387,7 @@ def remove_participant_from_group(
     }
     db.delete(target)
     db.commit()
+    _finalize_group_validation_if_complete(db, group, send_email_if_newly_complete=True)
     return summary
 
 
@@ -1420,6 +1560,10 @@ def create_tricount_settlement(
 
     group = _resolve_target_group(db, group_id)
     group_parts = db.query(TricountParticipant).filter(TricountParticipant.group_id == group.id).all()
+    if any(p.expenses_validated_at is None for p in group_parts):
+        raise ValueError(
+            "Ce Tricount est encore en cours de validation par tous les participants : les remboursements seront débloqués dès que tout le monde aura validé ses dépenses."
+        )
     parts_by_id = {p.id: p for p in group_parts}
     part_by_mid = {p.member_id: p for p in group_parts if p.member_id is not None}
 
@@ -1738,24 +1882,384 @@ def delete_tricount_entry(
     return summary
 
 
-def update_member_iban(db: Session, member: Member, raw_iban: Optional[str]) -> Optional[str]:
+def update_member_iban(
+    db: Session,
+    member: Member,
+    raw_iban: Optional[str],
+    holder_name: Any = _UNSET,
+) -> Optional[str]:
     clean_iban = normalize_and_validate_iban(raw_iban)
     member.iban = clean_iban
+    if holder_name is not _UNSET:
+        member.iban_holder_name = normalize_holder_name(holder_name)
     db.commit()
     db.refresh(member)
     return format_iban_display(clean_iban)
 
 
-def update_participant_iban(db: Session, participant: TricountParticipant, raw_iban: Optional[str]) -> Optional[str]:
+def update_participant_iban(
+    db: Session,
+    participant: TricountParticipant,
+    raw_iban: Optional[str],
+    holder_name: Any = _UNSET,
+) -> Optional[str]:
     clean_iban = normalize_and_validate_iban(raw_iban)
+    clean_holder = normalize_holder_name(holder_name) if holder_name is not _UNSET else _UNSET
     if not participant.is_external and participant.member_id:
         m = db.query(Member).filter(Member.id == participant.member_id).first()
         if m:
             m.iban = clean_iban
+            if clean_holder is not _UNSET:
+                m.iban_holder_name = clean_holder
     participant.iban = clean_iban
+    if clean_holder is not _UNSET:
+        participant.iban_holder_name = clean_holder
     db.commit()
     db.refresh(participant)
     return format_iban_display(clean_iban)
+
+
+def update_participant_profile(
+    db: Session,
+    participant: TricountParticipant,
+    *,
+    email: Any = _UNSET,
+    holder_name: Any = _UNSET,
+    iban: Any = _UNSET,
+    commit: bool = True,
+) -> TricountParticipant:
+    """Met à jour de façon atomique l'e-mail, le nom/prénom du titulaire et/ou l'IBAN d'un participant."""
+    member = None
+    if not participant.is_external and participant.member_id:
+        member = db.query(Member).filter(Member.id == participant.member_id).first()
+
+    if email is not _UNSET:
+        clean_email = normalize_and_validate_email(email)
+        participant.email = clean_email
+        if member is not None and clean_email and not (member.email or "").strip():
+            member.email = clean_email
+
+    if holder_name is not _UNSET:
+        clean_holder = normalize_holder_name(holder_name)
+        participant.iban_holder_name = clean_holder
+        if member is not None:
+            member.iban_holder_name = clean_holder
+
+    if iban is not _UNSET:
+        clean_iban = normalize_and_validate_iban(iban)
+        participant.iban = clean_iban
+        if member is not None:
+            member.iban = clean_iban
+
+    if commit:
+        db.commit()
+        db.refresh(participant)
+    else:
+        db.flush()
+    return participant
+
+
+def _finalize_group_validation_if_complete(
+    db: Session,
+    group: TricountGroup,
+    *,
+    send_email_if_newly_complete: bool = True,
+) -> Dict[str, Any]:
+    """
+    Vérifie si 100 % des participants d'un Tricount ont validé leurs dépenses.
+    Si oui, renseigne `all_validated_at` et envoie (une seule fois) l'e-mail général de
+    validation complète récapitulant qui doit combien à qui (associés SCI + invités extérieurs
+    ayant renseigné leur e-mail).
+    """
+    parts = db.query(TricountParticipant).filter(TricountParticipant.group_id == group.id).all()
+    validated_count = sum(1 for p in parts if p.expenses_validated_at is not None)
+    total_count = len(parts)
+    is_all_validated = total_count > 0 and validated_count == total_count
+
+    if not is_all_validated:
+        if group.all_validated_at is not None:
+            group.all_validated_at = None
+            db.commit()
+        return {
+            "all_validated": False,
+            "validated_count": validated_count,
+            "total_count": total_count,
+            "email_sent": False,
+            "email_recipients": [],
+        }
+
+    now = datetime.utcnow()
+    if group.all_validated_at is None:
+        group.all_validated_at = now
+        db.commit()
+        db.refresh(group)
+
+    email_sent = False
+    emailed_names: List[str] = []
+    if send_email_if_newly_complete and group.all_validated_notified_at is None:
+        members = db.query(Member).order_by(Member.id.asc()).all()
+        members_by_id = {m.id: m for m in members}
+        group_state = compute_group_state(
+            db,
+            group,
+            include_invite_tokens=True,
+            members_by_id=members_by_id,
+        )
+        group_token = ensure_group_invite_token(db, group, commit=True)
+        member_emails: List[str] = []
+        guest_emails: List[str] = []
+        seen_emails: Set[str] = set()
+        for p in parts:
+            addr = _participant_live_email(p, members_by_id)
+            if not addr:
+                continue
+            low = addr.lower()
+            if low in seen_emails:
+                continue
+            seen_emails.add(low)
+            emailed_names.append(_participant_display_prenom(p, members_by_id))
+            if p.is_external:
+                guest_emails.append(addr)
+            else:
+                member_emails.append(addr)
+
+        try:
+            from .email_service import send_tricount_validated_email
+
+            sent_any = False
+            if member_emails:
+                res_m = send_tricount_validated_email(
+                    to_email=member_emails,
+                    group_title=group.title,
+                    group_id=group.id,
+                    settlements=group_state.get("settlements") or [],
+                    total_expenses=float(group_state.get("total_expenses") or 0.0),
+                    stay_label=group_state.get("reservation_label"),
+                    action_url=f"{APP_BASE_URL}/tricount?group={group.id}",
+                )
+                if isinstance(res_m, dict) and res_m.get("status") in ("sent", "simulated"):
+                    sent_any = True
+
+            if guest_emails:
+                res_g = send_tricount_validated_email(
+                    to_email=guest_emails,
+                    group_title=group.title,
+                    group_id=group.id,
+                    settlements=group_state.get("settlements") or [],
+                    total_expenses=float(group_state.get("total_expenses") or 0.0),
+                    stay_label=group_state.get("reservation_label"),
+                    action_url=f"{APP_BASE_URL}/tricount/invite/{group_token}",
+                    extra_allowed_recipients=set(guest_emails),
+                )
+                if isinstance(res_g, dict) and res_g.get("status") in ("sent", "simulated"):
+                    sent_any = True
+
+            if sent_any:
+                group.all_validated_notified_at = datetime.utcnow()
+                db.commit()
+                email_sent = True
+        except Exception as mail_exc:
+            logger.warning(f"[tricount] Échec e-mail validation globale pot commun #{group.id} : {mail_exc}")
+
+    return {
+        "all_validated": True,
+        "validated_count": validated_count,
+        "total_count": total_count,
+        "email_sent": email_sent,
+        "email_recipients": emailed_names if email_sent else [],
+    }
+
+
+def validate_participant_expenses(
+    db: Session,
+    *,
+    group_id: int,
+    actor_member: Optional[Member] = None,
+    actor_participant: Optional[TricountParticipant] = None,
+    email: Any = _UNSET,
+    holder_name: Any = _UNSET,
+    iban: Any = _UNSET,
+    send_validation_email: bool = True,
+) -> Dict[str, Any]:
+    """
+    Valide la déclaration de dépenses d'un participant (soit après avoir saisi ses dépenses,
+    soit via « Je n'ai rien dépensé pour ce séjour »), enregistre facultativement son e-mail,
+    son nom/prénom de titulaire et son IBAN, puis déclenche l'e-mail général si 100 % des
+    participants du pot commun ont validé.
+    """
+    group = db.query(TricountGroup).filter(TricountGroup.id == int(group_id)).first()
+    if not group:
+        raise LookupError(f"Pot commun #{group_id} introuvable.")
+
+    participant = actor_participant
+    if participant is None and actor_member is not None:
+        participant = (
+            db.query(TricountParticipant)
+            .filter(
+                TricountParticipant.group_id == group.id,
+                TricountParticipant.member_id == actor_member.id,
+            )
+            .first()
+        )
+    if participant is None or participant.group_id != group.id:
+        raise LookupError("Vous ne faites pas partie des participants de ce pot commun.")
+
+    update_participant_profile(
+        db,
+        participant,
+        email=email,
+        holder_name=holder_name,
+        iban=iban,
+        commit=False,
+    )
+    if participant.expenses_validated_at is None:
+        participant.expenses_validated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(participant)
+
+    return _finalize_group_validation_if_complete(
+        db,
+        group,
+        send_email_if_newly_complete=send_validation_email,
+    )
+
+
+def dispatch_tricount_validation_reminders(
+    db: Session,
+    *,
+    dry_run: Optional[bool] = None,
+    interval_days: int = 3,
+) -> Dict[str, Any]:
+    """
+    Système de rappel automatique tous les 3 jours pour les participants n'ayant pas encore
+    validé leurs dépenses sur un Tricount ouvert (associés SCI + invités ayant saisi leur e-mail).
+
+    GARDE-FOU CRITIQUE (directive d'Henri du 31/12/2026) :
+    Tant que `is_tricount_validation_reminders_enabled()` est False (défaut en production),
+    cette fonction bascule systématiquement en mode `dry_run=True` : 0 e-mail envoyé, 0 écriture BDD.
+    """
+    from .email_service import (
+        is_tricount_validation_reminders_enabled,
+        send_tricount_validation_reminder_email,
+    )
+
+    reminders_enabled = is_tricount_validation_reminders_enabled()
+    effective_dry_run = True if (dry_run is True or not reminders_enabled) else False
+    now = datetime.utcnow()
+    min_delta = timedelta(days=max(1, int(interval_days)))
+
+    members = db.query(Member).order_by(Member.id.asc()).all()
+    members_by_id = {m.id: m for m in members}
+
+    open_groups = (
+        db.query(TricountGroup)
+        .filter(TricountGroup.status == "open")
+        .order_by(TricountGroup.created_at.desc())
+        .all()
+    )
+
+    eligible_preview: List[Dict[str, Any]] = []
+    sent_items: List[Dict[str, Any]] = []
+    skipped_too_recent: List[Dict[str, Any]] = []
+    skipped_no_email: List[Dict[str, Any]] = []
+
+    for group in open_groups:
+        parts = (
+            db.query(TricountParticipant)
+            .filter(TricountParticipant.group_id == group.id)
+            .order_by(TricountParticipant.id.asc())
+            .all()
+        )
+        if not parts:
+            continue
+        validated_count = sum(1 for p in parts if p.expenses_validated_at is not None)
+        total_count = len(parts)
+        if validated_count >= total_count:
+            continue
+
+        res_obj = db.query(Reservation).filter(Reservation.id == group.reservation_id).first() if group.reservation_id else None
+        stay_label = _format_reservation_label(res_obj)
+        group_token = group.invite_token or ensure_group_invite_token(db, group, commit=not effective_dry_run)
+
+        for p in parts:
+            if p.expenses_validated_at is not None:
+                continue
+            prenom = _participant_display_prenom(p, members_by_id)
+            addr = _participant_live_email(p, members_by_id)
+            if not addr:
+                skipped_no_email.append(
+                    {
+                        "group_id": group.id,
+                        "group_title": group.title,
+                        "participant_id": p.id,
+                        "prenom": prenom,
+                        "is_external": bool(p.is_external),
+                    }
+                )
+                continue
+
+            ref_dt = p.last_validation_reminder_at or p.created_at or group.created_at or now
+            elapsed = now - ref_dt
+            if elapsed < min_delta:
+                skipped_too_recent.append(
+                    {
+                        "group_id": group.id,
+                        "group_title": group.title,
+                        "participant_id": p.id,
+                        "prenom": prenom,
+                        "email": addr,
+                        "hours_since_ref": round(elapsed.total_seconds() / 3600.0, 1),
+                    }
+                )
+                continue
+
+            action_url = (
+                f"{APP_BASE_URL}/tricount/invite/{group_token}"
+                if p.is_external
+                else f"{APP_BASE_URL}/tricount?group={group.id}"
+            )
+            item = {
+                "group_id": group.id,
+                "group_title": group.title,
+                "participant_id": p.id,
+                "prenom": prenom,
+                "is_external": bool(p.is_external),
+                "email": addr,
+                "validated_count": validated_count,
+                "total_count": total_count,
+                "action_url": action_url,
+            }
+            eligible_preview.append(item)
+
+            if not effective_dry_run:
+                res_mail = send_tricount_validation_reminder_email(
+                    to_email=addr,
+                    recipient_name=prenom,
+                    group_title=group.title,
+                    group_id=group.id,
+                    validated_count=validated_count,
+                    total_count=total_count,
+                    stay_label=stay_label,
+                    action_url=action_url,
+                    extra_allowed_recipients={addr} if p.is_external else None,
+                )
+                mail_status = res_mail.get("status") if isinstance(res_mail, dict) else "unknown"
+                if mail_status in ("sent", "simulated"):
+                    p.last_validation_reminder_at = now
+                    db.commit()
+                    sent_items.append({**item, "mail_status": mail_status})
+
+    return {
+        "reminders_enabled": reminders_enabled,
+        "dry_run": effective_dry_run,
+        "interval_days": max(1, int(interval_days)),
+        "eligible_count": len(eligible_preview),
+        "sent_count": len(sent_items),
+        "eligible": eligible_preview,
+        "sent": sent_items,
+        "skipped_too_recent_count": len(skipped_too_recent),
+        "skipped_no_email_count": len(skipped_no_email),
+    }
 
 
 def resolve_invite_group_or_guest(
@@ -1840,6 +2344,7 @@ def compute_invite_view_state(
             "prenom": (g.display_name or "Invité").strip(),
             "display_name": (g.display_name or "Invité").strip(),
             "has_iban": bool((g.iban or "").strip()),
+            "is_validated": bool(g.expenses_validated_at is not None),
         }
         for g in ext_guests
     ]
@@ -1855,6 +2360,7 @@ def compute_invite_view_state(
                 "title": group.title,
                 "description": group.description,
                 "reservation_label": _format_reservation_label(res_obj),
+                "stay_period_label": _format_stay_context_sentence(res_obj, group.title),
                 "participants_count": all_parts_count,
             },
             "choices": choices,

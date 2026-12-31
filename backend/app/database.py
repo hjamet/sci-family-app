@@ -772,7 +772,9 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                 existing_m_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(members)")).fetchall()}
                 if "iban" not in existing_m_cols:
                     conn.execute(text("ALTER TABLE members ADD COLUMN iban VARCHAR(64);"))
-                    conn.commit()
+                if "iban_holder_name" not in existing_m_cols:
+                    conn.execute(text("ALTER TABLE members ADD COLUMN iban_holder_name VARCHAR(160);"))
+                conn.commit()
 
             conn.execute(text("""
                 CREATE TABLE IF NOT EXISTS tricount_groups (
@@ -784,12 +786,18 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                     status VARCHAR(30) NOT NULL DEFAULT 'open',
                     invite_token VARCHAR(64) UNIQUE,
                     email_notified_at DATETIME,
+                    all_validated_at DATETIME,
+                    all_validated_notified_at DATETIME,
                     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
             """))
             existing_g_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(tricount_groups)")).fetchall()}
             if "invite_token" not in existing_g_cols:
                 conn.execute(text("ALTER TABLE tricount_groups ADD COLUMN invite_token VARCHAR(64);"))
+            if "all_validated_at" not in existing_g_cols:
+                conn.execute(text("ALTER TABLE tricount_groups ADD COLUMN all_validated_at DATETIME;"))
+            if "all_validated_notified_at" not in existing_g_cols:
+                conn.execute(text("ALTER TABLE tricount_groups ADD COLUMN all_validated_notified_at DATETIME;"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_groups_res ON tricount_groups (reservation_id);"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_groups_created_at ON tricount_groups (created_at);"))
             conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_tricount_groups_invite_token ON tricount_groups (invite_token) WHERE invite_token IS NOT NULL;"))
@@ -804,9 +812,19 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                     is_external BOOLEAN NOT NULL DEFAULT 0,
                     invite_token VARCHAR(64) UNIQUE,
                     iban VARCHAR(64),
+                    iban_holder_name VARCHAR(160),
+                    expenses_validated_at DATETIME,
+                    last_validation_reminder_at DATETIME,
                     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
             """))
+            existing_p_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(tricount_participants)")).fetchall()}
+            if "iban_holder_name" not in existing_p_cols:
+                conn.execute(text("ALTER TABLE tricount_participants ADD COLUMN iban_holder_name VARCHAR(160);"))
+            if "expenses_validated_at" not in existing_p_cols:
+                conn.execute(text("ALTER TABLE tricount_participants ADD COLUMN expenses_validated_at DATETIME;"))
+            if "last_validation_reminder_at" not in existing_p_cols:
+                conn.execute(text("ALTER TABLE tricount_participants ADD COLUMN last_validation_reminder_at DATETIME;"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_participants_group ON tricount_participants (group_id);"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_participants_member ON tricount_participants (member_id);"))
             conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_tricount_participants_token ON tricount_participants (invite_token) WHERE invite_token IS NOT NULL;"))
@@ -873,13 +891,16 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_expenses_created_at ON tricount_expenses (created_at);"))
             conn.commit()
         else:
-            has_iban = conn.execute(text("""
-                SELECT 1
-                FROM information_schema.columns
-                WHERE table_schema = current_schema()
-                  AND table_name = 'members'
-                  AND column_name = 'iban'
-            """)).fetchone()
+            existing_member_cols = {
+                r[0]
+                for r in conn.execute(text("""
+                    SELECT column_name
+                    FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = 'members'
+                      AND column_name IN ('iban', 'iban_holder_name')
+                """)).fetchall()
+            }
             existing_tables = {
                 r[0]
                 for r in conn.execute(text("""
@@ -900,6 +921,17 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                           AND table_name = 'tricount_groups'
                     """)).fetchall()
                 }
+            existing_part_cols = set()
+            if "tricount_participants" in existing_tables:
+                existing_part_cols = {
+                    r[0]
+                    for r in conn.execute(text("""
+                        SELECT column_name
+                        FROM information_schema.columns
+                        WHERE table_schema = current_schema()
+                          AND table_name = 'tricount_participants'
+                    """)).fetchall()
+                }
             existing_exp_cols = {}
             if "tricount_expenses" in existing_tables:
                 for r in conn.execute(text("""
@@ -911,11 +943,17 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                     existing_exp_cols[r[0]] = r[1]
 
             needs_ddl = (
-                not has_iban
+                "iban" not in existing_member_cols
+                or "iban_holder_name" not in existing_member_cols
                 or "tricount_groups" not in existing_tables
                 or "tricount_participants" not in existing_tables
                 or "tricount_expenses" not in existing_tables
                 or "invite_token" not in existing_group_cols
+                or "all_validated_at" not in existing_group_cols
+                or "all_validated_notified_at" not in existing_group_cols
+                or "iban_holder_name" not in existing_part_cols
+                or "expenses_validated_at" not in existing_part_cols
+                or "last_validation_reminder_at" not in existing_part_cols
                 or "group_id" not in existing_exp_cols
                 or "paid_by_participant_id" not in existing_exp_cols
                 or "participant_ids_json" not in existing_exp_cols
@@ -929,8 +967,10 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
 
             if needs_ddl:
                 conn.execute(text("SET LOCAL lock_timeout = '5s';"))
-                if not has_iban:
+                if "iban" not in existing_member_cols:
                     conn.execute(text("ALTER TABLE members ADD COLUMN IF NOT EXISTS iban VARCHAR(64);"))
+                if "iban_holder_name" not in existing_member_cols:
+                    conn.execute(text("ALTER TABLE members ADD COLUMN IF NOT EXISTS iban_holder_name VARCHAR(160);"))
                 if "tricount_groups" not in existing_tables:
                     conn.execute(text("""
                         CREATE TABLE IF NOT EXISTS tricount_groups (
@@ -942,13 +982,20 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                             status VARCHAR(30) NOT NULL DEFAULT 'open',
                             invite_token VARCHAR(64) UNIQUE,
                             email_notified_at TIMESTAMP,
+                            all_validated_at TIMESTAMP,
+                            all_validated_notified_at TIMESTAMP,
                             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                         );
                     """))
                     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_groups_res ON tricount_groups (reservation_id);"))
                     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_groups_created_at ON tricount_groups (created_at);"))
-                elif "invite_token" not in existing_group_cols:
-                    conn.execute(text("ALTER TABLE tricount_groups ADD COLUMN IF NOT EXISTS invite_token VARCHAR(64);"))
+                else:
+                    if "invite_token" not in existing_group_cols:
+                        conn.execute(text("ALTER TABLE tricount_groups ADD COLUMN IF NOT EXISTS invite_token VARCHAR(64);"))
+                    if "all_validated_at" not in existing_group_cols:
+                        conn.execute(text("ALTER TABLE tricount_groups ADD COLUMN IF NOT EXISTS all_validated_at TIMESTAMP;"))
+                    if "all_validated_notified_at" not in existing_group_cols:
+                        conn.execute(text("ALTER TABLE tricount_groups ADD COLUMN IF NOT EXISTS all_validated_notified_at TIMESTAMP;"))
                 conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_tricount_groups_invite_token ON tricount_groups (invite_token) WHERE invite_token IS NOT NULL;"))
                 if "tricount_participants" not in existing_tables:
                     conn.execute(text("""
@@ -961,12 +1008,22 @@ def ensure_tricount_schema_once(target_engine=None) -> bool:
                             is_external BOOLEAN NOT NULL DEFAULT FALSE,
                             invite_token VARCHAR(64) UNIQUE,
                             iban VARCHAR(64),
+                            iban_holder_name VARCHAR(160),
+                            expenses_validated_at TIMESTAMP,
+                            last_validation_reminder_at TIMESTAMP,
                             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                         );
                     """))
                     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_participants_group ON tricount_participants (group_id);"))
                     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tricount_participants_member ON tricount_participants (member_id);"))
                     conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_tricount_participants_token ON tricount_participants (invite_token) WHERE invite_token IS NOT NULL;"))
+                else:
+                    if "iban_holder_name" not in existing_part_cols:
+                        conn.execute(text("ALTER TABLE tricount_participants ADD COLUMN IF NOT EXISTS iban_holder_name VARCHAR(160);"))
+                    if "expenses_validated_at" not in existing_part_cols:
+                        conn.execute(text("ALTER TABLE tricount_participants ADD COLUMN IF NOT EXISTS expenses_validated_at TIMESTAMP;"))
+                    if "last_validation_reminder_at" not in existing_part_cols:
+                        conn.execute(text("ALTER TABLE tricount_participants ADD COLUMN IF NOT EXISTS last_validation_reminder_at TIMESTAMP;"))
                 if "tricount_expenses" not in existing_tables:
                     conn.execute(text("""
                         CREATE TABLE IF NOT EXISTS tricount_expenses (

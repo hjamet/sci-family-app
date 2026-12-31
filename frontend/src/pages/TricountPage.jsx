@@ -1,8 +1,13 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import PageHeroBanner, { HeroActionButton } from '../components/common/PageHeroBanner';
 import TricountGroupWorkspace from '../components/tricount/TricountGroupWorkspace';
+import {
+  TricountGuidedOnboarding,
+  TricountFullscreenSummary,
+} from '../components/tricount/TricountGuidedExperience';
+import { saveTricountProfile } from '../utils/tricountProfileCookie';
 import {
   fetchTricount,
   createTricountGroup,
@@ -15,6 +20,8 @@ import {
   disputeTricountSettlement,
   deleteTricountExpense,
   updateMyIban,
+  updateTricountMemberProfile,
+  validateTricountMember,
 } from '../api';
 
 function formatEuro(value) {
@@ -46,6 +53,7 @@ function todayIsoDate() {
 
 export default function TricountPage({ currentUser }) {
   const navigate = useNavigate();
+  const detailsRef = useRef(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const initialGroupParam = searchParams.get('group') ? Number(searchParams.get('group')) : null;
 
@@ -56,8 +64,9 @@ export default function TricountPage({ currentUser }) {
   const [actionError, setActionError] = useState(null);
   const [successBanner, setSuccessBanner] = useState(null);
 
-  // Mon IBAN
+  // Mon IBAN & Nom et prénom du titulaire
   const [isEditingIban, setIsEditingIban] = useState(false);
+  const [ibanHolderInput, setIbanHolderInput] = useState('');
   const [ibanInput, setIbanInput] = useState('');
   const [ibanSaving, setIbanSaving] = useState(false);
   const [ibanError, setIbanError] = useState(null);
@@ -115,6 +124,9 @@ export default function TricountPage({ currentUser }) {
         }
         if (!isEditingIban) {
           setIbanInput(res?.active_member?.iban || '');
+          setIbanHolderInput(
+            res?.active_member?.iban_holder_name || res?.active_member?.name || ''
+          );
         }
       } catch (err) {
         setLoadError(err.message || 'Impossible de charger le Tricount.');
@@ -233,22 +245,66 @@ export default function TricountPage({ currentUser }) {
     }
   };
 
-  // --- Mon IBAN ---
+  // --- Mon IBAN & Nom et prénom ---
   const handleSaveIban = async (e) => {
     e.preventDefault();
     setIbanError(null);
     try {
       setIbanSaving(true);
-      const updated = await updateMyIban(ibanInput.trim(), activeGroup?.id || null);
+      const cleanHolder = ibanHolderInput.trim();
+      const cleanIban = ibanInput.trim();
+      const updated = await updateMyIban(cleanIban, activeGroup?.id || null, cleanHolder);
       const nextState = updated?.state || updated;
       setData(nextState);
       setIbanInput(nextState?.active_member?.iban || '');
+      setIbanHolderInput(
+        nextState?.active_member?.iban_holder_name || nextState?.active_member?.name || ''
+      );
+      if (activeMemberId) {
+        saveTricountProfile({
+          memberId: activeMemberId,
+          email: nextState?.active_member?.email || activeMember?.email || '',
+          holderName: cleanHolder,
+          iban: cleanIban,
+        });
+      }
       setIsEditingIban(false);
     } catch (err) {
       setIbanError(err.message || 'IBAN invalide.');
     } finally {
       setIbanSaving(false);
     }
+  };
+
+  const handleScrollToDetails = () => {
+    detailsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleSaveMemberProfile = async (payload) => {
+    if (!activeGroup) return null;
+    const res = await updateTricountMemberProfile(activeGroup.id, payload);
+    if (res?.state) setData(res.state);
+    return res;
+  };
+
+  const handleValidateMember = async (payload = {}) => {
+    if (!activeGroup) return null;
+    const res = await validateTricountMember(activeGroup.id, payload);
+    if (res?.state) {
+      setData(res.state);
+      if (res.state?.active_member) {
+        setIbanInput(res.state.active_member.iban || '');
+        setIbanHolderInput(
+          res.state.active_member.iban_holder_name || res.state.active_member.name || ''
+        );
+      }
+    }
+    if (res?.validation?.all_validated && res?.validation?.email_sent) {
+      setSuccessBanner(
+        'Tous les participants ont validé leurs dépenses : l’e-mail récapitulatif général a été envoyé.'
+      );
+    }
+    return res;
   };
 
   // --- Création d'un nouveau pot commun (création directe au clic sur « Créer ») ---
@@ -666,227 +722,371 @@ export default function TricountPage({ currentUser }) {
   };
 
   const savedIban = activeMember?.iban || null;
+  const savedHolderName = activeMember?.iban_holder_name || activeMember?.name || null;
   const showIbanForm = isEditingIban || !savedIban;
+  const needsGuidedOnboarding = Boolean(
+    !loading && activeGroup && myParticipant && !myParticipant.is_validated
+  );
+  const showFullscreenFinalView = Boolean(
+    !loading && activeGroup && (!myParticipant || myParticipant.is_validated)
+  );
+
+  const discreetGroupSwitcher =
+    groups.length > 1 ? (
+      <div className="flex flex-wrap items-center gap-1.5">
+        {groups.map((g) => {
+          const isSelected = activeGroup && Number(g.id) === Number(activeGroup.id);
+          return (
+            <button
+              key={g.id}
+              type="button"
+              onClick={() => handleSelectGroup(g.id)}
+              className={`px-2.5 py-1 rounded-[6px] text-xs font-medium border transition-colors cursor-pointer ${
+                isSelected
+                  ? 'bg-[#1B4D3E] text-[#FAF8F2] border-[#1B4D3E]'
+                  : 'bg-[#FAF8F2] text-[#535B55] border-[#D6CEBE] hover:text-[#153C30]'
+              }`}
+            >
+              {g.title}
+            </button>
+          );
+        })}
+      </div>
+    ) : null;
+
+  const discreetNewGroupLink = (
+    <button
+      id="btn-new-tricount-group-discreet"
+      type="button"
+      onClick={openCreateGroupDrawer}
+      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] text-xs font-medium text-[#535B55] hover:text-[#153C30] hover:bg-[#EFECE2] transition-colors cursor-pointer"
+    >
+      <span className="material-symbols-outlined text-[15px]">add</span>
+      <span>Nouveau pot commun</span>
+    </button>
+  );
 
   return (
-    <div className="flex flex-col w-full pb-16 space-y-6">
-      {/* ==================== BANDEAU HARMONISÉ CARNET DE DOMAINE ==================== */}
-      <PageHeroBanner
-        tone="tricount"
-        eyebrow="Domaine d’Hellenvilliers · Partage de frais"
-        eyebrowIcon="account_balance_wallet"
-        title="Tricount & Pots communs"
-        subtitle="Créez un pot commun pour un séjour ou un événement (courses, repas, activités de groupe), invitez des personnes extérieures par lien unique et équilibrez vos comptes."
-        actions={
-          <>
-            <HeroActionButton
-              id="btn-new-tricount-group"
-              icon="groups"
-              label="Nouveau pot commun"
-              sublabel="Courses & frais de groupe"
-              variant="sage"
-              disabled={loading}
-              onClick={openCreateGroupDrawer}
-            />
-            <HeroActionButton
-              id="btn-redirect-admin-invoice"
-              icon="receipt_long"
-              label="Facture ou dépense SCI"
-              sublabel="Travaux & matériel commun"
-              variant="terracotta"
-              onClick={() => navigate('/admin?action=deposit-invoice')}
-            />
-          </>
-        }
-      />
-
-      {successBanner && (
-        <div className="px-4 py-3 rounded-xl border border-[#BBD2C5] bg-[#E5EFE9] text-sm text-[#153C30] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-[19px] text-[#1B4D3E]">check_circle</span>
-            <span>{successBanner}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSuccessBanner(null)}
-            className="text-xs font-semibold underline cursor-pointer shrink-0"
-          >
-            Fermer
-          </button>
-        </div>
-      )}
-
+    <div className="flex flex-col w-full pb-16">
       {loadError && (
-        <div className="px-4 py-3 rounded-xl border border-[#A8382B]/40 bg-[#F8EAE5] text-sm text-[#6E2C22]">
+        <div className="mb-4 px-4 py-3 rounded-xl border border-[#A8382B]/40 bg-[#F8EAE5] text-sm text-[#6E2C22]">
           {loadError}
         </div>
       )}
 
-      {actionError && (
-        <div className="px-4 py-3 rounded-xl border border-[#A8382B]/40 bg-[#F8EAE5] text-sm text-[#6E2C22] flex items-center justify-between gap-3">
-          <span>{actionError}</span>
-          <button
-            type="button"
-            onClick={() => setActionError(null)}
-            className="text-xs font-semibold underline cursor-pointer shrink-0"
-          >
-            Fermer
-          </button>
+      {/* ==================== 1. CHARGEMENT OU AUCUN POT COMMUN ==================== */}
+      {loading ? (
+        <div className="min-h-[60dvh] flex items-center justify-center text-sm text-[#6B655D]">
+          Chargement des pots communs…
         </div>
-      )}
-
-      {/* ==================== BARRE MON IBAN COMPACTE ==================== */}
-      {!loading && activeMember && (
-        <section className="rounded-[10px] bg-[#FAF8F2] border border-[#D6CEBE] px-4 py-3">
-          {!showIbanForm ? (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 min-w-0">
-                <span className="text-xs font-medium uppercase tracking-wider text-[#6B655D]">
-                  Mon IBAN personnel
-                </span>
-                <span className="font-mono text-sm text-[#1E1C1A] tracking-wide select-all break-all">
-                  {savedIban}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setIbanInput(savedIban || '');
-                  setIbanError(null);
-                  setIsEditingIban(true);
-                }}
-                className="text-xs font-semibold text-[#1B4D3E] hover:underline cursor-pointer shrink-0"
-              >
-                Modifier
-              </button>
-            </div>
-          ) : (
-            <form onSubmit={handleSaveIban} className="space-y-2">
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                <label
-                  htmlFor="tricount-iban-input"
-                  className="text-xs font-medium uppercase tracking-wider text-[#6B655D] shrink-0"
-                >
-                  Mon IBAN personnel
-                </label>
-                <input
-                  id="tricount-iban-input"
-                  type="text"
-                  value={ibanInput}
-                  onChange={(e) => {
-                    setIbanInput(e.target.value);
-                    if (ibanError) setIbanError(null);
-                  }}
-                  placeholder="FR76 3000 6000 0112 3456 7890 189"
-                  autoComplete="off"
-                  className="flex-1 min-w-0 px-3 py-1.5 rounded-[6px] border border-[#D6CEBE] bg-white font-mono text-sm text-[#1E1C1A] placeholder:text-[#A39C91] focus:outline-none focus:border-[#1B4D3E]"
+      ) : groups.length === 0 ? (
+        <div className="space-y-6">
+          <PageHeroBanner
+            tone="tricount"
+            eyebrow="Domaine d’Hellenvilliers · Partage de frais"
+            eyebrowIcon="account_balance_wallet"
+            title="Tricount & Pots communs"
+            subtitle="Créez un pot commun pour un séjour ou un événement (courses, repas, activités de groupe), invitez des personnes extérieures par lien unique et équilibrez vos comptes."
+            actions={
+              <>
+                <HeroActionButton
+                  id="btn-new-tricount-group"
+                  icon="groups"
+                  label="Nouveau pot commun"
+                  sublabel="Courses & frais de groupe"
+                  variant="sage"
+                  onClick={openCreateGroupDrawer}
                 />
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="submit"
-                    disabled={ibanSaving}
-                    className="px-3.5 py-1.5 rounded-[6px] bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    {ibanSaving ? 'Enregistrement…' : 'Enregistrer'}
-                  </button>
-                  {savedIban && (
+                <HeroActionButton
+                  id="btn-redirect-admin-invoice"
+                  icon="receipt_long"
+                  label="Facture ou dépense SCI"
+                  sublabel="Travaux & matériel commun"
+                  variant="terracotta"
+                  onClick={() => navigate('/admin?action=deposit-invoice')}
+                />
+              </>
+            }
+          />
+          <section className="rounded-xl bg-[#FAF8F2] border border-[#D6CEBE] p-8 sm:p-10 text-center space-y-4">
+            <div className="w-12 h-12 mx-auto rounded-xl bg-[#E5EFE9] border border-[#C5D8CD] text-[#1B4D3E] flex items-center justify-center">
+              <span className="material-symbols-outlined text-[26px]">groups</span>
+            </div>
+            <div className="space-y-1.5 max-w-md mx-auto">
+              <h2 className="font-serif text-xl font-semibold text-[#153C30]">
+                Aucun pot commun ouvert pour le moment
+              </h2>
+              <p className="text-sm text-[#535B55] leading-relaxed">
+                Lancez un pot commun pour un séjour du calendrier (tous ses participants y sont ajoutés automatiquement) ou pour un événement ponctuel.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <HeroActionButton
+                icon="groups"
+                label="Créer un pot commun"
+                variant="sage"
+                onClick={openCreateGroupDrawer}
+              />
+            </div>
+          </section>
+        </div>
+      ) : needsGuidedOnboarding ? (
+        /* ==================== 2. PARCOURS GUIDÉ PREMIÈRE VISITE (ÉCRAN QUASI VIDE, MENU HAUT CONSERVÉ) ==================== */
+        <TricountGuidedOnboarding
+          group={activeGroup}
+          myParticipant={myParticipant}
+          isExternal={false}
+          memberId={activeMemberId}
+          onQuickCreateExpense={handleQuickCreateExpense}
+          onOpenAdvancedExpense={openExpenseDrawer}
+          onDeleteExpense={handleDeleteEntry}
+          onSaveProfile={handleSaveMemberProfile}
+          onValidate={handleValidateMember}
+          topLeftAccessory={discreetGroupSwitcher}
+          topRightAccessory={discreetNewGroupLink}
+        />
+      ) : (
+        /* ==================== 3. VUE FINALE PLEIN ÉCRAN + DÉFILEMENT ANIMÉ VERS LE DÉTAIL COMPLET ==================== */
+        <>
+          {showFullscreenFinalView && (
+            <TricountFullscreenSummary
+              group={activeGroup}
+              myParticipant={myParticipant}
+              onScrollToDetails={handleScrollToDetails}
+              onMarkReimbursed={handleMarkReimbursed}
+              onConfirmSettlement={handleConfirmSettlement}
+              onDisputeSettlement={handleDisputeSettlement}
+              onMarkNotDoneYet={handleMarkNotDoneYet}
+              onCopyText={handleCopyText}
+              copiedKey={copiedKey}
+              settlingKey={settlingKey}
+              confirmingId={confirmingId}
+              disputingId={disputingId}
+              undoingId={undoingId}
+              topLeftAccessory={discreetGroupSwitcher}
+              topRightAccessory={discreetNewGroupLink}
+            />
+          )}
+
+          {/* ==================== VUE DÉTAILLÉE EN DESSOUS (DÉFILEMENT ANIMÉ) ==================== */}
+          <div
+            id="tricount-details-section"
+            ref={detailsRef}
+            className="scroll-mt-6 pt-8 border-t border-[#D6CEBE] space-y-6"
+          >
+            <PageHeroBanner
+              tone="tricount"
+              eyebrow="Domaine d’Hellenvilliers · Détails & gestion"
+              eyebrowIcon="account_balance_wallet"
+              title="Tricount & Pots communs"
+              subtitle="Modifiez vos dépenses, mettez à jour votre IBAN, gérez les participants ou consultez les dépenses de tout le groupe."
+              actions={
+                <>
+                  <HeroActionButton
+                    id="btn-new-tricount-group"
+                    icon="groups"
+                    label="Nouveau pot commun"
+                    sublabel="Courses & frais de groupe"
+                    variant="sage"
+                    disabled={loading}
+                    onClick={openCreateGroupDrawer}
+                  />
+                  <HeroActionButton
+                    id="btn-redirect-admin-invoice"
+                    icon="receipt_long"
+                    label="Facture ou dépense SCI"
+                    sublabel="Travaux & matériel commun"
+                    variant="terracotta"
+                    onClick={() => navigate('/admin?action=deposit-invoice')}
+                  />
+                </>
+              }
+            />
+
+            {successBanner && (
+              <div className="px-4 py-3 rounded-xl border border-[#BBD2C5] bg-[#E5EFE9] text-sm text-[#153C30] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <span className="material-symbols-outlined text-[19px] text-[#1B4D3E]">check_circle</span>
+                  <span>{successBanner}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSuccessBanner(null)}
+                  className="text-xs font-semibold underline cursor-pointer shrink-0"
+                >
+                  Fermer
+                </button>
+              </div>
+            )}
+
+            {actionError && (
+              <div className="px-4 py-3 rounded-xl border border-[#A8382B]/40 bg-[#F8EAE5] text-sm text-[#6E2C22] flex items-center justify-between gap-3">
+                <span>{actionError}</span>
+                <button
+                  type="button"
+                  onClick={() => setActionError(null)}
+                  className="text-xs font-semibold underline cursor-pointer shrink-0"
+                >
+                  Fermer
+                </button>
+              </div>
+            )}
+
+            {/* BARRE MON IBAN & TITULAIRE COMPACTE */}
+            {activeMember && (
+              <section className="rounded-[10px] bg-[#FAF8F2] border border-[#D6CEBE] px-4 py-3">
+                {!showIbanForm ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 min-w-0">
+                      <span className="text-xs font-medium uppercase tracking-wider text-[#6B655D]">
+                        Mon IBAN personnel
+                      </span>
+                      {savedHolderName && (
+                        <span className="text-sm font-medium text-[#1E1C1A]">
+                          {savedHolderName}
+                        </span>
+                      )}
+                      <span className="font-mono text-sm text-[#1E1C1A] tracking-wide select-all break-all">
+                        {savedIban}
+                      </span>
+                    </div>
                     <button
                       type="button"
                       onClick={() => {
-                        setIbanInput(savedIban);
+                        setIbanInput(savedIban || '');
+                        setIbanHolderInput(savedHolderName || '');
                         setIbanError(null);
-                        setIsEditingIban(false);
+                        setIsEditingIban(true);
                       }}
-                      className="px-2.5 py-1.5 rounded-[6px] text-xs text-[#6B655D] hover:text-[#1E1C1A] cursor-pointer"
+                      className="text-xs font-semibold text-[#1B4D3E] hover:underline cursor-pointer shrink-0"
                     >
-                      Annuler
+                      Modifier
                     </button>
-                  )}
-                </div>
-              </div>
-              {ibanError && <p className="text-xs text-[#A8382B]">{ibanError}</p>}
-            </form>
-          )}
-        </section>
-      )}
-
-      {/* ==================== CONTENU PRINCIPAL ==================== */}
-      {loading ? (
-        <div className="py-12 text-sm text-[#6B655D]">Chargement des pots communs…</div>
-      ) : groups.length === 0 ? (
-        <section className="rounded-xl bg-[#FAF8F2] border border-[#D6CEBE] p-8 sm:p-10 text-center space-y-4">
-          <div className="w-12 h-12 mx-auto rounded-xl bg-[#E5EFE9] border border-[#C5D8CD] text-[#1B4D3E] flex items-center justify-center">
-            <span className="material-symbols-outlined text-[26px]">groups</span>
-          </div>
-          <div className="space-y-1.5 max-w-md mx-auto">
-            <h2 className="font-serif text-xl font-semibold text-[#153C30]">
-              Aucun pot commun ouvert pour le moment
-            </h2>
-            <p className="text-sm text-[#535B55] leading-relaxed">
-              Lancez un pot commun pour un séjour du calendrier (tous ses participants y sont ajoutés automatiquement) ou pour un événement ponctuel.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-            <HeroActionButton
-              icon="groups"
-              label="Créer un pot commun"
-              variant="sage"
-              onClick={openCreateGroupDrawer}
-            />
-          </div>
-        </section>
-      ) : (
-        <>
-          {/* Sélecteur des pots communs */}
-          <section className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium uppercase tracking-wider text-[#6B655D]">
-                Pots communs ({groups.length})
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-2.5">
-              {groups.map((g) => {
-                const isSelected = activeGroup && Number(g.id) === Number(activeGroup.id);
-                const pendingCount =
-                  g.pending_transfers_count != null
-                    ? Number(g.pending_transfers_count)
-                    : Array.isArray(g.settlements)
-                      ? g.settlements.length
-                      : 0;
-                return (
-                  <button
-                    key={g.id}
-                    type="button"
-                    onClick={() => handleSelectGroup(g.id)}
-                    className={`rounded-xl px-4 py-2.5 text-left border transition-all cursor-pointer flex items-center gap-3 ${
-                      isSelected
-                        ? 'bg-[#1B4D3E] text-[#FAF8F2] border-[#1B4D3E] shadow-xs'
-                        : 'bg-[#FAF8F2] text-[#1E1C1A] border-[#D6CEBE] hover:border-[#1B4D3E]/50 hover:bg-[#F2EFE7]'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold leading-tight truncate max-w-[240px]">
-                        {g.title}
+                  </div>
+                ) : (
+                  <form onSubmit={handleSaveIban} className="space-y-2.5">
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                      <div className="md:col-span-4">
+                        <label
+                          htmlFor="tricount-iban-holder-input"
+                          className="block text-[11px] font-medium uppercase tracking-wider text-[#6B655D] mb-1"
+                        >
+                          Nom et prénom
+                        </label>
+                        <input
+                          id="tricount-iban-holder-input"
+                          type="text"
+                          value={ibanHolderInput}
+                          onChange={(e) => {
+                            setIbanHolderInput(e.target.value);
+                            if (ibanError) setIbanError(null);
+                          }}
+                          placeholder="Nom et prénom du titulaire"
+                          className="w-full px-3 py-1.5 rounded-[6px] border border-[#D6CEBE] bg-white text-sm text-[#1E1C1A] placeholder:text-[#A39C91] focus:outline-none focus:border-[#1B4D3E]"
+                        />
                       </div>
-                      <div
-                        className={`text-[11px] mt-0.5 flex items-center gap-2 ${
-                          isSelected ? 'text-[#DCECE3]' : 'text-[#6B655D]'
-                        }`}
-                      >
-                        <span className="font-mono tabular-nums">{formatEuro(g.total_expenses)}</span>
-                        <span>·</span>
-                        <span>
-                          {pendingCount === 0
-                            ? 'Équilibré'
-                            : `${pendingCount} virement${pendingCount > 1 ? 's' : ''}`}
-                        </span>
+                      <div className="md:col-span-5">
+                        <label
+                          htmlFor="tricount-iban-input"
+                          className="block text-[11px] font-medium uppercase tracking-wider text-[#6B655D] mb-1"
+                        >
+                          IBAN
+                        </label>
+                        <input
+                          id="tricount-iban-input"
+                          type="text"
+                          value={ibanInput}
+                          onChange={(e) => {
+                            setIbanInput(e.target.value);
+                            if (ibanError) setIbanError(null);
+                          }}
+                          placeholder="FR76 3000 6000 0112 3456 7890 189"
+                          autoComplete="off"
+                          className="w-full px-3 py-1.5 rounded-[6px] border border-[#D6CEBE] bg-white font-mono text-sm text-[#1E1C1A] placeholder:text-[#A39C91] focus:outline-none focus:border-[#1B4D3E]"
+                        />
+                      </div>
+                      <div className="md:col-span-3 flex items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={ibanSaving}
+                          className="px-3.5 py-1.5 rounded-[6px] bg-[#1B4D3E] hover:bg-[#153C30] text-[#FAF8F2] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {ibanSaving ? 'Enregistrement…' : 'Enregistrer'}
+                        </button>
+                        {savedIban && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIbanInput(savedIban);
+                              setIbanHolderInput(savedHolderName || '');
+                              setIbanError(null);
+                              setIsEditingIban(false);
+                            }}
+                            className="px-2.5 py-1.5 rounded-[6px] text-xs text-[#6B655D] hover:text-[#1E1C1A] cursor-pointer"
+                          >
+                            Annuler
+                          </button>
+                        )}
                       </div>
                     </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
+                    {ibanError && <p className="text-xs text-[#A8382B]">{ibanError}</p>}
+                  </form>
+                )}
+              </section>
+            )}
+
+            {/* Sélecteur des pots communs */}
+            <section className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium uppercase tracking-wider text-[#6B655D]">
+                  Pots communs ({groups.length})
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2.5">
+                {groups.map((g) => {
+                  const isSelected = activeGroup && Number(g.id) === Number(activeGroup.id);
+                  const pendingCount =
+                    g.pending_transfers_count != null
+                      ? Number(g.pending_transfers_count)
+                      : Array.isArray(g.settlements)
+                        ? g.settlements.length
+                        : 0;
+                  return (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => handleSelectGroup(g.id)}
+                      className={`rounded-xl px-4 py-2.5 text-left border transition-all cursor-pointer flex items-center gap-3 ${
+                        isSelected
+                          ? 'bg-[#1B4D3E] text-[#FAF8F2] border-[#1B4D3E] shadow-xs'
+                          : 'bg-[#FAF8F2] text-[#1E1C1A] border-[#D6CEBE] hover:border-[#1B4D3E]/50 hover:bg-[#F2EFE7]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold leading-tight truncate max-w-[240px]">
+                          {g.title}
+                        </div>
+                        <div
+                          className={`text-[11px] mt-0.5 flex items-center gap-2 ${
+                            isSelected ? 'text-[#DCECE3]' : 'text-[#6B655D]'
+                          }`}
+                        >
+                          <span className="font-mono tabular-nums">{formatEuro(g.total_expenses)}</span>
+                          <span>·</span>
+                          <span>
+                            {g.is_all_validated
+                              ? pendingCount === 0
+                                ? 'Équilibré'
+                                : `${pendingCount} virement${pendingCount > 1 ? 's' : ''}`
+                              : `${g.validated_count || 0}/${g.participants_count || 0} validés`}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
 
           {/* En-tête du pot commun actif + Participants & Liens uniques */}
           {activeGroup && (
@@ -1041,6 +1241,11 @@ export default function TricountPage({ currentUser }) {
                     return (
                       <span
                         key={p.id}
+                        title={
+                          p.is_validated
+                            ? `${p.prenom} a validé ses dépenses`
+                            : `${p.prenom} n'a pas encore validé ses dépenses`
+                        }
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] text-xs font-medium border transition-colors ${
                           isPendingRemove
                             ? 'bg-[#F8EAE5] text-[#6E2C22] border-[#DFC0B7]'
@@ -1049,6 +1254,13 @@ export default function TricountPage({ currentUser }) {
                               : 'bg-[#F2EFE7] text-[#1E1C1A] border-[#DFD8C8]'
                         }`}
                       >
+                        <span
+                          className={`material-symbols-outlined text-[14px] ${
+                            p.is_validated ? 'text-[#1B4D3E]' : 'text-[#9A6B19]'
+                          }`}
+                        >
+                          {p.is_validated ? 'check_circle' : 'schedule'}
+                        </span>
                         <span>{p.prenom}</span>
                         {p.is_external && <span className="text-[10px] opacity-75">(ext.)</span>}
                         {participants.length > 1 && (
@@ -1146,6 +1358,7 @@ export default function TricountPage({ currentUser }) {
               deletingId={deletingId}
             />
           )}
+          </div>
         </>
       )}
 

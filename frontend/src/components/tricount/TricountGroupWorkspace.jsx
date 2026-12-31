@@ -215,7 +215,10 @@ export default function TricountGroupWorkspace({
     const isAwaitingCreditor = status === 'awaiting_creditor';
     const isAwaitingDebtor = status === 'awaiting_debtor';
 
-    let badgeText = 'Pas encore fait';
+    const isLockedProvisional = Boolean(s.iban_locked_until_validated);
+    const holderDisplay = s.to_iban_holder_name || s.to_name || s.to_prenom;
+
+    let badgeText = isLockedProvisional ? 'Montant provisoire' : 'Pas encore fait';
     let badgeClass = 'bg-[#FBF4E4] border-[#E5D09D] text-[#6E490D]';
     if (isAwaitingCreditor) {
       badgeText = `${s.from_prenom} a indiqué avoir remboursé`;
@@ -288,31 +291,39 @@ export default function TricountGroupWorkspace({
         )}
 
         <div className="border-t border-[#E6DFD2] pt-2.5 space-y-1.5">
-          <div className="text-xs text-[#6B655D]">
-            {isOwedToMe
-              ? `IBAN communiqué (${s.to_name})`
-              : `Envoyer ${formatEuro(s.amount)} à ${s.to_name}`}
-          </div>
-
-          {s.has_to_iban ? (
-            <div className="flex items-center justify-between gap-2 rounded-[6px] bg-[#EFECE2]/70 border border-[#DFD8C8] px-2.5 py-2">
-              <span className="font-mono text-xs sm:text-[13px] text-[#1E1C1A] tracking-wide select-all break-all">
-                {s.to_iban}
-              </span>
-              <button
-                type="button"
-                onClick={() => onCopyText?.(s.to_iban_compact || s.to_iban, key)}
-                className="px-2.5 py-1 rounded-[6px] bg-[#FAF8F2] hover:bg-[#DCECE3] border border-[#D6CEBE] text-xs font-medium text-[#1B4D3E] shrink-0 transition-colors cursor-pointer"
-              >
-                {isCopied ? 'Copié' : 'Copier'}
-              </button>
+          {isLockedProvisional ? (
+            <div className="text-xs text-[#7D5817] bg-[#FBF4E4]/75 border border-[#E5D09D]/80 rounded-[6px] px-2.5 py-2">
+              IBAN masqué tant que tous les participants n’ont pas validé leurs dépenses.
             </div>
           ) : (
-            <div className="text-xs text-[#8C857B]">
-              {isOwedToMe
-                ? 'Renseignez votre IBAN ci-dessus pour faciliter le virement.'
-                : `IBAN non renseigné par ${s.to_prenom}`}
-            </div>
+            <>
+              <div className="text-xs text-[#6B655D]">
+                {isOwedToMe
+                  ? `IBAN communiqué (${holderDisplay})`
+                  : `Envoyer ${formatEuro(s.amount)} à ${holderDisplay}`}
+              </div>
+
+              {s.has_to_iban ? (
+                <div className="flex items-center justify-between gap-2 rounded-[6px] bg-[#EFECE2]/70 border border-[#DFD8C8] px-2.5 py-2">
+                  <span className="font-mono text-xs sm:text-[13px] text-[#1E1C1A] tracking-wide select-all break-all">
+                    {s.to_iban}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onCopyText?.(s.to_iban_compact || s.to_iban, key)}
+                    className="px-2.5 py-1 rounded-[6px] bg-[#FAF8F2] hover:bg-[#DCECE3] border border-[#D6CEBE] text-xs font-medium text-[#1B4D3E] shrink-0 transition-colors cursor-pointer"
+                  >
+                    {isCopied ? 'Copié' : 'Copier'}
+                  </button>
+                </div>
+              ) : (
+                <div className="text-xs text-[#8C857B]">
+                  {isOwedToMe
+                    ? 'Renseignez votre IBAN ci-dessus pour faciliter le virement.'
+                    : `IBAN non renseigné par ${s.to_prenom}`}
+                </div>
+              )}
+            </>
           )}
         </div>
 
